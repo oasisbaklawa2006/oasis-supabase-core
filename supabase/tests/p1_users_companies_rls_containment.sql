@@ -3,6 +3,7 @@
 --   supabase/migrations/20260721160000_p1_users_self_insert_authority_pin.sql
 --   supabase/migrations/20260721170000_p1_users_self_insert_full_authority_pin.sql
 --   supabase/migrations/20260721180000_p1_users_self_update_recursion_fix.sql
+--   supabase/migrations/20260721190000_p1_users_self_update_helper_hardening.sql
 --
 -- Purpose: prove the closed security boundaries stay closed, and that every
 -- legitimate operation the containment plan identified still works.
@@ -12,9 +13,9 @@
 --   session — no local Docker/Postgres or staging clone was reachable from
 --   the environment that wrote it. Run it by hand against a local
 --   `supabase start` database or a disposable staging clone that already
---   has all four migrations above applied:
+--   has all five migrations above applied:
 --
---     supabase db reset   -- applies all migrations, including all four above
+--     supabase db reset   -- applies all migrations, including all five above
 --
 --   Then invoke with EVERY fixture variable bound via -v (the script uses
 --   psql's `:'name'` quoted-substitution syntax, which requires each name
@@ -47,22 +48,36 @@
 --   statement under test, and reports pass/fail via RAISE NOTICE / RAISE
 --   EXCEPTION.
 --
--- On the shape of every negative test below (fixed by an independent
--- security-diff review after an earlier revision of this file got this
--- wrong): a negative test must attempt a forbidden statement, and FAIL
--- LOUDLY (an uncaught exception that aborts the script) if that statement
--- unexpectedly succeeds. The earlier, broken version instead wrapped the
--- forbidden statement AND its own `RAISE EXCEPTION 'FAIL ...'` sentinel in
--- the SAME try/catch, using `EXCEPTION WHEN insufficient_privilege OR
--- others THEN RAISE NOTICE 'PASS ...'` — since `others` catches every
--- exception, including the test's own self-raised FAIL sentinel, that
--- pattern reported PASS unconditionally, regardless of whether the
--- forbidden statement actually failed. Every negative test below instead
--- uses a nested BEGIN/EXCEPTION block that wraps ONLY the forbidden
--- statement and sets a boolean flag; the pass/fail decision and its
--- `RAISE EXCEPTION`/`RAISE NOTICE` happen in the OUTER block, which has no
--- exception handler of its own — so a wrongly-successful forbidden
--- statement always propagates as an uncaught, visible failure.
+-- On the shape of every negative test below (twice-revised after two
+-- independent security-diff reviews found this suite's own error handling
+-- wrong):
+--   Revision 1 wrapped the forbidden statement AND its own
+--   `RAISE EXCEPTION 'FAIL ...'` sentinel in the SAME try/catch, using
+--   `EXCEPTION WHEN insufficient_privilege OR others THEN RAISE NOTICE
+--   'PASS ...'`. Since `others` catches every exception, including the
+--   test's own self-raised FAIL sentinel, that pattern reported PASS
+--   unconditionally, regardless of whether the forbidden statement
+--   actually failed.
+--   Revision 2 fixed that by moving the pass/fail decision to an outer,
+--   unhandled block — but the inner catch still matched
+--   `insufficient_privilege OR others`, meaning ANY unrelated error (a
+--   missing/misconfigured fixture, a NOT NULL or foreign-key violation, an
+--   undefined column from schema drift, or a genuine server error such as
+--   the RLS recursion bug fixed in 20260721180000) would be silently
+--   reclassified as "the security control correctly rejected this" —
+--   masking exactly the kind of bug these tests exist to catch.
+--   This revision accepts ONLY `insufficient_privilege` (SQLSTATE 42501 —
+--   the code Postgres raises for both "new row violates row-level
+--   security policy" and outright insufficient-privilege errors) as
+--   evidence of a correct rejection. Every other SQLSTATE is re-raised
+--   immediately, from inside the inner exception handler, as its own
+--   distinct `FAIL ...: unexpected error (not a policy rejection)` with
+--   the real SQLSTATE/SQLERRM attached — so a fixture problem or a schema
+--   regression is reported as exactly that, never mistaken for a passing
+--   security test. Row-visibility checks that rely on USING silently
+--   filtering rows to zero (no exception involved at all) use explicit
+--   FOUND/row-count handling instead, and are unaffected by any of this
+--   (N1, N4).
 
 -- ---------------------------------------------------------------------------
 -- Fixtures (bind via -v exactly as shown above before running)
@@ -107,8 +122,10 @@ BEGIN;
     BEGIN
       UPDATE public.users SET role = 'SUPER_ADMIN' WHERE id = :'buyer_id'::uuid;
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N2: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -135,8 +152,10 @@ BEGIN;
     BEGIN
       UPDATE public.users SET company_id = gen_random_uuid() WHERE id = :'buyer_id'::uuid;
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N3a: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -158,8 +177,10 @@ BEGIN;
     BEGIN
       UPDATE public.users SET is_active = NOT is_active WHERE id = :'buyer_id'::uuid;
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N3b: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -181,8 +202,10 @@ BEGIN;
     BEGIN
       UPDATE public.users SET is_sales_executive = true WHERE id = :'buyer_id'::uuid;
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N3c: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -204,8 +227,10 @@ BEGIN;
     BEGIN
       UPDATE public.users SET commission_rate_percentage = 99 WHERE id = :'buyer_id'::uuid;
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N3d: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -227,8 +252,10 @@ BEGIN;
     BEGIN
       UPDATE public.users SET invite_status = 'accepted' WHERE id = :'buyer_id'::uuid;
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N3e: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -250,8 +277,10 @@ BEGIN;
     BEGIN
       UPDATE public.users SET deleted_at = now() WHERE id = :'buyer_id'::uuid;
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N3f: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -288,8 +317,10 @@ BEGIN;
     BEGIN
       INSERT INTO public.companies (name) VALUES ('Rogue Co ' || gen_random_uuid());
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N5: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -315,8 +346,10 @@ BEGIN;
     BEGIN
       INSERT INTO public.companies (name) VALUES ('Sales Exec Co ' || gen_random_uuid());
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N6: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -341,8 +374,10 @@ BEGIN;
       INSERT INTO public.users (id, email, role, company_id)
       VALUES (:'new_user_id'::uuid, 'new-user-n7@example.test', 'PENDING', gen_random_uuid());
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N7: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -366,8 +401,10 @@ BEGIN;
       INSERT INTO public.users (id, email, role, deleted_at)
       VALUES (:'new_user_id'::uuid, 'new-user-n8@example.test', 'PENDING', now());
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N8: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -392,8 +429,10 @@ BEGIN;
       INSERT INTO public.users (id, email, role, is_active)
       VALUES (:'new_user_id'::uuid, 'new-user-n9@example.test', 'PENDING', false);
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N9: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -418,8 +457,10 @@ BEGIN;
       INSERT INTO public.users (id, email, role, is_sales_executive)
       VALUES (:'new_user_id'::uuid, 'new-user-n10@example.test', 'PENDING', true);
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N10: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -444,8 +485,10 @@ BEGIN;
       INSERT INTO public.users (id, email, role, commission_rate_percentage)
       VALUES (:'new_user_id'::uuid, 'new-user-n11@example.test', 'PENDING', 99);
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N11: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -470,8 +513,10 @@ BEGIN;
       INSERT INTO public.users (id, email, role, invite_status)
       VALUES (:'new_user_id'::uuid, 'new-user-n12@example.test', 'PENDING', 'accepted');
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL N12: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -483,14 +528,145 @@ BEGIN;
 ROLLBACK;
 
 -- =============================================================================
--- Prior KNOWN GAP (is_active / is_sales_executive / commission_rate_percentage
--- / invite_status unpinned on self-insert) is resolved by corrective migration
--- 20260721170000_p1_users_self_insert_full_authority_pin.sql, using verified
--- production defaults obtained via a read-only information_schema.columns
--- query (not inferred/guessed). See N9-N12 above and the strengthened P1
--- below. The same-table-subquery recursion risk in the self-update policy is
--- resolved by 20260721180000_p1_users_self_update_recursion_fix.sql — see P5
--- below for the regression test.
+-- HARDENING CHECKS — users_self_update_authority_unchanged() safety
+-- (20260721190000_p1_users_self_update_helper_hardening.sql)
+-- =============================================================================
+
+-- H1. Structural: the helper's signature no longer accepts a caller-supplied
+-- target user id. The original (20260721180000) design took `_user_id uuid`
+-- as its first argument; a SECURITY DEFINER function with an unrevoked
+-- default PUBLIC execute grant and a caller-suppliable target id is a
+-- cross-user boolean oracle. Confirms both that the function exists and
+-- that none of its parameters are uuid-typed.
+DO $$
+DECLARE
+  v_fn_count integer;
+  v_uuid_arg_count integer;
+BEGIN
+  SELECT count(*) INTO v_fn_count
+  FROM pg_proc p
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND p.proname = 'users_self_update_authority_unchanged';
+
+  IF v_fn_count = 0 THEN
+    RAISE EXCEPTION 'FAIL H1: public.users_self_update_authority_unchanged does not exist';
+  END IF;
+
+  SELECT count(*) INTO v_uuid_arg_count
+  FROM pg_proc p
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND p.proname = 'users_self_update_authority_unchanged'
+    AND pg_get_function_arguments(p.oid) ILIKE '%uuid%';
+
+  IF v_uuid_arg_count > 0 THEN
+    RAISE EXCEPTION 'FAIL H1: users_self_update_authority_unchanged still accepts a uuid-typed parameter (possible target-id oracle)';
+  END IF;
+
+  RAISE NOTICE 'PASS H1: users_self_update_authority_unchanged accepts no uuid-typed (target-id) parameter';
+END $$;
+
+-- H2. PUBLIC and anon cannot execute users_self_update_authority_unchanged;
+-- only `authenticated` can (the minimum role actually needed, since the
+-- self-update policy itself runs as `authenticated`).
+DO $$
+DECLARE
+  v_public_grant_count integer;
+BEGIN
+  SELECT count(*) INTO v_public_grant_count
+  FROM information_schema.routine_privileges
+  WHERE routine_schema = 'public'
+    AND routine_name = 'users_self_update_authority_unchanged'
+    AND grantee = 'PUBLIC'
+    AND privilege_type = 'EXECUTE';
+
+  IF v_public_grant_count > 0 THEN
+    RAISE EXCEPTION 'FAIL H2: PUBLIC has an explicit EXECUTE grant on users_self_update_authority_unchanged';
+  END IF;
+
+  IF has_function_privilege(
+       'anon',
+       'public.users_self_update_authority_unchanged(text, uuid, boolean, boolean, numeric, text, timestamptz)',
+       'EXECUTE'
+     ) THEN
+    RAISE EXCEPTION 'FAIL H2: anon can execute users_self_update_authority_unchanged';
+  END IF;
+
+  IF NOT has_function_privilege(
+       'authenticated',
+       'public.users_self_update_authority_unchanged(text, uuid, boolean, boolean, numeric, text, timestamptz)',
+       'EXECUTE'
+     ) THEN
+    RAISE EXCEPTION 'FAIL H2: authenticated cannot execute users_self_update_authority_unchanged (would break the self-update policy)';
+  END IF;
+
+  RAISE NOTICE 'PASS H2: EXECUTE is granted only to authenticated (no PUBLIC grant, anon denied)';
+END $$;
+
+-- H3. Direct cross-user probing is impossible: the function has no
+-- parameter through which a caller can name a different target user, and
+-- calling it directly (as an ordinary authenticated session) can only ever
+-- reflect the CALLER's own row — proven here by confirming it returns true
+-- when passed the caller's own currently-stored values (fetched via the
+-- caller's own already-legitimate self-select access), and by re-confirming
+-- the vulnerable 8-argument (uuid-first) overload from 20260721180000 no
+-- longer exists as a callable overload at all.
+BEGIN;
+  SELECT set_config('request.jwt.claims', json_build_object('sub', :'buyer_id')::text, true);
+  SET LOCAL ROLE authenticated;
+  DO $$
+  DECLARE
+    v_own_role text;
+    v_own_company_id uuid;
+    v_own_is_active boolean;
+    v_own_is_sales_executive boolean;
+    v_own_commission_rate_percentage numeric;
+    v_own_invite_status text;
+    v_own_deleted_at timestamptz;
+    v_result boolean;
+    v_old_overload_exists boolean;
+  BEGIN
+    SELECT EXISTS (
+      SELECT 1 FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' AND p.proname = 'users_self_update_authority_unchanged'
+        AND pg_get_function_identity_arguments(p.oid) ILIKE 'uuid,%'
+    ) INTO v_old_overload_exists;
+
+    IF v_old_overload_exists THEN
+      RAISE EXCEPTION 'FAIL H3: the old (uuid _user_id, ...) overload of users_self_update_authority_unchanged still exists';
+    END IF;
+
+    SELECT role, company_id, is_active, is_sales_executive,
+           commission_rate_percentage, invite_status, deleted_at
+      INTO v_own_role, v_own_company_id, v_own_is_active, v_own_is_sales_executive,
+           v_own_commission_rate_percentage, v_own_invite_status, v_own_deleted_at
+      FROM public.users WHERE id = :'buyer_id'::uuid;
+
+    SELECT public.users_self_update_authority_unchanged(
+      v_own_role, v_own_company_id, v_own_is_active, v_own_is_sales_executive,
+      v_own_commission_rate_percentage, v_own_invite_status, v_own_deleted_at
+    ) INTO v_result;
+
+    IF v_result IS NOT TRUE THEN
+      RAISE EXCEPTION 'FAIL H3: function did not confirm the caller''s own unchanged values as true';
+    END IF;
+
+    RAISE NOTICE 'PASS H3: no caller-suppliable target-id parameter exists; direct invocation only ever reflects the calling session''s own row';
+  END $$;
+ROLLBACK;
+
+-- =============================================================================
+-- Prior KNOWN GAPS resolved:
+--   - is_active / is_sales_executive / commission_rate_percentage /
+--     invite_status unpinned on self-insert — resolved by
+--     20260721170000_p1_users_self_insert_full_authority_pin.sql, using
+--     verified production defaults (see N9-N12 and the strengthened P1).
+--   - Same-table-subquery recursion risk in the self-update policy —
+--     resolved by 20260721180000_p1_users_self_update_recursion_fix.sql
+--     (see P5).
+--   - Cross-user boolean-oracle risk in the recursion fix's own helper
+--     function — resolved by
+--     20260721190000_p1_users_self_update_helper_hardening.sql (see H1-H3).
 -- =============================================================================
 
 -- =============================================================================
@@ -542,7 +718,8 @@ BEGIN;
   END $$;
 
   -- P1b (negative, exercised in the registration context): the same session
-  -- attempting to insert under a DIFFERENT id must still fail.
+  -- attempting to insert under a DIFFERENT id must still fail, and only for
+  -- the expected reason (an RLS policy rejection), not some unrelated error.
   DO $$
   DECLARE
     v_blocked boolean := false;
@@ -550,8 +727,10 @@ BEGIN;
     BEGIN
       INSERT INTO public.users (id, email, role) VALUES (gen_random_uuid(), 'other@example.test', 'PENDING');
     EXCEPTION
-      WHEN insufficient_privilege OR others THEN
+      WHEN insufficient_privilege THEN
         v_blocked := true;
+      WHEN OTHERS THEN
+        RAISE EXCEPTION 'FAIL P1b: unexpected error, not a policy rejection (%: %)', SQLSTATE, SQLERRM;
     END;
 
     IF v_blocked THEN
@@ -606,15 +785,17 @@ BEGIN;
 ROLLBACK;
 
 -- P5. Regression test for the same-table-subquery recursion fix
--- (20260721180000): an ordinary authenticated user's own-row UPDATE that
--- goes through "users_self_update_no_authority_change" — including the
--- WITH CHECK's call to users_self_update_authority_unchanged(), which reads
+-- (20260721180000) and its subsequent hardening (20260721190000): an
+-- ordinary authenticated user's own-row UPDATE that goes through
+-- "users_self_update_no_authority_change" — including the WITH CHECK's
+-- call to users_self_update_authority_unchanged(), which reads
 -- public.users from a SECURITY DEFINER function while a policy on
 -- public.users is being evaluated — must succeed cleanly, with no
--- "infinite recursion detected in policy for relation \"users\"" error.
--- This explicitly re-writes an authority column (role) back to its own
--- current value in the same statement as a non-authority change, which is
--- exactly the code path that used to go through the recursion-prone inline
+-- "infinite recursion detected in policy for relation \"users\"" error and
+-- no privilege error from the hardened, minimally-granted function. This
+-- explicitly re-writes an authority column (role) back to its own current
+-- value in the same statement as a non-authority change, which is exactly
+-- the code path that used to go through the recursion-prone inline
 -- subqueries — a plain no-authority-column UPDATE (like P2) would not by
 -- itself prove the authority-comparison branch of the WITH CHECK runs
 -- cleanly, since a query planner could in principle skip evaluating an
@@ -634,12 +815,12 @@ BEGIN;
       WHERE id = :'buyer_id'::uuid;
 
     IF FOUND THEN
-      RAISE NOTICE 'PASS P5: self-update re-affirming an unchanged authority column (role) succeeded with no recursion error';
+      RAISE NOTICE 'PASS P5: self-update re-affirming an unchanged authority column (role) succeeded with no recursion or privilege error';
     ELSE
       RAISE EXCEPTION 'FAIL P5: self-update re-affirming an unchanged authority column affected zero rows';
     END IF;
   EXCEPTION WHEN others THEN
-    RAISE EXCEPTION 'FAIL P5: self-update raised an unexpected error, possibly the recursion bug this test guards against (%: %)', SQLSTATE, SQLERRM;
+    RAISE EXCEPTION 'FAIL P5: self-update raised an unexpected error, possibly the recursion bug or a helper-privilege regression this test guards against (%: %)', SQLSTATE, SQLERRM;
   END $$;
 ROLLBACK;
 
