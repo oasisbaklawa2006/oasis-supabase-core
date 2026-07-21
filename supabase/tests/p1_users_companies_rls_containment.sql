@@ -537,11 +537,16 @@ ROLLBACK;
 -- as its first argument; a SECURITY DEFINER function with an unrevoked
 -- default PUBLIC execute grant and a caller-suppliable target id is a
 -- cross-user boolean oracle. Confirms both that the function exists and
--- that none of its parameters are uuid-typed.
+-- that no parameter named `_user_id` remains. (Checking for the absence of
+-- this specific parameter NAME, not for the absence of any uuid-typed
+-- parameter, is deliberate: the hardened function legitimately still
+-- declares `_company_id uuid` — an ordinary data field being compared, not
+-- a target-identity parameter — so a bare "no uuid type anywhere" check
+-- would misfire against the correct, hardened signature.)
 DO $$
 DECLARE
   v_fn_count integer;
-  v_uuid_arg_count integer;
+  v_user_id_arg_count integer;
 BEGIN
   SELECT count(*) INTO v_fn_count
   FROM pg_proc p
@@ -552,17 +557,17 @@ BEGIN
     RAISE EXCEPTION 'FAIL H1: public.users_self_update_authority_unchanged does not exist';
   END IF;
 
-  SELECT count(*) INTO v_uuid_arg_count
+  SELECT count(*) INTO v_user_id_arg_count
   FROM pg_proc p
   JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname = 'public' AND p.proname = 'users_self_update_authority_unchanged'
-    AND pg_get_function_arguments(p.oid) ILIKE '%uuid%';
+    AND pg_get_function_arguments(p.oid) ILIKE '%_user_id%';
 
-  IF v_uuid_arg_count > 0 THEN
-    RAISE EXCEPTION 'FAIL H1: users_self_update_authority_unchanged still accepts a uuid-typed parameter (possible target-id oracle)';
+  IF v_user_id_arg_count > 0 THEN
+    RAISE EXCEPTION 'FAIL H1: users_self_update_authority_unchanged still accepts a _user_id parameter (possible target-id oracle)';
   END IF;
 
-  RAISE NOTICE 'PASS H1: users_self_update_authority_unchanged accepts no uuid-typed (target-id) parameter';
+  RAISE NOTICE 'PASS H1: users_self_update_authority_unchanged accepts no _user_id (target-id) parameter';
 END $$;
 
 -- H2. PUBLIC and anon cannot execute users_self_update_authority_unchanged;
