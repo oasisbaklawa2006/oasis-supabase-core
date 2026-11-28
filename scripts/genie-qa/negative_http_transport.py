@@ -325,6 +325,10 @@ def verify_source_parts(content_type, payload, actual, files):
     metadata_seen = False
     for part in message.iter_parts():
         require(not part.is_multipart() and not part.defects, "SCRATCH_SOURCE_PART_INVALID")
+        decoded = part.get_payload(decode=True)
+        # Transfer decoding can append defects even when it recovers the
+        # expected bytes. Never accept that malformed wire representation.
+        require(isinstance(decoded, bytes) and not part.defects, "SCRATCH_SOURCE_PART_INVALID")
         location = part.get("supabase-path") or part.get_filename()
         if not location:
             require(not metadata_seen and part.get_param("name", header="content-disposition") == "metadata",
@@ -333,7 +337,7 @@ def verify_source_parts(content_type, payload, actual, files):
             # The deployed function GET is authoritative. Reject contradictory
             # metadata when present rather than using it to change file scope.
             try:
-                metadata = json.loads(part.get_payload(decode=True))
+                metadata = json.loads(decoded)
             except (ValueError, TypeError):
                 raise Denied("SCRATCH_SOURCE_METADATA_INVALID") from None
             require(isinstance(metadata, dict), "SCRATCH_SOURCE_METADATA_INVALID")
@@ -351,7 +355,7 @@ def verify_source_parts(content_type, payload, actual, files):
             require(path.parent == PurePosixPath("."), "SCRATCH_SOURCE_PATH_DRIFT")
         name = path.name
         require(name in files and name not in found, "SCRATCH_SOURCE_FILESET_DRIFT")
-        require(part.get_payload(decode=True) == files[name].encode("utf-8"),
+        require(decoded == files[name].encode("utf-8"),
                 "SCRATCH_SOURCE_BYTES_DRIFT:" + name)
         found[name] = True
     require(set(found) == set(files), "SCRATCH_SOURCE_FILESET_DRIFT")

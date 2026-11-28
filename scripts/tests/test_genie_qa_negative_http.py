@@ -2,6 +2,7 @@ import os
 import sys
 import unittest
 import hashlib
+import base64
 import tempfile
 import types
 from pathlib import Path
@@ -376,6 +377,35 @@ class TransportTests(unittest.TestCase):
                     t.verify_source_parts(ct,body(parts),actual,files)
         with self.assertRaisesRegex(t.Denied,"SCRATCH_SOURCE_MULTIPART_INVALID"):
             t.verify_source_parts("application/json",b"{}",actual,files)
+
+    def test_source_readback_rejects_transfer_decoding_defects(self):
+        files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
+        actual = {"entrypoint_path":"file:///tmp/qa/source/index.ts"}
+        ct = "multipart/form-data; boundary=test"
+        def part(disposition, content, malformed=False):
+            encoded = base64.b64encode(content)
+            if malformed:
+                # Python's decoder recovers the original bytes but records
+                # InvalidBase64CharactersDefect only after payload decoding.
+                encoded = encoded[:4] + b"!" + encoded[4:]
+            return (b"--test\r\nContent-Disposition: " + disposition +
+                    b"\r\nContent-Transfer-Encoding: base64\r\n\r\n" + encoded + b"\r\n")
+        first = b'form-data; name="file"; filename="index.ts"'
+        second = b'form-data; name="file"; filename="provider-verify.mjs"'
+        meta = b'form-data; name="metadata"'
+        metadata = b'{"entrypoint_path":"index.ts"}'
+        good_first = part(first, files["index.ts"].encode())
+        good_second = part(second, files["provider-verify.mjs"].encode())
+        good_meta = part(meta, metadata)
+        end = b"--test--\r\n"
+        t.verify_source_parts(ct, good_meta + good_first + good_second + end, actual, files)
+        for malformed in (
+            good_meta + part(first, files["index.ts"].encode(), True) + good_second,
+            good_meta + good_first + part(second, files["provider-verify.mjs"].encode(), True),
+            part(meta, metadata, True) + good_first + good_second,
+        ):
+            with self.assertRaisesRegex(t.Denied, "SCRATCH_SOURCE_PART_INVALID"):
+                t.verify_source_parts(ct, malformed + end, actual, files)
 
     def test_expiry_guards_and_recovery_only_window(self):
         src = t.stage_probe("b"*24,"a"*64,123456789)["index.ts"]
