@@ -308,30 +308,33 @@ def source_path(value):
     require(":" not in value and ".." not in value.split("/"), "SCRATCH_SOURCE_PATH_INVALID")
     return PurePosixPath(value)
 
-def source_roots(actual, entry):
-    # Management API unbundling uses a source/ envelope; the downloaded
-    # function may also be named by its slug or full repository path.
-    # These are logical aliases only: no remote path is ever written to disk.
+def source_roots(actual):
+    # Only explicit, coherent logical namespaces are accepted. The metadata
+    # entrypoint is checked against the same rules as every multipart file.
     slug = actual.get("slug", "")
     require(isinstance(slug, str) and re.fullmatch(r"genie-qa-negative-[0-9a-f]{24}", slug),
             "SCRATCH_SOURCE_SCOPE_DENIED")
     roots = {PurePosixPath("."), PurePosixPath("source"), PurePosixPath("src"),
-             PurePosixPath("/src"), entry.parent}
-    for prefix in ("", "source/", "src/", "functions/", "supabase/functions/",
+             PurePosixPath("/src")}
+    for prefix in ("", "source/", "src/", "/src/", "functions/", "supabase/functions/",
                    "source/functions/", "source/supabase/functions/", "src/supabase/functions/"):
         roots.add(PurePosixPath(prefix + slug))
-    # The hosted compiler may report a different staging-directory suffix
-    # from its metadata entrypoint. Recognize only this QA project and the
-    # exact deployed function's UUID, not arbitrary temporary directories.
     function_id = actual.get("id", "")
     require(isinstance(function_id, str) and re.fullmatch(
         r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", function_id),
         "SCRATCH_SOURCE_ID_INVALID")
-    return roots, re.compile(r"/tmp/user_fn_" + REF + "_" + function_id +
-                             r"_[0-9]+/source(?:/(?:supabase/functions/|functions/)?" + slug + r")?")
+    return roots, function_id, slug
 
-def source_root_allowed(path, roots, hosted):
-    return path.parent in roots or hosted.fullmatch(str(path.parent)) is not None
+def source_root_allowed(path, roots, function_id, slug):
+    if path.parent in roots:
+        return True
+    # Use a static pattern and exact comparisons, not a pattern constructed
+    # from remote metadata. The staging generation is not an identity.
+    match = re.fullmatch(
+        r"/tmp/user_fn_([a-z0-9]{20})_([0-9a-f-]{36})_[0-9]+/source(?:/([A-Za-z0-9_/-]+))?",
+        str(path.parent))
+    return (match is not None and match.group(1) == REF and match.group(2) == function_id
+            and match.group(3) in (None, slug, "functions/" + slug, "supabase/functions/" + slug))
 
 def verify_source_parts(content_type, payload, actual, files):
     # Supabase CLI --use-api negotiates multipart/form-data for source readback.
@@ -346,7 +349,8 @@ def verify_source_parts(content_type, payload, actual, files):
             and not message.defects, "SCRATCH_SOURCE_MULTIPART_INVALID")
     entry = source_path(actual.get("entrypoint_path"))
     require(entry.name == "index.ts", "SCRATCH_ENTRYPOINT_DRIFT")
-    roots, hosted = source_roots(actual, entry)
+    roots, function_id, slug = source_roots(actual)
+    require(source_root_allowed(entry, roots, function_id, slug), "SCRATCH_ENTRYPOINT_DRIFT")
     found = {}
     source_parent = None
     metadata_seen = False
@@ -371,11 +375,11 @@ def verify_source_parts(content_type, payload, actual, files):
             for field in ("entrypoint_path", "deno2_entrypoint_path"):
                 if field in metadata:
                     alternate = source_path(metadata[field])
-                    require(alternate.name == "index.ts" and source_root_allowed(alternate, roots, hosted),
+                    require(alternate.name == "index.ts" and source_root_allowed(alternate, roots, function_id, slug),
                             "SCRATCH_ENTRYPOINT_DRIFT")
             continue
         path = source_path(location)
-        require(source_root_allowed(path, roots, hosted), "SCRATCH_SOURCE_PATH_DRIFT")
+        require(source_root_allowed(path, roots, function_id, slug), "SCRATCH_SOURCE_PATH_DRIFT")
         # A single coherent source directory is required for the relative
         # provider import. Do not accept two same-name aliases from different roots.
         if source_parent is None:

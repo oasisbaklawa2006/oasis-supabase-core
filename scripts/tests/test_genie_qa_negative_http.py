@@ -351,7 +351,7 @@ class TransportTests(unittest.TestCase):
 
     def test_source_readback_exact_bytes_and_paths(self):
         files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
-        entry = "/tmp/qa/source/index.ts"
+        entry = "/tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/index.ts"
         actual = {"entrypoint_path":"file://" + entry, "slug":"genie-qa-negative-"+"b"*24, "id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
         def body(parts):
             data = []
@@ -361,7 +361,7 @@ class TransportTests(unittest.TestCase):
                             content.encode() + b"\r\n")
             return b"".join(data) + b"--test--\r\n"
         ct = "multipart/form-data; boundary=test"
-        valid = [(entry, files["index.ts"]),("/tmp/qa/source/provider-verify.mjs",files["provider-verify.mjs"])]
+        valid = [(entry, files["index.ts"]),("/tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/provider-verify.mjs",files["provider-verify.mjs"])]
         t.verify_source_parts(ct,body(valid),actual,files)
         t.verify_source_parts(ct,body(list(files.items())),actual,files)
         slug = actual["slug"]
@@ -379,7 +379,7 @@ class TransportTests(unittest.TestCase):
             ([("/tmp/user_fn_"+t.REF+"_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
             ([valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
             (valid + [valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
-            (valid + [("/tmp/qa/source/extra.ts","extra")],"SCRATCH_SOURCE_FILESET_DRIFT"),
+            (valid + [("/tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/extra.ts","extra")],"SCRATCH_SOURCE_FILESET_DRIFT"),
             ([(entry,"changed"),valid[1]],"SCRATCH_SOURCE_BYTES_DRIFT:index.ts"),
             ([("/other/index.ts",files["index.ts"]),valid[1]],"SCRATCH_SOURCE_PATH_DRIFT"),
             ([("../index.ts",files["index.ts"]),valid[1]],"SCRATCH_SOURCE_PATH_INVALID"),
@@ -387,12 +387,19 @@ class TransportTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 with self.assertRaisesRegex(t.Denied,reason):
                     t.verify_source_parts(ct,body(parts),actual,files)
+        for bad_root in ("/tmp/user_fn_tcxvcatsqqertcnycuop_"+actual["id"]+"_23/source",
+                         "/tmp/user_fn_"+t.REF+"_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee_23/source",
+                         "/arbitrary/source"):
+            with self.subTest(metadata_root=bad_root):
+                bad_actual = {**actual, "entrypoint_path": "file://" + bad_root + "/index.ts"}
+                with self.assertRaisesRegex(t.Denied,"SCRATCH_ENTRYPOINT_DRIFT"):
+                    t.verify_source_parts(ct,body([(bad_root+"/"+n,v) for n,v in files.items()]),bad_actual,files)
         with self.assertRaisesRegex(t.Denied,"SCRATCH_SOURCE_MULTIPART_INVALID"):
             t.verify_source_parts("application/json",b"{}",actual,files)
 
     def test_source_readback_rejects_transfer_decoding_defects(self):
         files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
-        actual = {"entrypoint_path":"file:///tmp/qa/source/index.ts", "slug":"genie-qa-negative-"+"b"*24, "id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+        actual = {"entrypoint_path":"file:///tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/index.ts", "slug":"genie-qa-negative-"+"b"*24, "id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
         ct = "multipart/form-data; boundary=test"
         def part(disposition, content, malformed=False):
             encoded = base64.b64encode(content)
