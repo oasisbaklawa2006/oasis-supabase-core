@@ -1,8 +1,10 @@
 """Protected, no-deploy Genie QA negative HTTP probes. Never print credentials or response bodies."""
+from email import policy
+from email.parser import BytesParser
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import time
@@ -10,6 +12,7 @@ import ssl
 import tempfile
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from verify_qa_target import validate_target
 
@@ -38,7 +41,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
-def http(url, headers=None, data=None, *, method=None, raw=None, timeout=25):
+def http(url, headers=None, data=None, *, method=None, raw=None, timeout=25, multipart_readback=False):
     require(url.startswith(BASE + "/") or url.startswith(MGMT) or url == GITHUB_MAIN, "HTTP_TARGET_DENIED")
     require(raw is None or data is None, "HTTP_BODY_AMBIGUOUS")
     req = urllib.request.Request(url, method=method, data=raw if raw is not None else (None if data is None else json.dumps(data).encode()),
@@ -48,11 +51,15 @@ def http(url, headers=None, data=None, *, method=None, raw=None, timeout=25):
     try:
         with opener.open(req, timeout=timeout) as res:
             status, raw = res.status, res.read(2_000_001)
+            content_type = res.headers.get('Content-Type', '')
     except urllib.error.HTTPError as exc:
         status, raw = exc.code, exc.read(2_000_001)
+        content_type = exc.headers.get('Content-Type', '')
     except Exception:
         raise Denied("HTTP_TRANSPORT_FAILED") from None
     require(len(raw) <= 2_000_000, "HTTP_RESPONSE_TOO_LARGE")
+    if multipart_readback:
+        return status, (content_type, raw)
     try:
         body = json.loads(raw)
     except (ValueError, UnicodeError):
@@ -273,17 +280,101 @@ def scratch_meta(meta, slug, *, live=False):
         require(isinstance(meta.get("ezbr_sha256"), str) and
                 re.fullmatch(r"[0-9a-f]{64}", meta["ezbr_sha256"]) is not None, "SCRATCH_HASH_INVALID")
     if live:
-        require(meta["status"] == "ACTIVE" and meta["version"] == 1, "SCRATCH_BUNDLE_DRIFT")
+        require(meta["status"] == "ACTIVE", "SCRATCH_LIVE_STATUS_DRIFT")
+        require(meta["version"] == 1, "SCRATCH_LIVE_VERSION_DRIFT")
     return meta.get("ezbr_sha256")
 
 def verify_scratch_readback(compiled, deployed, actual, slug):
     digest = scratch_meta(actual, slug, live=True)
     require(deployed["id"] == actual["id"] and deployed["version"] == 1 and
             deployed["status"] == "ACTIVE", "SCRATCH_IDENTITY_DRIFT")
-    for response in (compiled, deployed):
-        reported = response.get("ezbr_sha256")
-        require(reported is None or reported == digest, "SCRATCH_BUNDLE_DRIFT")
+    # The two requests compile independently. Their eszip digests are not
+    # guaranteed identical. Compare the deployment response to live metadata;
+    # verify the complete staged source separately by server-side unbundling.
+    reported = deployed.get("ezbr_sha256")
+    require(reported is None or reported == digest, "SCRATCH_DEPLOY_HASH_DRIFT")
+    if compiled.get("ezbr_sha256") not in (None, digest):
+        print("SCRATCH_COMPILE_DIGEST_DIFFERS; exact deployed source readback required", flush=True)
     return digest
+
+def source_path(value):
+    require(isinstance(value, str) and bool(value) and
+            re.fullmatch(r"[A-Za-z0-9_./:-]+", value) is not None, "SCRATCH_SOURCE_PATH_INVALID")
+    if value.startswith("file://"):
+        uri = urlsplit(value)
+        require(not uri.netloc and not uri.query and not uri.fragment and uri.path.startswith("/"),
+                "SCRATCH_SOURCE_PATH_INVALID")
+        value = uri.path
+    require(":" not in value and ".." not in value.split("/"), "SCRATCH_SOURCE_PATH_INVALID")
+    return PurePosixPath(value)
+
+def verify_source_parts(content_type, payload, actual, files):
+    # Supabase CLI --use-api negotiates multipart/form-data for source readback.
+    # Parse in memory: never extract remote paths, print sources, or execute them.
+    require(isinstance(content_type, str) and len(content_type) <= 1024 and
+            content_type.isascii() and "\r" not in content_type and "\n" not in content_type
+            and isinstance(payload, bytes) and len(payload) <= 2_000_000,
+            "SCRATCH_SOURCE_RESPONSE_INVALID")
+    message = BytesParser(policy=policy.default).parsebytes(
+        b"Content-Type: " + content_type.encode("ascii") + b"\r\nMIME-Version: 1.0\r\n\r\n" + payload)
+    require(message.get_content_type() == "multipart/form-data" and message.is_multipart()
+            and not message.defects, "SCRATCH_SOURCE_MULTIPART_INVALID")
+    entry = source_path(actual.get("entrypoint_path"))
+    require(entry.name == "index.ts", "SCRATCH_ENTRYPOINT_DRIFT")
+    found = {}
+    metadata_seen = False
+    for part in message.iter_parts():
+        require(not part.is_multipart() and not part.defects, "SCRATCH_SOURCE_PART_INVALID")
+        decoded = part.get_payload(decode=True)
+        # Transfer decoding can append defects even when it recovers the
+        # expected bytes. Never accept that malformed wire representation.
+        require(isinstance(decoded, bytes) and not part.defects, "SCRATCH_SOURCE_PART_INVALID")
+        location = part.get("supabase-path") or part.get_filename()
+        if not location:
+            require(not metadata_seen and part.get_param("name", header="content-disposition") == "metadata",
+                    "SCRATCH_SOURCE_PART_INVALID")
+            metadata_seen = True
+            # The deployed function GET is authoritative. Reject contradictory
+            # metadata when present rather than using it to change file scope.
+            try:
+                metadata = json.loads(decoded)
+            except (ValueError, TypeError):
+                raise Denied("SCRATCH_SOURCE_METADATA_INVALID") from None
+            require(isinstance(metadata, dict), "SCRATCH_SOURCE_METADATA_INVALID")
+            if "entrypoint_path" in metadata:
+                alternate = source_path(metadata["entrypoint_path"])
+                require(alternate == entry or alternate == PurePosixPath("index.ts"),
+                        "SCRATCH_ENTRYPOINT_DRIFT")
+            continue
+        path = source_path(location)
+        # Server may return the exact staged relative name or an absolute
+        # filename under the authoritative entrypoint directory.
+        if path.is_absolute():
+            require(entry.is_absolute() and path.parent == entry.parent, "SCRATCH_SOURCE_PATH_DRIFT")
+        else:
+            require(path.parent == PurePosixPath("."), "SCRATCH_SOURCE_PATH_DRIFT")
+        name = path.name
+        require(name in files and name not in found, "SCRATCH_SOURCE_FILESET_DRIFT")
+        require(decoded == files[name].encode("utf-8"),
+                "SCRATCH_SOURCE_BYTES_DRIFT:" + name)
+        found[name] = True
+    require(set(found) == set(files), "SCRATCH_SOURCE_FILESET_DRIFT")
+
+def verify_deployed_source(slug, actual, files):
+    require(re.fullmatch(r"genie-qa-negative-[0-9a-f]{24}", slug) is not None,
+            "SCRATCH_SOURCE_SCOPE_DENIED")
+    status, response = http(MGMT + "functions/" + slug + "/body",
+                            {"Authorization": "Bearer " + os.environ["SUPABASE_ACCESS_TOKEN"],
+                             "Accept": "multipart/form-data"},
+                            method="GET", timeout=60, multipart_readback=True)
+    require(status == 200, "SCRATCH_SOURCE_READ_FAILED")
+    verify_source_parts(*response, actual, files)
+    # Guard against version or digest replacement while fetching the sources.
+    final = management("functions/" + slug)
+    require(scratch_meta(final, slug, live=True) == actual["ezbr_sha256"] and
+            final["id"] == actual["id"] and final.get("entrypoint_path") == actual.get("entrypoint_path"),
+            "SCRATCH_SOURCE_READBACK_RACE")
+    print("SCRATCH_DEPLOYED_SOURCE_READBACK_PASS; exact two-file source and stable live digest", flush=True)
 
 def fixture_rows(env, run_id):
     require(re.fullmatch(r"[0-9a-f]{24}", run_id) is not None, "PROBE_LITERAL_INVALID")
@@ -349,7 +440,9 @@ def full_probes(env, key):
         if isinstance(deployed, dict) and deployed.get("slug") == slug and isinstance(deployed.get("id"), str):
             deployed_id = deployed["id"]
         scratch_meta(deployed, slug)
-        verify_scratch_readback(compiled, deployed, management("functions/" + slug), slug)
+        actual = management("functions/" + slug)
+        verify_scratch_readback(compiled, deployed, actual, slug)
+        verify_deployed_source(slug, actual, files)
         # Anonymous call with no capability must never enter the handler.
         status, body = http(BASE + "/functions/v1/" + slug, {"apikey":key}, {"action":"pt409"})
         require(status == 403 and body == {"ok":False,"error":"scope_denied"}, "SCRATCH_CAPABILITY_DENIAL_FAILED")

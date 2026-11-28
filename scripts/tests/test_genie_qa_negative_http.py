@@ -2,6 +2,7 @@ import os
 import sys
 import unittest
 import hashlib
+import base64
 import tempfile
 import types
 from pathlib import Path
@@ -252,7 +253,7 @@ class TransportTests(unittest.TestCase):
         slug = "genie-qa-negative-" + "b"*24
         base = {k:{} for k in t.BUNDLES}
         meta = {"slug":slug,"name":slug,"id":"synthetic-id","verify_jwt":False,"version":1,"status":"ACTIVE","ezbr_sha256":"c"*64}
-        for failure in ("none", "provider", "cleanup", "digest", "lost_pt409", "pt409_500", "pt409_bad_body"):
+        for failure in ("none", "provider", "cleanup", "digest", "compile_digest", "source_drift", "lost_pt409", "pt409_500", "pt409_bad_body"):
             deployed = False
             deleted = False
             attempted = []
@@ -265,7 +266,7 @@ class TransportTests(unittest.TestCase):
                     return 200, {}
                 if "bundleOnly=true" not in path:
                     deployed=True
-                return 201,dict(meta,ezbr_sha256="d"*64) if failure == "digest" and "bundleOnly=true" in path else meta
+                return 201,dict(meta,ezbr_sha256="d"*64) if ((failure == "digest" and "bundleOnly=true" not in path) or (failure == "compile_digest" and "bundleOnly=true" in path)) else meta
             def inv():
                 return dict(base,**({slug:meta} if deployed else {}))
             def request(url,headers,data=None,**kwargs):
@@ -287,19 +288,24 @@ class TransportTests(unittest.TestCase):
                         return 409, {"ok":False,"code":"PT409","upstream_status":409,"synthetic_session":True,"cleanup_complete":False}
                     return 409,{"ok":False,"code":"PT409","upstream_status":409,"synthetic_session":True,"cleanup_complete":True}
                 self.fail("unexpected action")
-            with patch.object(t,"scope"), patch.object(t,"snapshot",return_value=t.BASELINE), patch.object(t,"inventory"), patch.object(t,"assert_exact_main"), patch.object(t,"function_inventory",side_effect=inv), patch.object(t,"management",return_value=meta), patch.object(t,"management_mutation",side_effect=mutate), patch.object(t,"recover_fixture", side_effect=t.Denied("SCRATCH_IDENTITY_CLEANUP_FAILED") if failure == "cleanup" else None) as recover, patch.object(t,"fixture_rows",return_value=[]) as absence, patch.object(t,"http",side_effect=request), patch.object(t.secrets,"token_hex",side_effect=lambda n: "b"*24 if n==12 else "a"*(n*2)):
-                if failure == "none":
+            with patch.object(t,"scope"), patch.object(t,"snapshot",return_value=t.BASELINE), patch.object(t,"inventory"), patch.object(t,"assert_exact_main"), patch.object(t,"function_inventory",side_effect=inv), patch.object(t,"management",return_value=meta), patch.object(t,"management_mutation",side_effect=mutate), patch.object(t,"verify_deployed_source",side_effect=t.Denied("SCRATCH_SOURCE_BYTES_DRIFT:index.ts") if failure == "source_drift" else None) as source_check, patch.object(t,"recover_fixture", side_effect=t.Denied("SCRATCH_IDENTITY_CLEANUP_FAILED") if failure == "cleanup" else None) as recover, patch.object(t,"fixture_rows",return_value=[]) as absence, patch.object(t,"http",side_effect=request), patch.object(t.secrets,"token_hex",side_effect=lambda n: "b"*24 if n==12 else "a"*(n*2)):
+                if failure in ("none","compile_digest"):
                     t.full_probes({}, "sb_publishable_test")
                 else:
                     reason = {"provider":"REAL_PROVIDER_DENIAL_NOT_PROVEN",
                               "cleanup":"SCRATCH_IDENTITY_CLEANUP_FAILED",
-                              "digest":"SCRATCH_BUNDLE_DRIFT",
+                              "digest":"SCRATCH_DEPLOY_HASH_DRIFT",
+                              "source_drift":"SCRATCH_SOURCE_BYTES_DRIFT:index.ts",
                               "lost_pt409":"SCRATCH_REQUEST_OUTCOME_UNKNOWN",
                               "pt409_500":"SCRATCH_REQUEST_OUTCOME_UNKNOWN",
                               "pt409_bad_body":"SCRATCH_REQUEST_OUTCOME_UNKNOWN"}[failure]
                     with self.assertRaisesRegex(t.Denied, reason):
                         t.full_probes({}, "sb_publishable_test")
                 recover.assert_called_once()
+                if failure == "digest":
+                    source_check.assert_not_called()
+                else:
+                    source_check.assert_called_once()
                 if failure in ("cleanup","lost_pt409","pt409_500","pt409_bad_body"):
                     self.assertFalse(deleted)
                     self.assertTrue(deployed)
@@ -335,8 +341,71 @@ class TransportTests(unittest.TestCase):
         for bad in (base,dict(live,verify_jwt=True),dict(live,id="other"),dict(live,version=2)):
             with self.assertRaises(t.Denied):
                 t.verify_scratch_readback(base,base,bad,slug)
-        with self.assertRaisesRegex(t.Denied,"SCRATCH_BUNDLE_DRIFT"):
-            t.verify_scratch_readback(dict(base,ezbr_sha256="b"*64),base,live,slug)
+        self.assertEqual(t.verify_scratch_readback(dict(base,ezbr_sha256="b"*64),base,live,slug),"a"*64)
+        with self.assertRaisesRegex(t.Denied,"SCRATCH_DEPLOY_HASH_DRIFT"):
+            t.verify_scratch_readback(base,dict(base,ezbr_sha256="b"*64),live,slug)
+        for bad, reason in ((dict(live,status="INACTIVE"),"SCRATCH_LIVE_STATUS_DRIFT"),
+                            (dict(live,version=2),"SCRATCH_LIVE_VERSION_DRIFT")):
+            with self.assertRaisesRegex(t.Denied,reason):
+                t.verify_scratch_readback(base,base,bad,slug)
+
+    def test_source_readback_exact_bytes_and_paths(self):
+        files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
+        entry = "/tmp/qa/source/index.ts"
+        actual = {"entrypoint_path":"file://" + entry}
+        def body(parts):
+            data = []
+            for name, content in parts:
+                data.append(b"--test\r\nContent-Disposition: form-data; name=\"file\"\r\nSupabase-Path: " +
+                            name.encode() + b"\r\nContent-Type: application/octet-stream\r\n\r\n" +
+                            content.encode() + b"\r\n")
+            return b"".join(data) + b"--test--\r\n"
+        ct = "multipart/form-data; boundary=test"
+        valid = [(entry, files["index.ts"]),("/tmp/qa/source/provider-verify.mjs",files["provider-verify.mjs"])]
+        t.verify_source_parts(ct,body(valid),actual,files)
+        t.verify_source_parts(ct,body(list(files.items())),actual,files)
+        for parts, reason in (
+            ([valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
+            (valid + [valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
+            (valid + [("/tmp/qa/source/extra.ts","extra")],"SCRATCH_SOURCE_FILESET_DRIFT"),
+            ([(entry,"changed"),valid[1]],"SCRATCH_SOURCE_BYTES_DRIFT:index.ts"),
+            ([("/other/index.ts",files["index.ts"]),valid[1]],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([("../index.ts",files["index.ts"]),valid[1]],"SCRATCH_SOURCE_PATH_INVALID"),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(t.Denied,reason):
+                    t.verify_source_parts(ct,body(parts),actual,files)
+        with self.assertRaisesRegex(t.Denied,"SCRATCH_SOURCE_MULTIPART_INVALID"):
+            t.verify_source_parts("application/json",b"{}",actual,files)
+
+    def test_source_readback_rejects_transfer_decoding_defects(self):
+        files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
+        actual = {"entrypoint_path":"file:///tmp/qa/source/index.ts"}
+        ct = "multipart/form-data; boundary=test"
+        def part(disposition, content, malformed=False):
+            encoded = base64.b64encode(content)
+            if malformed:
+                # Python's decoder recovers the original bytes but records
+                # InvalidBase64CharactersDefect only after payload decoding.
+                encoded = encoded[:4] + b"!" + encoded[4:]
+            return (b"--test\r\nContent-Disposition: " + disposition +
+                    b"\r\nContent-Transfer-Encoding: base64\r\n\r\n" + encoded + b"\r\n")
+        first = b'form-data; name="file"; filename="index.ts"'
+        second = b'form-data; name="file"; filename="provider-verify.mjs"'
+        meta = b'form-data; name="metadata"'
+        metadata = b'{"entrypoint_path":"index.ts"}'
+        good_first = part(first, files["index.ts"].encode())
+        good_second = part(second, files["provider-verify.mjs"].encode())
+        good_meta = part(meta, metadata)
+        end = b"--test--\r\n"
+        t.verify_source_parts(ct, good_meta + good_first + good_second + end, actual, files)
+        for malformed in (
+            good_meta + part(first, files["index.ts"].encode(), True) + good_second,
+            good_meta + good_first + part(second, files["provider-verify.mjs"].encode(), True),
+            part(meta, metadata, True) + good_first + good_second,
+        ):
+            with self.assertRaisesRegex(t.Denied, "SCRATCH_SOURCE_PART_INVALID"):
+                t.verify_source_parts(ct, malformed + end, actual, files)
 
     def test_expiry_guards_and_recovery_only_window(self):
         src = t.stage_probe("b"*24,"a"*64,123456789)["index.ts"]
