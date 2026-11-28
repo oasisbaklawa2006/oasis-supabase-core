@@ -64,7 +64,10 @@ type Eligibility = { state: EligibilityState; allowOtp: boolean; message: string
 function output(status: number, body: Record<string, unknown>) {
   return new Response(JSON.stringify(body), {status, headers: {"Content-Type": "application/json", "Cache-Control": "no-store"}});
 }
-function check(ok: unknown) { if (!ok) throw Error("QA_PROBE_STOP"); }
+class ProbeStop extends Error {
+  constructor(readonly stage: string) { super("QA_PROBE_STOP"); }
+}
+function check(ok: unknown, stage = "scope") { if (!ok) throw new ProbeStop(stage); }
 function safeUid(uid: unknown): uid is string {
   return typeof uid === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uid);
 }
@@ -90,18 +93,18 @@ async function cleanup(uid: string, accessToken?: string) {
   const logout = accessToken ? await admin!.auth.admin.signOut(accessToken, "global") : null;
   const user = await admin!.from("users").delete().eq("id", uid).eq("email", EMAIL);
   const removed = await admin!.auth.admin.deleteUser(uid, false);
-  check(!profile.error && !logout?.error && !user.error && !removed.error);
+  check(!profile.error && !logout?.error && !user.error && !removed.error, "identity_cleanup");
 }
 async function cartProbe(publicKey: string) {
   check(admin && isolated());
   // Direct privileged read only; get_customer_order_draft_v1 can create a cart
   // if none exists, so the diagnostic intentionally does not call that RPC.
   const line = await admin!.from("customer_order_draft_lines").select("id,product_id,quantity,draft_id").eq("id", LINE).single();
-  check(!line.error && line.data?.id === LINE && line.data?.product_id === PRODUCT && Number(line.data?.quantity) === 18);
+  check(!line.error && line.data?.id === LINE && line.data?.product_id === PRODUCT && Number(line.data?.quantity) === 18, "cart_line");
   const draft = await admin!.from("customer_order_drafts").select("id,company_id,status,readiness_status").eq("id", line.data!.draft_id).single();
-  check(!draft.error && draft.data?.company_id === COMPANY && draft.data?.status === "active" && draft.data?.readiness_status === "ready");
+  check(!draft.error && draft.data?.company_id === COMPANY && draft.data?.status === "active" && draft.data?.readiness_status === "ready", "cart_draft");
   const sentinel = await admin!.from("products").select("id").eq("id", WRONG_PRODUCT).limit(1);
-  check(!sentinel.error && sentinel.data?.length === 0);
+  check(!sentinel.error && sentinel.data?.length === 0, "cart_sentinel");
   let uid: string | undefined;
   let accessToken: string | undefined;
   try {
@@ -114,21 +117,21 @@ async function cartProbe(publicKey: string) {
       app_metadata: {genie_qa_transport_run: RUN}});
     const user = created.data?.user;
     check(!created.error && user?.email === EMAIL && safeUid(user?.id) &&
-      user?.app_metadata?.genie_qa_transport_run === RUN);
+      user?.app_metadata?.genie_qa_transport_run === RUN, "auth_create");
     uid = user!.id;
     check(isolated() && Date.now() < EXPIRY);
     const profile = await admin!.from("profiles").insert({id: uid, role: "B2B_BUYER",
       status: "approved", is_approved: true, company_id: COMPANY, price_tier: "B2B", email: EMAIL});
-    check(!profile.error);
+    check(!profile.error, "profile_insert");
     const client = createClient(QA_URL, publicKey, clientOptions);
     check(isolated() && Date.now() < EXPIRY);
     const signed = await client.auth.signInWithPassword({email: EMAIL, password});
-    check(!signed.error && signed.data.user?.id === uid && signed.data.session?.access_token);
+    check(!signed.error && signed.data.user?.id === uid && signed.data.session?.access_token, "auth_signin");
     accessToken = signed.data.session!.access_token;
-    check(Number(signed.data.session!.expires_in) > 0 && Number(signed.data.session!.expires_in) <= 3600);
+    check(Number(signed.data.session!.expires_in) > 0 && Number(signed.data.session!.expires_in) <= 3600, "session_expiry");
     const headers = {"apikey": publicKey, "Authorization": "Bearer " + accessToken, "Content-Type": "application/json"};
     const authority = await boundedFetch(QA_URL + "/rest/v1/rpc/customer_buyer_eligible_company_id", {method:"POST", headers, body:"{}"});
-    check(authority.status === 200 && await authority.json() === COMPANY);
+    check(authority.status === 200 && await authority.json() === COMPANY, "buyer_authority");
     check(isolated() && Date.now() < EXPIRY);
     // Actual PostgREST HTTP status, not a simulated SQL exception or Edge mapping.
     // Nonexistent product UUID cannot equal the FK-backed line's product.
@@ -136,7 +139,7 @@ async function cartProbe(publicKey: string) {
       method:"POST", headers, body:JSON.stringify({p_line_id:LINE,p_product_id:WRONG_PRODUCT,p_expected_quantity:19,p_quantity:18})});
     const body = await res.json();
     check(res.status === 409 && body?.code === "PT409" && typeof body.message === "string" &&
-      body.message.includes("GENIE_CART_STALE"));
+      body.message.includes("GENIE_CART_STALE"), "cart_conflict");
   } finally {
     if (uid) await cleanup(uid, accessToken);
   }
@@ -166,7 +169,7 @@ async function providerProbe() {
   const raw = result.raw as Record<string, unknown>;
   const message = typeof raw?.message === "string" ? raw.message.toLowerCase().replace(/[^a-z]/g,"") : "";
   check(observed && [200,400,401,403].includes(status) && result.ok === false &&
-    raw?.type === "error" && ["invalidaccesstoken","invalidtoken"].includes(message));
+    raw?.type === "error" && ["invalidaccesstoken","invalidtoken","accesstokenisinvalid","accesstokeninvalid"].includes(message), "provider_denial");
   return output(401, {ok:false,error:"provider_verification_failed",provider_reached:true,provider_invalid_token:true,upstream_status:status});
 }
 const seen = new Set<string>();
@@ -193,10 +196,11 @@ Deno.serve(async (req) => {
       return await cartProbe(publicKey);
     }
     const eligibility = await classifyMobile(action === "rejected" ? "910000000001" : "910000000002");
-    check(eligibility.state === (action === "rejected" ? "rejected" : "employee") && eligibility.allowOtp === false);
+    check(eligibility.state === (action === "rejected" ? "rejected" : "employee") && eligibility.allowOtp === false, "classification");
     return output(200,{ok:true,state:eligibility.state,allowOtp:false});
-  } catch {
-    // No raw errors, tokens, identity details or provider responses.
-    return output(500,{ok:false,error:"probe_failed"});
+  } catch (error) {
+    // Only a source-owned stage label, never a raw SDK/provider error.
+    const stage = error instanceof ProbeStop ? error.stage : "transport";
+    return output(500,{ok:false,error:"probe_failed",stage});
   }
 });

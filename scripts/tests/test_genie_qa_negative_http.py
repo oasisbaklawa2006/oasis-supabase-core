@@ -352,7 +352,7 @@ class TransportTests(unittest.TestCase):
     def test_source_readback_exact_bytes_and_paths(self):
         files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
         entry = "/tmp/qa/source/index.ts"
-        actual = {"entrypoint_path":"file://" + entry}
+        actual = {"entrypoint_path":"file://" + entry, "slug":"genie-qa-negative-"+"b"*24, "id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
         def body(parts):
             data = []
             for name, content in parts:
@@ -364,7 +364,19 @@ class TransportTests(unittest.TestCase):
         valid = [(entry, files["index.ts"]),("/tmp/qa/source/provider-verify.mjs",files["provider-verify.mjs"])]
         t.verify_source_parts(ct,body(valid),actual,files)
         t.verify_source_parts(ct,body(list(files.items())),actual,files)
+        slug = actual["slug"]
+        hosted = "/tmp/user_fn_" + t.REF + "_" + actual["id"] + "_23/source"
+        # CLI server-unbundle fixtures use source/index.ts; the QA connector
+        # returns slug/index.ts. Cover every explicitly supported namespace.
+        for root in ("source", "src", "/src", slug, "supabase/functions/"+slug,
+                     "source/"+slug, "source/supabase/functions/"+slug,
+                     hosted, hosted+"/"+slug, hosted+"/supabase/functions/"+slug):
+            with self.subTest(root=root):
+                t.verify_source_parts(ct,body([(root+"/"+n,v) for n,v in files.items()]),actual,files)
         for parts, reason in (
+            ([("source/index.ts",files["index.ts"]),(slug+"/provider-verify.mjs",files["provider-verify.mjs"])],"SCRATCH_SOURCE_ROOT_MISMATCH"),
+            ([("/tmp/user_fn_tcxvcatsqqertcnycuop_"+actual["id"]+"_23/source/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([("/tmp/user_fn_"+t.REF+"_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
             ([valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
             (valid + [valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
             (valid + [("/tmp/qa/source/extra.ts","extra")],"SCRATCH_SOURCE_FILESET_DRIFT"),
@@ -380,7 +392,7 @@ class TransportTests(unittest.TestCase):
 
     def test_source_readback_rejects_transfer_decoding_defects(self):
         files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
-        actual = {"entrypoint_path":"file:///tmp/qa/source/index.ts"}
+        actual = {"entrypoint_path":"file:///tmp/qa/source/index.ts", "slug":"genie-qa-negative-"+"b"*24, "id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
         ct = "multipart/form-data; boundary=test"
         def part(disposition, content, malformed=False):
             encoded = base64.b64encode(content)
@@ -393,7 +405,7 @@ class TransportTests(unittest.TestCase):
         first = b'form-data; name="file"; filename="index.ts"'
         second = b'form-data; name="file"; filename="provider-verify.mjs"'
         meta = b'form-data; name="metadata"'
-        metadata = b'{"entrypoint_path":"index.ts"}'
+        metadata = b'{"entrypoint_path":"index.ts","deno2_entrypoint_path":"source/index.ts"}'
         good_first = part(first, files["index.ts"].encode())
         good_second = part(second, files["provider-verify.mjs"].encode())
         good_meta = part(meta, metadata)
@@ -406,6 +418,17 @@ class TransportTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(t.Denied, "SCRATCH_SOURCE_PART_INVALID"):
                 t.verify_source_parts(ct, malformed + end, actual, files)
+
+    def test_probe_diagnostics_do_not_echo_untrusted_values(self):
+        with patch("builtins.print") as printer:
+            t.report_probe_failure("pt409",500,{"stage":"auth_signin","raw":"secret"})
+            printer.assert_called_once_with("SCRATCH_PROBE_FAILURE:pt409:HTTP_500:auth_signin",flush=True)
+            printer.reset_mock()
+            t.report_probe_failure("provider",500,{"stage":"secret","raw":"secret"})
+            printer.assert_called_once_with("SCRATCH_PROBE_FAILURE:provider:HTTP_500:unclassified",flush=True)
+            printer.reset_mock()
+            t.report_probe_failure("provider","secret",{"stage":[]})
+            printer.assert_called_once_with("SCRATCH_PROBE_FAILURE:provider:HTTP_unknown:unclassified",flush=True)
 
     def test_expiry_guards_and_recovery_only_window(self):
         src = t.stage_probe("b"*24,"a"*64,123456789)["index.ts"]
