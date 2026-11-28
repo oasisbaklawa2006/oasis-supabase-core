@@ -326,15 +326,18 @@ def source_roots(actual):
     return roots, function_id, slug
 
 def source_root_allowed(path, roots, function_id, slug):
-    if path.parent in roots:
+    parent = path.parent
+    if parent in roots:
         return True
-    # Use a static pattern and exact comparisons, not a pattern constructed
-    # from remote metadata. The staging generation is not an identity.
-    match = re.fullmatch(
-        r"/tmp/user_fn_([a-z0-9]{20})_([0-9a-f-]{36})_[0-9]+/source(?:/([A-Za-z0-9_/-]+))?",
-        str(path.parent))
-    return (match is not None and match.group(1) == REF and match.group(2) == function_id
-            and match.group(3) in (None, slug, "functions/" + slug, "supabase/functions/" + slug))
+    # Hosted staging paths are remote protocol metadata, not local storage.
+    # Compare their POSIX components; never open or extract these paths.
+    parts = parent.parts
+    if parts[:2] != ("/", "tmp") or parts[3:4] != ("source",):
+        return False
+    match = re.fullmatch(r"user_fn_([a-z0-9]{20})_([0-9a-f-]{36})_[0-9]+", parts[2])
+    if match is None or match.groups() != (REF, function_id):
+        return False
+    return parts[4:] in ((), (slug,), ("functions", slug), ("supabase", "functions", slug))
 
 def verify_source_parts(content_type, payload, actual, files):
     # Supabase CLI --use-api negotiates multipart/form-data for source readback.

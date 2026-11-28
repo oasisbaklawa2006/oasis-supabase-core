@@ -370,13 +370,19 @@ class TransportTests(unittest.TestCase):
         # returns slug/index.ts. Cover every explicitly supported namespace.
         for root in ("source", "src", "/src", slug, "supabase/functions/"+slug,
                      "source/"+slug, "source/supabase/functions/"+slug,
-                     hosted, hosted+"/"+slug, hosted+"/supabase/functions/"+slug):
+                     hosted, hosted+"/"+slug, hosted+"/functions/"+slug,
+                     hosted+"/supabase/functions/"+slug, hosted.replace("_23/source", "_999/source")):
             with self.subTest(root=root):
                 t.verify_source_parts(ct,body([(root+"/"+n,v) for n,v in files.items()]),actual,files)
         for parts, reason in (
             ([("source/index.ts",files["index.ts"]),(slug+"/provider-verify.mjs",files["provider-verify.mjs"])],"SCRATCH_SOURCE_ROOT_MISMATCH"),
             ([("/tmp/user_fn_tcxvcatsqqertcnycuop_"+actual["id"]+"_23/source/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
             ([("/tmp/user_fn_"+t.REF+"_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted.replace("user_fn_", "other_fn_")+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted.replace("_23/source", "_x/source")+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted.replace("/source", "/other")+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted+"/extra/"+slug+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted.replace("/tmp/", "/var/")+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
             ([valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
             (valid + [valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
             (valid + [("/tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/extra.ts","extra")],"SCRATCH_SOURCE_FILESET_DRIFT"),
