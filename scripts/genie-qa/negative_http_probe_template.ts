@@ -111,7 +111,11 @@ async function cartProbe(publicKey: string) {
     // Real GoTrue session, never sign a JWT manually and never use Buyer A/B credentials.
     // The temporary principal has only a buyer profile in the already-synthetic
     // company. No company insert (which would create financial opening evidence).
-    const password = crypto.randomUUID() + crypto.randomUUID() + "aA1!";
+    // GoTrue rejects passwords longer than 72 characters. Two UUIDs
+    // without separators retain 244 random bits and yield 68 ASCII characters.
+    const password = crypto.randomUUID().replaceAll("-", "") +
+      crypto.randomUUID().replaceAll("-", "") + "aA1!";
+    check(password.length === 68, "auth_create");
     check(isolated() && Date.now() < EXPIRY);
     const created = await admin!.auth.admin.createUser({email: EMAIL, password, email_confirm: true,
       app_metadata: {genie_qa_transport_run: RUN}});

@@ -467,6 +467,18 @@ class TransportTests(unittest.TestCase):
             t.report_probe_failure("provider","secret",{"stage":[]})
             printer.assert_called_once_with("SCRATCH_PROBE_FAILURE:provider:HTTP_unknown:unclassified",flush=True)
 
+    def test_scratch_password_respects_gotrue_limit(self):
+        src = t.stage_probe("b"*24,"a"*64,123456789)["index.ts"]
+        self.assertIn('const password = crypto.randomUUID().replaceAll("-", "") +\n'
+                      '      crypto.randomUUID().replaceAll("-", "") + "aA1!";', src)
+        self.assertIn('check(password.length === 68, "auth_create");', src)
+        self.assertLess(src.index('check(password.length === 68'), src.index('auth.admin.createUser'))
+        self.assertNotIn('crypto.randomUUID() + crypto.randomUUID()', src)
+        sample = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        password = sample.replace("-", "") * 2 + "aA1!"
+        self.assertEqual(len(password.encode("ascii")), 68)
+        self.assertLessEqual(len(password.encode("ascii")), 72)
+
     def test_expiry_guards_and_recovery_only_window(self):
         src = t.stage_probe("b"*24,"a"*64,123456789)["index.ts"]
         self.assertIn("const CLEANUP_EXPIRY = EXPIRY + 8 * 60 * 1000",src)
