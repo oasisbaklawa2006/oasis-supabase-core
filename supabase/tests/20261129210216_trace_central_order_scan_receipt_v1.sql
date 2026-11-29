@@ -1,3 +1,4 @@
+-- Contract for migration 20261129210216_trace_central_order_scan_receipt_v1.sql.
 -- Actual canonical schema, not the earlier synthetic role-helper shim.
 -- All test fixtures roll back in the governed disposable pgTAP suite.
 BEGIN;
