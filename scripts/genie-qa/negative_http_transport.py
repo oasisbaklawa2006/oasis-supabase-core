@@ -308,6 +308,37 @@ def source_path(value):
     require(":" not in value and ".." not in value.split("/"), "SCRATCH_SOURCE_PATH_INVALID")
     return PurePosixPath(value)
 
+def source_roots(actual):
+    # Only explicit, coherent logical namespaces are accepted. The metadata
+    # entrypoint is checked against the same rules as every multipart file.
+    slug = actual.get("slug", "")
+    require(isinstance(slug, str) and re.fullmatch(r"genie-qa-negative-[0-9a-f]{24}", slug),
+            "SCRATCH_SOURCE_SCOPE_DENIED")
+    roots = {PurePosixPath("."), PurePosixPath("source"), PurePosixPath("src"),
+             PurePosixPath("/src")}
+    for prefix in ("", "source/", "src/", "/src/", "functions/", "supabase/functions/",
+                   "source/functions/", "source/supabase/functions/", "src/supabase/functions/"):
+        roots.add(PurePosixPath(prefix + slug))
+    function_id = actual.get("id", "")
+    require(isinstance(function_id, str) and re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", function_id),
+        "SCRATCH_SOURCE_ID_INVALID")
+    return roots, function_id, slug
+
+def source_root_allowed(path, roots, function_id, slug):
+    parent = path.parent
+    if parent in roots:
+        return True
+    # Hosted staging paths are remote protocol metadata, not local storage.
+    # Compare their POSIX components; never open or extract these paths.
+    parts = parent.parts
+    if parts[:2] != ("/", "tmp") or parts[3:4] != ("source",):
+        return False
+    match = re.fullmatch(r"user_fn_([a-z0-9]{20})_([0-9a-f-]{36})_[0-9]+", parts[2])
+    if match is None or match.groups() != (REF, function_id):
+        return False
+    return parts[4:] in ((), (slug,), ("functions", slug), ("supabase", "functions", slug))
+
 def verify_source_parts(content_type, payload, actual, files):
     # Supabase CLI --use-api negotiates multipart/form-data for source readback.
     # Parse in memory: never extract remote paths, print sources, or execute them.
@@ -321,7 +352,10 @@ def verify_source_parts(content_type, payload, actual, files):
             and not message.defects, "SCRATCH_SOURCE_MULTIPART_INVALID")
     entry = source_path(actual.get("entrypoint_path"))
     require(entry.name == "index.ts", "SCRATCH_ENTRYPOINT_DRIFT")
+    roots, function_id, slug = source_roots(actual)
+    require(source_root_allowed(entry, roots, function_id, slug), "SCRATCH_ENTRYPOINT_DRIFT")
     found = {}
+    source_parent = None
     metadata_seen = False
     for part in message.iter_parts():
         require(not part.is_multipart() and not part.defects, "SCRATCH_SOURCE_PART_INVALID")
@@ -341,18 +375,19 @@ def verify_source_parts(content_type, payload, actual, files):
             except (ValueError, TypeError):
                 raise Denied("SCRATCH_SOURCE_METADATA_INVALID") from None
             require(isinstance(metadata, dict), "SCRATCH_SOURCE_METADATA_INVALID")
-            if "entrypoint_path" in metadata:
-                alternate = source_path(metadata["entrypoint_path"])
-                require(alternate == entry or alternate == PurePosixPath("index.ts"),
-                        "SCRATCH_ENTRYPOINT_DRIFT")
+            for field in ("entrypoint_path", "deno2_entrypoint_path"):
+                if field in metadata:
+                    alternate = source_path(metadata[field])
+                    require(alternate.name == "index.ts" and source_root_allowed(alternate, roots, function_id, slug),
+                            "SCRATCH_ENTRYPOINT_DRIFT")
             continue
         path = source_path(location)
-        # Server may return the exact staged relative name or an absolute
-        # filename under the authoritative entrypoint directory.
-        if path.is_absolute():
-            require(entry.is_absolute() and path.parent == entry.parent, "SCRATCH_SOURCE_PATH_DRIFT")
-        else:
-            require(path.parent == PurePosixPath("."), "SCRATCH_SOURCE_PATH_DRIFT")
+        require(source_root_allowed(path, roots, function_id, slug), "SCRATCH_SOURCE_PATH_DRIFT")
+        # A single coherent source directory is required for the relative
+        # provider import. Do not accept two same-name aliases from different roots.
+        if source_parent is None:
+            source_parent = path.parent
+        require(path.parent == source_parent, "SCRATCH_SOURCE_ROOT_MISMATCH")
         name = path.name
         require(name in files and name not in found, "SCRATCH_SOURCE_FILESET_DRIFT")
         require(decoded == files[name].encode("utf-8"),
@@ -368,6 +403,7 @@ def verify_deployed_source(slug, actual, files):
                              "Accept": "multipart/form-data"},
                             method="GET", timeout=60, multipart_readback=True)
     require(status == 200, "SCRATCH_SOURCE_READ_FAILED")
+    require(isinstance(response, tuple) and len(response) == 2, "SCRATCH_SOURCE_RESPONSE_INVALID")
     verify_source_parts(*response, actual, files)
     # Guard against version or digest replacement while fetching the sources.
     final = management("functions/" + slug)
@@ -406,6 +442,17 @@ def recover_fixture(env, call, run_id):
         if attempt < 2:
             time.sleep(2)
     raise Denied("SCRATCH_IDENTITY_CLEANUP_FAILED")
+
+def report_probe_failure(action, status, body):
+    stages = {"scope", "cart_line", "cart_draft", "cart_sentinel", "auth_create",
+              "profile_insert", "auth_signin", "session_expiry", "buyer_authority",
+              "cart_conflict", "identity_cleanup", "provider_denial", "classification", "transport"}
+    stage = body.get("stage") if isinstance(body, dict) else None
+    if not isinstance(stage, str) or stage not in stages:
+        stage = "unclassified"
+    require(action in ("rejected", "staff", "provider", "pt409"), "SCRATCH_LOG_SCOPE_DENIED")
+    status_label = str(status) if type(status) is int and 100 <= status <= 599 else "unknown"
+    print("SCRATCH_PROBE_FAILURE:" + action + ":HTTP_" + status_label + ":" + stage, flush=True)
 
 def full_probes(env, key):
     # Assert original immutable state before any temporary principal exists.
@@ -446,22 +493,37 @@ def full_probes(env, key):
         # Anonymous call with no capability must never enter the handler.
         status, body = http(BASE + "/functions/v1/" + slug, {"apikey":key}, {"action":"pt409"})
         require(status == 403 and body == {"ok":False,"error":"scope_denied"}, "SCRATCH_CAPABILITY_DENIAL_FAILED")
-        for action, expected in (("rejected","rejected"),("staff","employee")):
-            status, body = call({"action":action})
-            require(status == 200 and body == {"ok":True,"state":expected,"allowOtp":False}, "FIXTURE_CLASSIFICATION_FAILED:" + action)
-            print(action + "_fixture_classification: HTTP 200 PASS", flush=True)
-        status, body = call({"action":"provider"})
-        require(status in (401,403) and isinstance(body, dict) and body.get("ok") is False
-                and body.get("error") == "provider_verification_failed" and body.get("provider_reached") is True
-                and body.get("provider_invalid_token") is True and body.get("upstream_status") in (200,400,401,403),
-                "REAL_PROVIDER_DENIAL_NOT_PROVEN")
-        print("real_provider_invalid_token: HTTP " + str(status) + " PASS", flush=True)
+        # Collect independent read-only probe outcomes in one run instead
+        # of stopping at the first classification/provider mismatch.
+        failures = []
+        for action, expected in (("rejected","rejected"),("staff","employee"),("provider",None)):
+            status, body = None, None
+            try:
+                status, body = call({"action":action})
+                if action == "provider":
+                    require(status in (401,403) and isinstance(body, dict) and body.get("ok") is False
+                            and body.get("error") == "provider_verification_failed" and body.get("provider_reached") is True
+                            and body.get("provider_invalid_token") is True and body.get("upstream_status") in (200,400,401,403),
+                            "REAL_PROVIDER_DENIAL_NOT_PROVEN")
+                    print("real_provider_invalid_token: HTTP " + str(status) + " PASS", flush=True)
+                else:
+                    require(status == 200 and body == {"ok":True,"state":expected,"allowOtp":False},
+                            "FIXTURE_CLASSIFICATION_FAILED:" + action)
+                    print(action + "_fixture_classification: HTTP 200 PASS", flush=True)
+            except Denied as exc:
+                failures.append(str(exc))
+                report_probe_failure(action, status, body)
+        # Never create an identity when any preceding denial probe failed.
+        require(not failures, ";".join(failures))
         require(snapshot(env) == BASELINE, "QA_BASELINE_CHANGED_BEFORE_CAS")
         inventory()
         pt409_in_flight = True
         status, body = call({"action":"pt409"})
-        require(status == 409 and body == {"ok":False,"code":"PT409","upstream_status":409,
-                "synthetic_session":True,"cleanup_complete":True}, "REAL_PT409_NOT_PROVEN")
+        expected_conflict = {"ok":False,"code":"PT409","upstream_status":409,
+                             "synthetic_session":True,"cleanup_complete":True}
+        if status != 409 or body != expected_conflict:
+            report_probe_failure("pt409", status, body)
+            raise Denied("REAL_PT409_NOT_PROVEN")
         # A 500 or malformed response may hide a late Auth create commit.
         # Only the exact success contract establishes the handler completed.
         pt409_in_flight = False

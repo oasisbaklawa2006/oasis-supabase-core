@@ -253,10 +253,21 @@ class TransportTests(unittest.TestCase):
         slug = "genie-qa-negative-" + "b"*24
         base = {k:{} for k in t.BUNDLES}
         meta = {"slug":slug,"name":slug,"id":"synthetic-id","verify_jwt":False,"version":1,"status":"ACTIVE","ezbr_sha256":"c"*64}
-        for failure in ("none", "provider", "cleanup", "digest", "compile_digest", "source_drift", "lost_pt409", "pt409_500", "pt409_bad_body"):
+        read_only_failures = {
+            "rejected": [("rejected", 500, {}, "FIXTURE_CLASSIFICATION_FAILED:rejected")],
+            "staff": [("staff", 500, {}, "FIXTURE_CLASSIFICATION_FAILED:staff")],
+            "rejected_transport": [("rejected", None, None, "HTTP_TRANSPORT_FAILED")],
+            "multiple_read_only": [("rejected", 500, {}, "FIXTURE_CLASSIFICATION_FAILED:rejected"),
+                                   ("staff", None, None, "HTTP_TRANSPORT_FAILED"),
+                                   ("provider", 500, {}, "REAL_PROVIDER_DENIAL_NOT_PROVEN")],
+            "provider": [("provider", 500, {}, "REAL_PROVIDER_DENIAL_NOT_PROVEN")],
+        }
+        for failure in ("none", *read_only_failures, "cleanup", "digest", "compile_digest", "source_drift", "lost_pt409", "pt409_500", "pt409_bad_body"):
             deployed = False
             deleted = False
             attempted = []
+            authorized_actions = []
+            injected = {action: (status, body) for action, status, body, _ in read_only_failures.get(failure, [])}
             def mutate(method,path,raw=None,content_type=None):
                 nonlocal deployed, deleted
                 attempted.append((method,path))
@@ -273,12 +284,18 @@ class TransportTests(unittest.TestCase):
                 if "x-genie-qa-proof" not in headers:
                     return 403,{"ok":False,"error":"scope_denied"}
                 action=data["action"]
+                authorized_actions.append(action)
+                if action in injected:
+                    status, body = injected[action]
+                    if status is None:
+                        raise t.Denied("HTTP_TRANSPORT_FAILED")
+                    return status, body
                 if action=="rejected":
                     return 200,{"ok":True,"state":"rejected","allowOtp":False}
                 if action=="staff":
                     return 200,{"ok":True,"state":"employee","allowOtp":False}
                 if action=="provider":
-                    return (500, {}) if failure == "provider" else (401,{"ok":False,"error":"provider_verification_failed","provider_reached":True,"provider_invalid_token":True,"upstream_status":200})
+                    return (401,{"ok":False,"error":"provider_verification_failed","provider_reached":True,"provider_invalid_token":True,"upstream_status":200})
                 if action=="pt409":
                     if failure == "lost_pt409":
                         raise t.Denied("HTTP_TRANSPORT_FAILED")
@@ -288,11 +305,18 @@ class TransportTests(unittest.TestCase):
                         return 409, {"ok":False,"code":"PT409","upstream_status":409,"synthetic_session":True,"cleanup_complete":False}
                     return 409,{"ok":False,"code":"PT409","upstream_status":409,"synthetic_session":True,"cleanup_complete":True}
                 self.fail("unexpected action")
-            with patch.object(t,"scope"), patch.object(t,"snapshot",return_value=t.BASELINE), patch.object(t,"inventory"), patch.object(t,"assert_exact_main"), patch.object(t,"function_inventory",side_effect=inv), patch.object(t,"management",return_value=meta), patch.object(t,"management_mutation",side_effect=mutate), patch.object(t,"verify_deployed_source",side_effect=t.Denied("SCRATCH_SOURCE_BYTES_DRIFT:index.ts") if failure == "source_drift" else None) as source_check, patch.object(t,"recover_fixture", side_effect=t.Denied("SCRATCH_IDENTITY_CLEANUP_FAILED") if failure == "cleanup" else None) as recover, patch.object(t,"fixture_rows",return_value=[]) as absence, patch.object(t,"http",side_effect=request), patch.object(t.secrets,"token_hex",side_effect=lambda n: "b"*24 if n==12 else "a"*(n*2)):
+            with patch.object(t,"scope"), patch.object(t,"snapshot",return_value=t.BASELINE), patch.object(t,"inventory"), patch.object(t,"assert_exact_main"), patch.object(t,"function_inventory",side_effect=inv), patch.object(t,"management",return_value=meta), patch.object(t,"management_mutation",side_effect=mutate), patch.object(t,"verify_deployed_source",side_effect=t.Denied("SCRATCH_SOURCE_BYTES_DRIFT:index.ts") if failure == "source_drift" else None) as source_check, patch.object(t,"recover_fixture", side_effect=t.Denied("SCRATCH_IDENTITY_CLEANUP_FAILED") if failure == "cleanup" else None) as recover, patch.object(t,"fixture_rows",return_value=[]) as absence, patch.object(t,"http",side_effect=request), patch.object(t,"report_probe_failure",wraps=t.report_probe_failure) as report, patch.object(t.secrets,"token_hex",side_effect=lambda n: "b"*24 if n==12 else "a"*(n*2)):
                 if failure in ("none","compile_digest"):
                     t.full_probes({}, "sb_publishable_test")
+                elif failure in read_only_failures:
+                    with self.assertRaises(t.Denied) as denied:
+                        t.full_probes({}, "sb_publishable_test")
+                    self.assertEqual(str(denied.exception), ";".join(reason for _, _, _, reason in read_only_failures[failure]))
+                    self.assertEqual(authorized_actions, ["rejected", "staff", "provider"])
+                    self.assertEqual([entry.args for entry in report.call_args_list],
+                                     [(action, status, body) for action, status, body, _ in read_only_failures[failure]])
                 else:
-                    reason = {"provider":"REAL_PROVIDER_DENIAL_NOT_PROVEN",
+                    reason = {
                               "cleanup":"SCRATCH_IDENTITY_CLEANUP_FAILED",
                               "digest":"SCRATCH_DEPLOY_HASH_DRIFT",
                               "source_drift":"SCRATCH_SOURCE_BYTES_DRIFT:index.ts",
@@ -351,8 +375,8 @@ class TransportTests(unittest.TestCase):
 
     def test_source_readback_exact_bytes_and_paths(self):
         files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
-        entry = "/tmp/qa/source/index.ts"
-        actual = {"entrypoint_path":"file://" + entry}
+        entry = "/tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/index.ts"
+        actual = {"entrypoint_path":"file://" + entry, "slug":"genie-qa-negative-"+"b"*24, "id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
         def body(parts):
             data = []
             for name, content in parts:
@@ -361,13 +385,31 @@ class TransportTests(unittest.TestCase):
                             content.encode() + b"\r\n")
             return b"".join(data) + b"--test--\r\n"
         ct = "multipart/form-data; boundary=test"
-        valid = [(entry, files["index.ts"]),("/tmp/qa/source/provider-verify.mjs",files["provider-verify.mjs"])]
+        valid = [(entry, files["index.ts"]),("/tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/provider-verify.mjs",files["provider-verify.mjs"])]
         t.verify_source_parts(ct,body(valid),actual,files)
         t.verify_source_parts(ct,body(list(files.items())),actual,files)
+        slug = actual["slug"]
+        hosted = "/tmp/user_fn_" + t.REF + "_" + actual["id"] + "_23/source"
+        # CLI server-unbundle fixtures use source/index.ts; the QA connector
+        # returns slug/index.ts. Cover every explicitly supported namespace.
+        for root in ("source", "src", "/src", slug, "supabase/functions/"+slug,
+                     "source/"+slug, "source/supabase/functions/"+slug,
+                     hosted, hosted+"/"+slug, hosted+"/functions/"+slug,
+                     hosted+"/supabase/functions/"+slug, hosted.replace("_23/source", "_999/source")):
+            with self.subTest(root=root):
+                t.verify_source_parts(ct,body([(root+"/"+n,v) for n,v in files.items()]),actual,files)
         for parts, reason in (
+            ([("source/index.ts",files["index.ts"]),(slug+"/provider-verify.mjs",files["provider-verify.mjs"])],"SCRATCH_SOURCE_ROOT_MISMATCH"),
+            ([("/tmp/user_fn_tcxvcatsqqertcnycuop_"+actual["id"]+"_23/source/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([("/tmp/user_fn_"+t.REF+"_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted.replace("user_fn_", "other_fn_")+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted.replace("_23/source", "_x/source")+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted.replace("/source", "/other")+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted+"/extra/"+slug+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
+            ([(hosted.replace("/tmp/", "/var/")+"/"+n,v) for n,v in files.items()],"SCRATCH_SOURCE_PATH_DRIFT"),
             ([valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
             (valid + [valid[0]],"SCRATCH_SOURCE_FILESET_DRIFT"),
-            (valid + [("/tmp/qa/source/extra.ts","extra")],"SCRATCH_SOURCE_FILESET_DRIFT"),
+            (valid + [("/tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/extra.ts","extra")],"SCRATCH_SOURCE_FILESET_DRIFT"),
             ([(entry,"changed"),valid[1]],"SCRATCH_SOURCE_BYTES_DRIFT:index.ts"),
             ([("/other/index.ts",files["index.ts"]),valid[1]],"SCRATCH_SOURCE_PATH_DRIFT"),
             ([("../index.ts",files["index.ts"]),valid[1]],"SCRATCH_SOURCE_PATH_INVALID"),
@@ -375,12 +417,19 @@ class TransportTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 with self.assertRaisesRegex(t.Denied,reason):
                     t.verify_source_parts(ct,body(parts),actual,files)
+        for bad_root in ("/tmp/user_fn_tcxvcatsqqertcnycuop_"+actual["id"]+"_23/source",
+                         "/tmp/user_fn_"+t.REF+"_bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee_23/source",
+                         "/arbitrary/source"):
+            with self.subTest(metadata_root=bad_root):
+                bad_actual = {**actual, "entrypoint_path": "file://" + bad_root + "/index.ts"}
+                with self.assertRaisesRegex(t.Denied,"SCRATCH_ENTRYPOINT_DRIFT"):
+                    t.verify_source_parts(ct,body([(bad_root+"/"+n,v) for n,v in files.items()]),bad_actual,files)
         with self.assertRaisesRegex(t.Denied,"SCRATCH_SOURCE_MULTIPART_INVALID"):
             t.verify_source_parts("application/json",b"{}",actual,files)
 
     def test_source_readback_rejects_transfer_decoding_defects(self):
         files = {"index.ts":"export const x = 1;\n","provider-verify.mjs":"export const y = 2;\n"}
-        actual = {"entrypoint_path":"file:///tmp/qa/source/index.ts"}
+        actual = {"entrypoint_path":"file:///tmp/user_fn_skhpmltfjgqitntkmclb_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_23/source/index.ts", "slug":"genie-qa-negative-"+"b"*24, "id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
         ct = "multipart/form-data; boundary=test"
         def part(disposition, content, malformed=False):
             encoded = base64.b64encode(content)
@@ -393,7 +442,7 @@ class TransportTests(unittest.TestCase):
         first = b'form-data; name="file"; filename="index.ts"'
         second = b'form-data; name="file"; filename="provider-verify.mjs"'
         meta = b'form-data; name="metadata"'
-        metadata = b'{"entrypoint_path":"index.ts"}'
+        metadata = b'{"entrypoint_path":"index.ts","deno2_entrypoint_path":"source/index.ts"}'
         good_first = part(first, files["index.ts"].encode())
         good_second = part(second, files["provider-verify.mjs"].encode())
         good_meta = part(meta, metadata)
@@ -406,6 +455,17 @@ class TransportTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(t.Denied, "SCRATCH_SOURCE_PART_INVALID"):
                 t.verify_source_parts(ct, malformed + end, actual, files)
+
+    def test_probe_diagnostics_do_not_echo_untrusted_values(self):
+        with patch("builtins.print") as printer:
+            t.report_probe_failure("pt409",500,{"stage":"auth_signin","raw":"secret"})
+            printer.assert_called_once_with("SCRATCH_PROBE_FAILURE:pt409:HTTP_500:auth_signin",flush=True)
+            printer.reset_mock()
+            t.report_probe_failure("provider",500,{"stage":"secret","raw":"secret"})
+            printer.assert_called_once_with("SCRATCH_PROBE_FAILURE:provider:HTTP_500:unclassified",flush=True)
+            printer.reset_mock()
+            t.report_probe_failure("provider","secret",{"stage":[]})
+            printer.assert_called_once_with("SCRATCH_PROBE_FAILURE:provider:HTTP_unknown:unclassified",flush=True)
 
     def test_expiry_guards_and_recovery_only_window(self):
         src = t.stage_probe("b"*24,"a"*64,123456789)["index.ts"]
