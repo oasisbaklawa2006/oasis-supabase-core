@@ -2,11 +2,11 @@
 -- Actual canonical schema, not the earlier synthetic role-helper shim.
 -- All test fixtures roll back in the governed disposable pgTAP suite.
 BEGIN;
-SELECT plan(28);
-SELECT has_function('public','trace_submit_order_scan_v1',array['text','jsonb','uuid'],'governed order receipt RPC');
-SELECT ok(has_function_privilege('authenticated','public.trace_submit_order_scan_v1(text,jsonb,uuid)','EXECUTE'),'authenticated RPC grant');
-SELECT ok(NOT has_function_privilege('anon','public.trace_submit_order_scan_v1(text,jsonb,uuid)','EXECUTE'),'anon denied');
-SELECT ok(NOT has_function_privilege('service_role','public.trace_submit_order_scan_v1(text,jsonb,uuid)','EXECUTE'),'service_role cannot submit as staff');
+SELECT plan(29);
+SELECT has_function('public','trace_submit_order_scan_v1',array['text','jsonb','uuid','uuid'],'governed order receipt RPC');
+SELECT ok(has_function_privilege('authenticated','public.trace_submit_order_scan_v1(text,jsonb,uuid,uuid)','EXECUTE'),'authenticated RPC grant');
+SELECT ok(NOT has_function_privilege('anon','public.trace_submit_order_scan_v1(text,jsonb,uuid,uuid)','EXECUTE'),'anon denied');
+SELECT ok(NOT has_function_privilege('service_role','public.trace_submit_order_scan_v1(text,jsonb,uuid,uuid)','EXECUTE'),'service_role cannot submit as staff');
 SELECT ok(NOT has_function_privilege('authenticated','public._insert_trace_central_order_scan_v1(text,text,uuid,text,text,uuid,text,text)','EXECUTE'),'browser cannot call insert-only helper');
 SELECT ok(NOT has_function_privilege('service_role','public._insert_trace_central_order_scan_v1(text,text,uuid,text,text,uuid,text,text)','EXECUTE'),'service_role cannot call insert-only helper');
 
@@ -43,16 +43,17 @@ $$;
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.role='authenticated';
 SET LOCAL request.jwt.claim.sub='';
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1))$$,'%TRACE_SUBMIT_ACTOR_UNAUTHORIZED%','no authenticated actor');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())$$,'%TRACE_SUBMIT_ACTOR_UNAUTHORIZED%','no authenticated actor');
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000004';
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1))$$,'%NOT_AUTHORIZED%','sales cannot record');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())$$,'%NOT_AUTHORIZED%','sales cannot record');
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000005';
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1))$$,'%TRACE_SUBMIT_ACTOR_UNAUTHORIZED%','inactive dispatch actor cannot record');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())$$,'%TRACE_SUBMIT_ACTOR_UNAUTHORIZED%','inactive dispatch actor cannot record');
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000001';
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1,'dispatch_gate'),pg_temp.trace_payload(1,'dispatch_gate'))$$,'%independent security gate authority required%','dispatch cannot perform Gate observation');
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1('wrong-key',pg_temp.trace_payload(1))$$,'%TRACE_SUBMIT_BARCODE_OR_KEY_MISMATCH%','server derives canonical key');
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1)||'{"entity_type":"b2b_dispatch_carton"}')$$,'%TRACE_SUBMIT_INVALID_CONTRACT%','B2B identity spoof refused');
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),'a7200000-0000-4000-8000-000000000099')$$,'%TRACE_SUBMIT_HISTORY_ID_MISMATCH%','foreign history reference refused');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1,'dispatch_gate'),pg_temp.trace_payload(1,'dispatch_gate'),NULL,auth.uid())$$,'%independent security gate authority required%','dispatch cannot perform Gate observation');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,'a7100000-0000-4000-8000-000000000003')$$,'%TRACE_SUBMIT_ACTOR_MISMATCH%','stale queued account cannot submit as a switched session');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1('wrong-key',pg_temp.trace_payload(1),NULL,auth.uid())$$,'%TRACE_SUBMIT_BARCODE_OR_KEY_MISMATCH%','server derives canonical key');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1)||'{"entity_type":"b2b_dispatch_carton"}',NULL,auth.uid())$$,'%TRACE_SUBMIT_INVALID_CONTRACT%','B2B identity spoof refused');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),'a7200000-0000-4000-8000-000000000099',auth.uid())$$,'%TRACE_SUBMIT_HISTORY_ID_MISMATCH%','foreign history reference refused');
 
 -- Service-role and internal browser staff cannot forge the reserved namespace.
 SELECT throws_like($$INSERT INTO public.operational_scan_records(scan_type,verification_type,entity_type,entity_id,order_id,barcode_value,verification_status,scan_source,correlation_id,metadata)
@@ -67,13 +68,13 @@ RESET ROLE;
 
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000001';
-SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1))->>'receipt_authority','core_trace_order_scan_v1','valid authoritative receipt');
-SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1))->>'duplicate','true','same actor replay');
+SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())->>'receipt_authority','core_trace_order_scan_v1','valid authoritative receipt');
+SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())->>'duplicate','true','same actor replay');
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000003';
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1))$$,'%TRACE_SUBMIT_IDEMPOTENCY_CONFLICT%','different actor cannot obtain another receipt');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())$$,'%TRACE_SUBMIT_IDEMPOTENCY_CONFLICT%','different actor cannot obtain another receipt');
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000002';
-SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(2,'dispatch_gate'),pg_temp.trace_payload(2,'dispatch_gate'))$$,'%TRACE_SUBMIT_ORDER_NOT_CLEARED%','Gate cannot observe uncleared order');
-SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1,'dispatch_gate'),pg_temp.trace_payload(1,'dispatch_gate'))->>'ok','true','cleared order observation by independent Gate actor');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(2,'dispatch_gate'),pg_temp.trace_payload(2,'dispatch_gate'),NULL,auth.uid())$$,'%TRACE_SUBMIT_ORDER_NOT_CLEARED%','Gate cannot observe uncleared order');
+SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1,'dispatch_gate'),pg_temp.trace_payload(1,'dispatch_gate'),NULL,auth.uid())->>'ok','true','cleared order observation by independent Gate actor');
 RESET ROLE;
 SELECT is((SELECT count(*)::int FROM public.operational_scan_records WHERE idempotency_key='trace_central_order_scan_v1|'||pg_temp.trace_key(1)),1,'one operational observation across replay');
 SELECT is((SELECT count(*)::int FROM public.ols_trace_mutation_receipts WHERE idempotency_key='trace_central_order_scan_v1|'||pg_temp.trace_key(1)),1,'one immutable receipt across replay');
@@ -84,7 +85,7 @@ SELECT is((SELECT status FROM public.orders WHERE id='a7200000-0000-4000-8000-00
 UPDATE public.ols_scan_history SET metadata=metadata||'{"central_sync_status":"failed","central_reference":"legacy-wrong","note":"retain"}' WHERE metadata->>'central_idempotency_key'=pg_temp.trace_key(1);
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000001';
-SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1))->>'duplicate','true','reconciliation replay returns durable receipt');
+SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())->>'duplicate','true','reconciliation replay returns durable receipt');
 RESET ROLE;
 SELECT ok((SELECT h.metadata->>'central_reference'=r.response->>'central_reference' AND h.metadata->>'note'='retain' AND h.metadata->>'central_sync_status'='submitted'
  FROM public.ols_scan_history h JOIN public.ols_trace_mutation_receipts r ON r.idempotency_key='trace_central_order_scan_v1|'||(h.metadata->>'central_idempotency_key')
