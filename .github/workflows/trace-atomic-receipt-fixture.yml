@@ -1,0 +1,60 @@
+name: Trace atomic receipt disposable fixture
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/uat/trace-central-submission-*.sql'
+      - '.github/workflows/trace-atomic-receipt-fixture.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-fixture-only
+          POSTGRES_DB: trace_eng03_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d trace_eng03_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: disposable-fixture-only
+      PGDATABASE: trace_eng03_fixture
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify disposable PostgreSQL and exercise serial fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = 127.0.0.1
+          test "$PGDATABASE" = trace_eng03_fixture
+          psql -X -v ON_ERROR_STOP=1 -f scripts/uat/trace-central-submission-fixture.sql
+      - name: Prove two concurrent clients produce one durable receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          sql="SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000001',false); SELECT public.trace_submit_order_scan_candidate_v1(public.fixture_key(4),public.fixture_payload(4));"
+          psql -X -At -v ON_ERROR_STOP=1 -c "$sql" > /tmp/trace-client-one.log &
+          a=$!
+          psql -X -At -v ON_ERROR_STOP=1 -c "$sql" > /tmp/trace-client-two.log &
+          b=$!
+          wait "$a"
+          wait "$b"
+          cat /tmp/trace-client-one.log /tmp/trace-client-two.log
+          test "$(grep -h -c '"duplicate": true' /tmp/trace-client-one.log /tmp/trace-client-two.log | awk '{s+=$1}END{print s}')" = 1
+          psql -X -v ON_ERROR_STOP=1 -c "SELECT public.fixture_assert((SELECT count(*)=1 FROM public.operational_scan_records WHERE idempotency_key=public.fixture_key(4)), 'one concurrent observation'); SELECT public.fixture_assert((SELECT count(*)=1 FROM public.ols_trace_mutation_receipts WHERE idempotency_key=public.fixture_key(4)), 'one concurrent receipt'); SELECT public.fixture_assert((SELECT count(*)=1 FROM public.ols_scan_history WHERE metadata->>'central_idempotency_key'=public.fixture_key(4)), 'one concurrent history row');"
