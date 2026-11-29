@@ -102,7 +102,7 @@ CREATE TRIGGER trg_trace_central_history BEFORE INSERT OR UPDATE OR DELETE ON pu
 REVOKE ALL ON FUNCTION public.guard_trace_central_history_v1() FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE OR REPLACE FUNCTION public.trace_submit_order_scan_v1(
-  p_idempotency_key text, p_payload jsonb, p_scan_history_id uuid DEFAULT NULL
+  p_idempotency_key text, p_payload jsonb, p_scan_history_id uuid DEFAULT NULL, p_expected_actor_id uuid DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
@@ -132,6 +132,9 @@ BEGIN
     SELECT 1 FROM public.users WHERE id=v_actor AND is_active IS TRUE
   ) THEN
     RAISE EXCEPTION 'TRACE_SUBMIT_ACTOR_UNAUTHORIZED' USING ERRCODE='42501';
+  END IF;
+  IF p_expected_actor_id IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'TRACE_SUBMIT_ACTOR_MISMATCH' USING ERRCODE='42501';
   END IF;
   IF jsonb_typeof(p_payload) IS DISTINCT FROM 'object' OR
      p_payload - ARRAY['contract_version','source_app','order_id','order_number','scan_type',
@@ -204,7 +207,7 @@ BEGIN
       RAISE EXCEPTION 'TRACE_SUBMIT_RECEIPT_INCONSISTENT' USING ERRCODE='55000';
     END IF;
     v_reply := jsonb_build_object('ok',true,'status','submitted','central_reference',v_scan.id,
-      'submitted_at',v_scan.created_at,'receipt_authority','core_trace_order_scan_v1','idempotency_key',v_key,'scan_history_id',v_history_id);
+      'submitted_at',v_scan.created_at,'receipt_authority','core_trace_order_scan_v1','idempotency_key',v_key,'scan_history_id',v_history_id,'actor_id',v_actor);
     IF v_prior.response IS DISTINCT FROM v_reply THEN
       RAISE EXCEPTION 'TRACE_SUBMIT_RECEIPT_INCONSISTENT' USING ERRCODE='55000';
     END IF;
@@ -230,7 +233,7 @@ BEGIN
       public.get_user_role(v_actor)::text,v_record_key);
     SELECT * INTO STRICT v_scan FROM public.operational_scan_records WHERE id=v_scan_id;
     v_reply := jsonb_build_object('ok',true,'status','submitted','central_reference',v_scan.id,
-      'submitted_at',v_scan.created_at,'receipt_authority','core_trace_order_scan_v1','idempotency_key',v_key,'scan_history_id',v_history_id);
+      'submitted_at',v_scan.created_at,'receipt_authority','core_trace_order_scan_v1','idempotency_key',v_key,'scan_history_id',v_history_id,'actor_id',v_actor);
     INSERT INTO public.ols_trace_mutation_receipts(idempotency_key,operation,payload_fingerprint,response,actor_id)
       VALUES(v_record_key,'trace_central_order_scan_v1',v_hash,v_reply,v_actor);
   END IF;
@@ -254,5 +257,5 @@ BEGIN
   RETURN v_reply;
 END;
 $fn$;
-REVOKE ALL ON FUNCTION public.trace_submit_order_scan_v1(text,jsonb,uuid) FROM PUBLIC, anon, service_role;
-GRANT EXECUTE ON FUNCTION public.trace_submit_order_scan_v1(text,jsonb,uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.trace_submit_order_scan_v1(text,jsonb,uuid,uuid) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.trace_submit_order_scan_v1(text,jsonb,uuid,uuid) TO authenticated;
