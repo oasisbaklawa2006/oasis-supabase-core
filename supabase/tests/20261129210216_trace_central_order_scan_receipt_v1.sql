@@ -39,6 +39,9 @@ LANGUAGE sql IMMUTABLE AS $$
  SELECT 'barcode_app|'||t||'|CTN-SO-2099-99999'||n||'|a7200000-0000-4000-8000-'||lpad(n::text,12,'0')
 $$;
 
+-- Test-only helpers must be callable by the simulated authenticated role.
+GRANT EXECUTE ON FUNCTION pg_temp.trace_payload(int,text), pg_temp.trace_key(int,text) TO authenticated;
+
 -- Missing/unauthorized/inactive actors and malformed/spoofed contract.
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.role='authenticated';
