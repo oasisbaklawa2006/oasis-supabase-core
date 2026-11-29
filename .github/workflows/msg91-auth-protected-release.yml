@@ -44,11 +44,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify the protected release workflow offline
+      - name: Verify the protected release workflow and dispatch inputs without credentials
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          DEPLOY_REQUESTED: ${{ inputs.deploy }}
+          UAT_APPROVED: ${{ inputs.buyer_auth_uat_approved }}
+          OWNER_APPROVED: ${{ inputs.owner_compatibility_approved }}
         run: |
           python3 -m venv "$RUNNER_TEMP/msg91-contract"
           "$RUNNER_TEMP/msg91-contract/bin/python" -m pip install --only-binary=:all: PyYAML==6.0.3
-          "$RUNNER_TEMP/msg91-contract/bin/python" scripts/tests/verify-msg91-protected-release.py
+          "$RUNNER_TEMP/msg91-contract/bin/python" scripts/tests/verify-msg91-protected-release.py --validate-dispatch
   preflight:
     name: Strict read-only production baseline and rollback capture
     if: github.event_name == 'workflow_dispatch'
@@ -68,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
-          ref: ${{ inputs.release_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Bind immutable SHA to protected current main
         shell: bash
@@ -133,6 +138,18 @@ jobs:
           tar -czf rollback/bridge-v10.tgz -C rollback/bridge supabase
           sha256sum rollback/otp-v90.tgz rollback/bridge-v10.tgz > rollback/SHA256SUMS
           sha256sum -c rollback/SHA256SUMS
+      - name: Recheck live baselines after capturing both rollback archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fn in msg91-otp msg91-session-bridge; do
+            curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$fn" > "captured-$fn.json"
+          done
+          jq -e --slurpfile expected baseline-otp.json \
+            '{slug,version,status,verify_jwt,ezbr_sha256} == $expected[0]' captured-msg91-otp.json >/dev/null
+          jq -e --slurpfile expected baseline-bridge.json \
+            '{slug,version,status,verify_jwt,ezbr_sha256} == $expected[0]' captured-msg91-session-bridge.json >/dev/null
       - name: Ensure preflight artifacts do not reveal access tokens
         shell: bash
         run: |
@@ -148,6 +165,13 @@ jobs:
                        "rollback/SHA256SUMS"):
               data = Path(name).read_bytes()
               assert not any(value in data for value in secret_bytes)
+          # Scan the uncompressed sources as well: searching gzip bytes alone
+          # cannot prove that the archived source contains no credential.
+          for root in (Path("rollback/otp"), Path("rollback/bridge")):
+              for file in root.rglob("*"):
+                  assert not file.is_symlink(), "Unexpected rollback symlink"
+                  if file.is_file():
+                      assert not any(value in file.read_bytes() for value in secret_bytes)
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: upload-preflight
@@ -177,7 +201,7 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
-          ref: ${{ inputs.release_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Require the artifact ID from successful preflight
         shell: bash
