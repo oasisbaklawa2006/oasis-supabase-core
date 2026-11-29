@@ -45,11 +45,6 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify the protected release workflow and dispatch inputs without credentials
-        env:
-          RELEASE_SHA: ${{ inputs.release_sha }}
-          DEPLOY_REQUESTED: ${{ inputs.deploy }}
-          UAT_APPROVED: ${{ inputs.buyer_auth_uat_approved }}
-          OWNER_APPROVED: ${{ inputs.owner_compatibility_approved }}
         run: |
           python3 -m venv "$RUNNER_TEMP/msg91-contract"
           "$RUNNER_TEMP/msg91-contract/bin/python" -m pip install --only-binary=:all: PyYAML==6.0.3
@@ -64,7 +59,7 @@ jobs:
     outputs:
       artifact_id: ${{ steps.upload-preflight.outputs.artifact-id }}
     env:
-      RELEASE_SHA: ${{ inputs.release_sha }}
+      RELEASE_SHA: ${{ github.sha }}
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       GH_TOKEN: ${{ github.token }}
       DEPLOY_REQUESTED: ${{ inputs.deploy }}
@@ -195,7 +190,7 @@ jobs:
     timeout-minutes: 30
     environment: supabase-production
     env:
-      RELEASE_SHA: ${{ inputs.release_sha }}
+      RELEASE_SHA: ${{ github.sha }}
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       GH_TOKEN: ${{ github.token }}
     steps:
