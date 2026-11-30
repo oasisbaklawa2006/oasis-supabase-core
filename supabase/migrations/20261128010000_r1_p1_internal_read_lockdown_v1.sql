@@ -72,7 +72,7 @@ $$;
 revoke all on function public.is_tv_display_role_v1(uuid) from public, anon;
 grant execute on function public.is_tv_display_role_v1(uuid) to authenticated;
 
--- Payroll-sensitive: finance/admin only (AdminFinance is the sole caller).
+-- Payroll-sensitive: finance/admin only (only the Central finance admin screen reads it).
 drop policy "Authenticated read commission_payouts" on public.commission_payouts;
 create policy commission_payouts_finance_read on public.commission_payouts
   for select to authenticated
