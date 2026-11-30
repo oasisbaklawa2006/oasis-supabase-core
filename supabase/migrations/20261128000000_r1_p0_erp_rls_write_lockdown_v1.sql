@@ -22,6 +22,7 @@ declare
   v_expected text[][] := array[
     ['invoices', 'Allow authenticated full access on invoices'],
     ['invoices', 'Authenticated read invoices'],
+    ['invoices', 'Admins manage invoices'],
     ['store_requisitions', 'Authenticated full access store_requisitions'],
     ['store_requisition_items', 'Authenticated full access store_requisition_items'],
     ['inventory_items', 'Allow authenticated full access on inventory_items'],
@@ -82,15 +83,35 @@ revoke all on function public.is_tv_display_role_v1(uuid) from public, anon;
 grant execute on function public.is_tv_display_role_v1(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
--- invoices: finance/admin only (no application caller exists).
--- The pre-existing "Admins manage invoices" policy is retained unchanged.
+-- invoices: finance/admin only (no application caller exists), active accounts
+-- only. get_user_role() does not check users.is_active, so the active check is
+-- explicit; the legacy "Admins manage invoices" policy is recreated with it
+-- because permissive policies are OR-ed and would otherwise still admit a
+-- deactivated admin.
 -- ---------------------------------------------------------------------------
 drop policy "Allow authenticated full access on invoices" on public.invoices;
 drop policy "Authenticated read invoices" on public.invoices;
+drop policy "Admins manage invoices" on public.invoices;
 create policy "Finance staff manage invoices" on public.invoices
   for all to authenticated
-  using (public.get_user_role(auth.uid()) = any (array['SUPER_ADMIN', 'ADMIN', 'FINANCE_HEAD', 'FINANCE_EXEC']))
-  with check (public.get_user_role(auth.uid()) = any (array['SUPER_ADMIN', 'ADMIN', 'FINANCE_HEAD', 'FINANCE_EXEC']));
+  using (
+    exists (select 1 from public.users u where u.id = auth.uid() and u.is_active is true)
+    and public.get_user_role(auth.uid()) = any (array['SUPER_ADMIN', 'ADMIN', 'FINANCE_HEAD', 'FINANCE_EXEC'])
+  )
+  with check (
+    exists (select 1 from public.users u where u.id = auth.uid() and u.is_active is true)
+    and public.get_user_role(auth.uid()) = any (array['SUPER_ADMIN', 'ADMIN', 'FINANCE_HEAD', 'FINANCE_EXEC'])
+  );
+create policy "Admins manage invoices" on public.invoices
+  for all to authenticated
+  using (
+    exists (
+      select 1 from public.users u
+      where u.id = auth.uid()
+        and u.is_active is true
+        and u.role = any (array['admin'::text, 'super_admin'::text])
+    )
+  );
 
 -- ---------------------------------------------------------------------------
 -- Stock / requisition tables: operators read, internal staff write.

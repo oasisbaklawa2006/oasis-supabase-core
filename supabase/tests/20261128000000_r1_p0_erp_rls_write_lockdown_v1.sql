@@ -3,7 +3,7 @@
 -- finance/stock ledgers. Internal staff keep write; TV kiosks keep stock reads.
 -- Entire test transaction rolls back.
 begin;
-select plan(20);
+select plan(23);
 
 -- Returns true only when the statement is rejected with insufficient_privilege
 -- (RLS WITH CHECK violation or missing privilege). Any other outcome is false.
@@ -23,7 +23,10 @@ insert into public.users (id, role) values
   ('a1280000-0000-0000-0000-000000000001', 'B2B_BUYER'),
   ('a1280000-0000-0000-0000-000000000002', 'SALES_EXECUTIVE'),
   ('a1280000-0000-0000-0000-000000000003', 'FINANCE_EXEC'),
-  ('a1280000-0000-0000-0000-000000000004', 'TV_DISPLAY');
+  ('a1280000-0000-0000-0000-000000000004', 'TV_DISPLAY'),
+  ('a1280000-0000-0000-0000-000000000005', 'FINANCE_EXEC'),
+  ('a1280000-0000-0000-0000-000000000006', 'FINANCE_EXEC');
+update public.users set is_active = false where id = 'a1280000-0000-0000-0000-000000000006';
 
 -- ---------------------------------------------------------------- catalogue
 select is(
@@ -88,6 +91,19 @@ select ok(pg_temp.rls_denied('insert into public.stock_logs default values'), 'T
 set local request.jwt.claim.sub = 'a1280000-0000-0000-0000-000000000002';
 select ok(not pg_temp.rls_denied('insert into public.stock_logs default values'), 'internal staff passes stock_logs RLS');
 select ok(not pg_temp.rls_denied('insert into public.order_returns default values'), 'internal staff passes order_returns RLS');
+
+-- ------------------------------------------- invoices: active finance only
+set local request.jwt.claim.sub = 'a1280000-0000-0000-0000-000000000005';
+select ok(not pg_temp.rls_denied('insert into public.invoices default values'), 'active finance user passes invoices RLS');
+
+set local request.jwt.claim.sub = 'a1280000-0000-0000-0000-000000000006';
+select ok(pg_temp.rls_denied('insert into public.invoices default values'), 'deactivated finance user cannot insert invoices');
+
+select ok(
+  not exists (select 1 from pg_catalog.pg_policies
+    where schemaname = 'public' and tablename = 'invoices'
+      and coalesce(qual, '') not like '%is_active%'),
+  'every invoices policy requires an active account');
 
 reset role;
 select * from finish();
