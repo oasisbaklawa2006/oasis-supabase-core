@@ -103,19 +103,19 @@ SELECT ok((SELECT h.metadata->>'central_reference'=r.response->>'central_referen
 -- Inject a late history-write failure inside the isolated transaction. No evidence
 -- from the preceding insert-only writer or receipt insertion may survive.
 CREATE FUNCTION pg_temp.trace_reject_history_test() RETURNS trigger
-LANGUAGE plpgsql AS $
+LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.scan_value='CTN-SO-2099-999993' AND NEW.metadata->>'central_receipt_authority'='core_trace_order_scan_v1' THEN
     RAISE EXCEPTION 'TRACE_TEST_HISTORY_WRITE_FAILURE';
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 CREATE TRIGGER trace_test_abort_history BEFORE INSERT ON public.ols_scan_history
  FOR EACH ROW EXECUTE FUNCTION pg_temp.trace_reject_history_test();
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000001';
-SELECT throws_like($SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(3),pg_temp.trace_payload(3),NULL,auth.uid())$,'%TRACE_TEST_HISTORY_WRITE_FAILURE%','injected late history failure aborts the complete RPC');
+SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(3),pg_temp.trace_payload(3),NULL,auth.uid())$$,'%TRACE_TEST_HISTORY_WRITE_FAILURE%','injected late history failure aborts the complete RPC');
 RESET ROLE;
 SELECT is((SELECT count(*)::int FROM public.operational_scan_records WHERE idempotency_key='trace_central_order_scan_v1|'||pg_temp.trace_key(3)),0,'late failure rolls back scan insert');
 SELECT is((SELECT count(*)::int FROM public.ols_trace_mutation_receipts WHERE idempotency_key='trace_central_order_scan_v1|'||pg_temp.trace_key(3)),0,'late failure rolls back receipt insert');
