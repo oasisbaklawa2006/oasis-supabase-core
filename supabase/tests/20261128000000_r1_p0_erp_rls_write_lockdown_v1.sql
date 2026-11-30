@@ -17,6 +17,7 @@ exception
   when others then return false;
 end;
 $$;
+grant execute on function pg_temp.rls_denied(text) to public;
 
 insert into public.users (id, role) values
   ('a1280000-0000-0000-0000-000000000001', 'B2B_BUYER'),
