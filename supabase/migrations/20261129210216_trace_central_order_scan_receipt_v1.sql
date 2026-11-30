@@ -106,6 +106,7 @@ CREATE OR REPLACE FUNCTION public.trace_submit_order_scan_v1(
 ) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
+SET TimeZone = 'UTC'
 AS $fn$
 DECLARE
   v_actor uuid := auth.uid();
@@ -242,12 +243,12 @@ BEGIN
   IF v_history.id IS NULL THEN
     INSERT INTO public.ols_scan_history(id,scan_value,scan_context,user_id,result,metadata)
       VALUES(v_history_id,v_barcode,CASE v_type WHEN 'carton' THEN 'carton_identity' ELSE 'gate_ctn_so' END,v_actor,'green',
-        jsonb_build_object('central_idempotency_key',v_key,'central_payload',p_payload,
+        jsonb_build_object('central_idempotency_key',v_key,'central_payload',p_payload || jsonb_build_object('contract_version','1.0'),
           'central_sync_status','submitted','central_receipt_authority','core_trace_order_scan_v1','central_reference',v_reply->'central_reference',
           'central_submitted_at',v_reply->'submitted_at','central_failure_reason',null));
   ELSE
     UPDATE public.ols_scan_history SET metadata=coalesce(metadata,'{}'::jsonb) ||
-      jsonb_build_object('central_sync_status','submitted','central_receipt_authority','core_trace_order_scan_v1','central_reference',v_reply->'central_reference',
+      jsonb_build_object('central_payload',p_payload || jsonb_build_object('contract_version','1.0'),'central_sync_status','submitted','central_receipt_authority','core_trace_order_scan_v1','central_reference',v_reply->'central_reference',
         'central_submitted_at',v_reply->'submitted_at','central_failure_reason',null)
       WHERE id=v_history_id AND user_id=v_actor;
   END IF;
