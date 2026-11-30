@@ -99,7 +99,7 @@ jobs:
             '.slug == $name and .status == "ACTIVE" and .version == $expected and .verify_jwt == false and .ezbr_sha256 == $sha' \
             live-before.json >/dev/null
           mkdir -p rollback-source
-          (cd rollback-source && supabase functions download "$FUNCTION_NAME" \
+          (cd rollback-source && supabase --workdir "$PWD" functions download "$FUNCTION_NAME" \
              --project-ref "$PROJECT_REF" --use-api)
           test -s "rollback-source/supabase/functions/$FUNCTION_NAME/index.ts"
           # The old function has one source file. Do not accept partial capture.
@@ -181,7 +181,7 @@ jobs:
             '.slug == "whatsapp-otp" and .status == "ACTIVE" and .verify_jwt == true and .version > $old' \
             live-after.json >/dev/null
           mkdir -p deploy-verify
-          (cd deploy-verify && supabase functions download whatsapp-otp \
+          (cd deploy-verify && supabase --workdir "$PWD" functions download whatsapp-otp \
              --project-ref "$PROJECT_REF" --use-api)
           cmp -s supabase/functions/whatsapp-otp/index.ts \
             deploy-verify/supabase/functions/whatsapp-otp/index.ts || {
