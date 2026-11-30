@@ -2,7 +2,7 @@
 -- R1 / P1: buyers must not read internal payroll/outbox/RBAC/settings/pricing
 -- tables, but keep their own notification inbox. Rolls back entirely.
 begin;
-select plan(13);
+select plan(14);
 
 insert into auth.users (id, email) values
   ('a1281000-0000-0000-0000-000000000001', 'r1b-buyer-1@example.test'),
@@ -34,6 +34,13 @@ select ok(
     where schemaname = 'public' and tablename = 'exchange_rates'
       and policyname = 'Authenticated can read exchange_rates'),
   'exchange_rates read (app-wide CurrencyProvider, non-sensitive) is intentionally unchanged');
+
+select ok(
+  exists (select 1 from pg_catalog.pg_policies
+    where schemaname = 'public' and tablename = 'commission_payouts'
+      and policyname = 'commission_payouts_finance_read'
+      and position('is_active' in coalesce(qual, '')) > 0),
+  'commission_payouts finance read requires an active account');
 
 select ok(
   has_function_privilege('authenticated', 'public.is_tv_display_role_v1(uuid)', 'EXECUTE')

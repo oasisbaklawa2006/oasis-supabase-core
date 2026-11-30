@@ -73,10 +73,14 @@ revoke all on function public.is_tv_display_role_v1(uuid) from public, anon;
 grant execute on function public.is_tv_display_role_v1(uuid) to authenticated;
 
 -- Payroll-sensitive: finance/admin only (only the Central finance admin screen reads it).
+-- Active accounts only: get_user_role() does not check users.is_active.
 drop policy "Authenticated read commission_payouts" on public.commission_payouts;
 create policy commission_payouts_finance_read on public.commission_payouts
   for select to authenticated
-  using (public.get_user_role(auth.uid()) = any (array['SUPER_ADMIN', 'ADMIN', 'FINANCE_HEAD', 'FINANCE_EXEC']));
+  using (
+    exists (select 1 from public.users u where u.id = auth.uid() and u.is_active is true)
+    and public.get_user_role(auth.uid()) = any (array['SUPER_ADMIN', 'ADMIN', 'FINANCE_HEAD', 'FINANCE_EXEC'])
+  );
 
 -- Outbox holds recipient phone/email and message bodies: staff and kiosks only.
 drop policy "Enable read access for authenticated users" on public.notification_outbox;
