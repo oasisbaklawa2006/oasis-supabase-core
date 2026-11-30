@@ -29,7 +29,7 @@ concurrency:
 env:
   PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-otp
-  EXPECTED_LIVE_VERSION: '115'
+  EXPECTED_LIVE_VERSION: '116'
   EXPECTED_LIVE_BUNDLE_SHA: c036c71d935c4fc18db34154196a754759c1c5a3942d856764835ee8d4fe05e5
   CLI_VERSION: 2.117.0
 
@@ -104,16 +104,16 @@ jobs:
           test -s "rollback-source/supabase/functions/$FUNCTION_NAME/index.ts"
           # The old function has one source file. Do not accept partial capture.
           test "$(find "rollback-source/supabase/functions/$FUNCTION_NAME" -type f | wc -l)" -eq 1
-          tar -czf live-v115-rollback-source.tar.gz -C rollback-source supabase
-          test -s live-v115-rollback-source.tar.gz
-          sha256sum live-v115-rollback-source.tar.gz > rollback-archive-sha256.txt
+          tar -czf live-v116-rollback-source.tar.gz -C rollback-source supabase
+          test -s live-v116-rollback-source.tar.gz
+          sha256sum live-v116-rollback-source.tar.gz > rollback-archive-sha256.txt
           sha256sum "supabase/functions/$FUNCTION_NAME/index.ts" > reviewed-source-sha256.txt
           jq '{slug, version, verify_jwt, ezbr_sha256, status}' live-before.json > live-baseline-public-metadata.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: wa100-otp-preflight-${{ inputs.release_sha }}-${{ github.run_attempt }}
           path: |
-            live-v115-rollback-source.tar.gz
+            live-v116-rollback-source.tar.gz
             rollback-archive-sha256.txt
             reviewed-source-sha256.txt
             live-baseline-public-metadata.json
@@ -147,7 +147,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           git fetch -q origin refs/heads/main:refs/remotes/origin/main
           test "$(git rev-parse origin/main)" = "$RELEASE_SHA"
-          test -s preflight-evidence/live-v115-rollback-source.tar.gz
+          test -s preflight-evidence/live-v116-rollback-source.tar.gz
           (cd preflight-evidence && sha256sum -c rollback-archive-sha256.txt)
           (cd preflight-evidence && sha256sum -c reviewed-source-sha256.txt --status) || {
             # The preflight hash manifest uses the workspace-relative source path.
