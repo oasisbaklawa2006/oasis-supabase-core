@@ -2,7 +2,7 @@
 -- Actual canonical schema, not the earlier synthetic role-helper shim.
 -- All test fixtures roll back in the governed disposable pgTAP suite.
 BEGIN;
-SELECT plan(29);
+SELECT plan(35);
 SELECT has_function('public','trace_submit_order_scan_v1',array['text','jsonb','uuid','uuid'],'governed order receipt RPC');
 SELECT ok(has_function_privilege('authenticated','public.trace_submit_order_scan_v1(text,jsonb,uuid,uuid)','EXECUTE'),'authenticated RPC grant');
 SELECT ok(NOT has_function_privilege('anon','public.trace_submit_order_scan_v1(text,jsonb,uuid,uuid)','EXECUTE'),'anon denied');
@@ -73,6 +73,12 @@ SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000001';
 SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())->>'receipt_authority','core_trace_order_scan_v1','valid authoritative receipt');
 SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())->>'duplicate','true','same actor replay');
+-- Simulate another device/session for the same actor with a different session timezone.
+SET LOCAL request.jwt.claims='{"sub":"a7100000-0000-4000-8000-000000000001","role":"authenticated","session_id":"a7300000-0000-4000-8000-000000000002"}';
+SET LOCAL TIME ZONE 'Asia/Kolkata';
+SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())->>'duplicate','true','same actor replay survives different connection timezone and session claim');
+SELECT is(current_setting('TimeZone'),'Asia/Kolkata','RPC restores caller timezone');
+SET LOCAL TIME ZONE 'UTC';
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000003';
 SELECT throws_like($$SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())$$,'%TRACE_SUBMIT_IDEMPOTENCY_CONFLICT%','different actor cannot obtain another receipt');
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000002';
@@ -85,13 +91,36 @@ SELECT is((SELECT count(*)::int FROM public.ols_scan_history WHERE metadata->>'c
 SELECT is((SELECT count(*)::int FROM public.operational_scan_records WHERE order_id='a7200000-0000-4000-8000-000000000001' AND (entity_type='b2b_dispatch_carton' OR scan_source='B2B_GATE_SCAN_V1')),0,'order observations do not mint B2B Gate proof');
 SELECT is((SELECT status FROM public.orders WHERE id='a7200000-0000-4000-8000-000000000001'),'cleared_for_dispatch','observation never transitions order status');
 -- Reconciliation of a stale display row preserves unrelated history metadata.
-UPDATE public.ols_scan_history SET metadata=metadata||'{"central_sync_status":"failed","central_reference":"legacy-wrong","note":"retain"}' WHERE metadata->>'central_idempotency_key'=pg_temp.trace_key(1);
+UPDATE public.ols_scan_history SET metadata=metadata||'{"central_sync_status":"failed","central_reference":"legacy-wrong","central_payload":{"legacy":"wrong"},"note":"retain"}' WHERE metadata->>'central_idempotency_key'=pg_temp.trace_key(1);
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000001';
 SELECT is(public.trace_submit_order_scan_v1(pg_temp.trace_key(1),pg_temp.trace_payload(1),NULL,auth.uid())->>'duplicate','true','reconciliation replay returns durable receipt');
 RESET ROLE;
-SELECT ok((SELECT h.metadata->>'central_reference'=r.response->>'central_reference' AND h.metadata->>'note'='retain' AND h.metadata->>'central_sync_status'='submitted'
+SELECT ok((SELECT h.metadata->>'central_reference'=r.response->>'central_reference' AND h.metadata->>'note'='retain' AND h.metadata->>'central_sync_status'='submitted' AND h.metadata->'central_payload'=pg_temp.trace_payload(1)
  FROM public.ols_scan_history h JOIN public.ols_trace_mutation_receipts r ON r.idempotency_key='trace_central_order_scan_v1|'||(h.metadata->>'central_idempotency_key')
- WHERE h.metadata->>'central_idempotency_key'=pg_temp.trace_key(1)),'history reconciled from durable receipt without losing other metadata');
+ WHERE h.metadata->>'central_idempotency_key'=pg_temp.trace_key(1)),'history receipt and canonical payload reconciled without losing other metadata');
+
+-- Inject a late history-write failure inside the isolated transaction. No evidence
+-- from the preceding insert-only writer or receipt insertion may survive.
+CREATE FUNCTION pg_temp.trace_reject_history_test() RETURNS trigger
+LANGUAGE plpgsql AS $
+BEGIN
+  IF NEW.scan_value='CTN-SO-2099-999993' AND NEW.metadata->>'central_receipt_authority'='core_trace_order_scan_v1' THEN
+    RAISE EXCEPTION 'TRACE_TEST_HISTORY_WRITE_FAILURE';
+  END IF;
+  RETURN NEW;
+END;
+$;
+CREATE TRIGGER trace_test_abort_history BEFORE INSERT ON public.ols_scan_history
+ FOR EACH ROW EXECUTE FUNCTION pg_temp.trace_reject_history_test();
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub='a7100000-0000-4000-8000-000000000001';
+SELECT throws_like($SELECT public.trace_submit_order_scan_v1(pg_temp.trace_key(3),pg_temp.trace_payload(3),NULL,auth.uid())$,'%TRACE_TEST_HISTORY_WRITE_FAILURE%','injected late history failure aborts the complete RPC');
+RESET ROLE;
+SELECT is((SELECT count(*)::int FROM public.operational_scan_records WHERE idempotency_key='trace_central_order_scan_v1|'||pg_temp.trace_key(3)),0,'late failure rolls back scan insert');
+SELECT is((SELECT count(*)::int FROM public.ols_trace_mutation_receipts WHERE idempotency_key='trace_central_order_scan_v1|'||pg_temp.trace_key(3)),0,'late failure rolls back receipt insert');
+SELECT is((SELECT count(*)::int FROM public.ols_scan_history WHERE metadata->>'central_idempotency_key'=pg_temp.trace_key(3)),0,'late failure leaves no successful history');
+DROP TRIGGER trace_test_abort_history ON public.ols_scan_history;
+
 SELECT * FROM finish();
 ROLLBACK;
