@@ -4,6 +4,10 @@
 begin;
 select plan(13);
 
+insert into auth.users (id, email) values
+  ('a1281000-0000-0000-0000-000000000001', 'r1b-buyer-1@example.test'),
+  ('a1281000-0000-0000-0000-000000000002', 'r1b-buyer-2@example.test');
+
 insert into public.users (id, role) values
   ('a1281000-0000-0000-0000-000000000001', 'B2B_BUYER'),
   ('a1281000-0000-0000-0000-000000000002', 'B2B_BUYER'),
