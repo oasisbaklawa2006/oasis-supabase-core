@@ -92,6 +92,17 @@ export function planPromotion(
   };
 }
 
+/** Convert the base per-draft plan into a unique destination for this claim. */
+export function attemptPromotedPath(
+  basePath: string,
+  claimToken: string,
+): string | null {
+  if (!UUID.test(claimToken)) return null;
+  const match = /^(.+)\.([a-z0-9]+)$/.exec(basePath);
+  if (!match || !EXTENSIONS.has(match[2])) return null;
+  return `${match[1]}/${claimToken.toLowerCase()}.${match[2]}`;
+}
+
 /** Public URL for the promoted object; must match what the database function recomputes. */
 export const publicUrlFor = (
   supabaseUrl: string,
