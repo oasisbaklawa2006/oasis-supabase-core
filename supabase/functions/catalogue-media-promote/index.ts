@@ -9,8 +9,10 @@ import {
 
 // Governed promotion of a reviewed media draft: product-media-staging -> product-media, then approval.
 // Authority: caller must be an authenticated catalogue reviewer (checked here AND inside the database
-// function). Service credentials are used ONLY for the Storage byte copy and cleanup of that copy.
-// Approval runs as the caller so the audit trail names the reviewer; if it fails, the copy is removed.
+// function). Service credentials are used ONLY for the Storage byte copy and for reading the draft
+// to report the outcome. Approval runs as the caller so the audit trail names the reviewer.
+// This function NEVER deletes the promoted object: if approval fails or its outcome is unknown the
+// (public) copy is retained and reported for operator review; see the comment at the failure branch.
 
 const json = (body: unknown, status: number) =>
   new Response(JSON.stringify(body), {
