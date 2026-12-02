@@ -15,16 +15,46 @@ import {
 // object is deleted only after the database confirms the draft is not, and can no longer be, approved.
 // A claim left in 'claimed'/'cleanup' past its lease is the durable record of a retained object.
 
-const json = (body: unknown, status: number) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-    },
-  });
-
 Deno.serve(async (req) => {
+  // Match an explicitly configured Studio origin; never authorize arbitrary preview origins.
+  // Server-to-server calls without Origin still require the same authenticated reviewer.
+  const requestedOrigin = req.headers.get("Origin");
+  const configuredOrigin = Deno.env.get("AI_STUDIO_MEDIA_ALLOWED_ORIGIN")
+    ?.trim();
+  const allowedOrigin = requestedOrigin && requestedOrigin === configuredOrigin
+    ? requestedOrigin
+    : null;
+  const corsHeaders: Record<string, string> = { "Vary": "Origin" };
+  if (allowedOrigin) {
+    corsHeaders["Access-Control-Allow-Origin"] = allowedOrigin;
+  }
+  const json = (body: unknown, status: number) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+
+  if (requestedOrigin && !allowedOrigin) {
+    return json({ error: "origin_not_allowed" }, 403);
+  }
+  if (req.method === "OPTIONS") {
+    if (!allowedOrigin) return json({ error: "origin_not_allowed" }, 403);
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...corsHeaders,
+        "Access-Control-Allow-Headers":
+          "authorization, content-type, x-client-info, apikey",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Max-Age": "600",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   const authorization = req.headers.get("Authorization");
   const url = Deno.env.get("SUPABASE_URL");
