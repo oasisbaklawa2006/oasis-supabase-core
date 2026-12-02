@@ -1,6 +1,6 @@
 # WA-100 — protected retirement of legacy WhatsApp OTP (Core #538)
 
-**Status:** PROPOSED SOURCE CANDIDATE — not deployed. No change to the live function is implied by this document.
+**Status:** Tombstone source deployed as live v117 (run 46487820388, 2026-11-30); `verify_jwt` was left `false` and still requires protected enforcement. Workflow pins updated to v117 / bundle `496fd881b3633add95f752ca6d7ebcde9736a41a6188fa099edac48c3662069b`. Legacy v116 source evidence is in preflight run 46487610881 (artifact `live-v116-rollback-source.tar.gz`).
 
 ## Exact production target and observed risk
 - Project `tcxvcatsqqertcnycuop` (Oasis Baklawa Core production).
@@ -16,7 +16,7 @@
 2. Execute candidate Deno tests, security review, CODEOWNER approval, repository required checks and exact-SHA diff review. Never bypass protected branch or `supabase-production` environment.
 3. Before deploy, capture live v116 source closure, metadata, verify_jwt posture, invocation logs and recovery evidence in access-controlled artifacts. Obtain second-person production release authorization.
 4. Deploy **only** named `whatsapp-otp` from exact reviewed Core SHA using a separately approved protected workflow that explicitly sets `verify_jwt=true`. Do not execute an ungoverned CLI command or direct Supabase function mutation.
-5. Read back live version >116, `verify_jwt=true`, and exact source closure. Verify anonymous calls fail at the gateway; authorized calls return 410 and emit no OTP, provider message, Auth user or settings write. Validate MSG91 Buyer Auth in a dedicated UAT with preserved identity/company associations.
+5. Read back live version >117 (the workflow pins live v117), `verify_jwt=true` (enforced explicitly by the workflow: a plain deploy does not flip an existing `verify_jwt=false`), and exact source closure. Verify anonymous calls fail at the gateway; authorized calls return 410 and emit no OTP, provider message, Auth user or settings write. Validate MSG91 Buyer Auth in a dedicated UAT with preserved identity/company associations.
 6. Confirm Core PR #541's OTP-RLS migration is applied through its independently approved `Production Migration Release`, with sensitive rows blocked for ordinary authenticated and admin identities. Retain service-only cleanup.
 7. Review rollback without automatically restoring vulnerable v115/v116 code. For functional recovery, prefer the separately authorized MSG91 login path; restoration of old OTP code is **not** an acceptable default rollback.
 
