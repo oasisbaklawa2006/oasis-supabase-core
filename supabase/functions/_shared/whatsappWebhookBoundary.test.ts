@@ -1,4 +1,4 @@
-import { authenticateAndParseWebhook, detectWebhookStatusEvent } from "./whatsappWebhookBoundary.ts";
+import { authenticateAndParseWebhook, click2ApiHeaderToken, detectWebhookStatusEvent } from "./whatsappWebhookBoundary.ts";
 
 const encoder = new TextEncoder();
 
@@ -173,4 +173,52 @@ Deno.test("Meta signature is validated before accepting a status batch", async (
     signatureHeader: "sha256=invalid", verifyToken: undefined, appSecret: "test-secret",
   });
   if (bad.ok || bad.status !== 401) throw new Error("unauthenticated batch passed");
+});
+
+const click2ApiArgs = (extra: { headerToken?: string | null; query?: string }) => ({
+  rawBody: encoder.encode('{"entry":[]}'),
+  requestUrl: `https://example.test/functions/v1/whatsapp-webhook?source=click2api${extra.query ?? ""}`,
+  signatureHeader: null,
+  headerToken: extra.headerToken,
+  verifyToken: "expected",
+  appSecret: "unused",
+});
+
+Deno.test("Click2API header token authenticates without a URL token", async () => {
+  const result = await authenticateAndParseWebhook(click2ApiArgs({ headerToken: "expected" }));
+  if (!result.ok) throw new Error("valid header token was rejected");
+});
+
+Deno.test("Click2API wrong header token is rejected even when the URL token is correct", async () => {
+  const result = await authenticateAndParseWebhook(
+    click2ApiArgs({ headerToken: "wrong", query: "&token=expected" }),
+  );
+  if (result.ok || result.status !== 403) throw new Error("header token must not fall back to the URL token");
+});
+
+Deno.test("Click2API legacy URL token still works and missing token is rejected", async () => {
+  const legacy = await authenticateAndParseWebhook(click2ApiArgs({ query: "&token=expected" }));
+  if (!legacy.ok) throw new Error("legacy URL token regressed");
+  const missing = await authenticateAndParseWebhook(click2ApiArgs({}));
+  if (missing.ok || missing.status !== 403) throw new Error("missing token must fail closed");
+});
+
+Deno.test("Click2API header token is ignored for direct Meta requests", async () => {
+  const result = await authenticateAndParseWebhook({
+    rawBody: encoder.encode('{"entry":[]}'),
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook",
+    signatureHeader: null,
+    headerToken: "expected",
+    verifyToken: "expected",
+    appSecret: "meta-secret",
+  });
+  if (result.ok || result.code !== "signature_missing") throw new Error("header token must not bypass Meta signature");
+});
+
+Deno.test("click2ApiHeaderToken reads X-Webhook-Token then Bearer", () => {
+  const h = (init: Record<string, string>) => new Headers(init);
+  if (click2ApiHeaderToken(h({ "x-webhook-token": " abc " })) !== "abc") throw new Error("x-webhook-token");
+  if (click2ApiHeaderToken(h({ authorization: "Bearer xyz" })) !== "xyz") throw new Error("bearer");
+  if (click2ApiHeaderToken(h({ authorization: "Basic xyz" })) !== null) throw new Error("non-bearer");
+  if (click2ApiHeaderToken(h({})) !== null) throw new Error("none");
 });
