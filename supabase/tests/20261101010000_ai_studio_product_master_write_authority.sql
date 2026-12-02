@@ -56,9 +56,11 @@ SELECT is(
        ('product_variants', 'Admins update product variants', 'UPDATE'),
        ('product_variants', 'Admins delete product variants', 'DELETE'))
      AND roles = '{authenticated}'
-     AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') LIKE '%can_write_product_master()%'
+     AND (COALESCE(qual, '') || ' ' || COALESCE(with_check, '') LIKE '%can_write_product_master()%'
+       OR COALESCE(qual, '') || ' ' || COALESCE(with_check, '') LIKE '%can_delete_product_master()%')
      AND COALESCE(qual, '') || ' ' || COALESCE(with_check, '') NOT LIKE '%is_admin(%'),
   8, 'A10 all eight granted Product Master mutation policies (authenticated only) use scoped authority');
+-- NOTE: 20261202090000 moves the media/variant DELETE policies to can_delete_product_master(); see its contract test.
 SELECT ok(
   (SELECT count(*)::integer FROM pg_policies
    WHERE schemaname = 'public'
@@ -73,7 +75,7 @@ SELECT is(
    WHERE schemaname = 'public'
      AND cmd <> 'SELECT'
      AND (COALESCE(qual, '') || COALESCE(with_check, '')) LIKE '%can_write_product_master()%'),
-  8, 'A12 scoped authority is referenced by exactly eight mutation policies');
+  6, 'A12 create/edit authority is referenced by exactly six mutation policies (two DELETE policies moved to can_delete_product_master in 20261202090000)');
 SELECT is(
   (SELECT count(*)::integer FROM pg_proc p
    WHERE p.pronamespace = 'public'::regnamespace
