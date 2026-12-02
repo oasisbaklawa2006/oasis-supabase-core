@@ -1,8 +1,13 @@
 -- Contract for 20261202091000_catalogue_media_promotion_approval_v1.sql (rejection paths; rolls back).
 begin;
-select plan(9);
+select plan(11);
 
 select has_function('public', 'approve_catalogue_media_with_promotion_v1', array['uuid','text'], 'promotion approval RPC exists');
+select has_function('public', 'catalogue_media_promotion_preflight_v1', array['uuid'], 'preflight RPC exists');
+select ok(
+  not has_function_privilege('anon', 'public.catalogue_media_promotion_preflight_v1(uuid)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'public.catalogue_media_promotion_plan_v1(uuid)', 'EXECUTE'),
+  'preflight is not anon-callable and the shared plan helper is not client-callable');
 select ok(
   not has_function_privilege('anon', 'public.approve_catalogue_media_with_promotion_v1(uuid,text)', 'EXECUTE')
   and not has_function_privilege('public', 'public.approve_catalogue_media_with_promotion_v1(uuid,text)', 'EXECUTE')

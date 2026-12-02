@@ -2,6 +2,7 @@ import {
   isGovernedStagingPath,
   planPromotion,
   publicUrlFor,
+  reconcileApproval,
 } from "./catalogueMediaPromotion.ts";
 
 const ID = "d0000000-0000-0000-0000-000000000001";
@@ -92,4 +93,44 @@ Deno.test("staging path guard and public URL shape", () => {
     url !==
       "https://p.supabase.co/storage/v1/object/public/product-media/products/x/promoted/y.jpg"
   ) throw new Error(url);
+});
+
+Deno.test("normalises mixed-case uuids to the lower-case path PostgreSQL computes", () => {
+  const upper = planPromotion(
+    draft({ id: ID.toUpperCase() }, { product_id: PRODUCT.toUpperCase() }),
+  );
+  const lower = planPromotion(draft());
+  if (!upper.ok || !lower.ok) throw new Error("expected plans");
+  if (upper.plan.promotedPath !== lower.plan.promotedPath) {
+    throw new Error(upper.plan.promotedPath);
+  }
+  if (upper.plan.promotedPath !== upper.plan.promotedPath.toLowerCase()) {
+    throw new Error("not lower-case");
+  }
+});
+
+Deno.test("reconcileApproval only permits cleanup when the draft is confirmed still pending", () => {
+  const path = "products/p/promoted/d.jpg";
+  if (
+    reconcileApproval({ status: "approved", payload: {} }, path) !== "approved"
+  ) throw new Error("approved");
+  if (
+    reconcileApproval({
+      status: "pending_approval",
+      payload: { promotion: { promoted_path: path } },
+    }, path) !== "approved"
+  ) {
+    throw new Error("promotion marker means a committed approval");
+  }
+  if (
+    reconcileApproval({ status: "pending_approval", payload: {} }, path) !==
+      "still_pending"
+  ) throw new Error("pending");
+  if (
+    reconcileApproval({ status: "rejected", payload: {} }, path) !== "unknown"
+  ) throw new Error("rejected");
+  if (reconcileApproval(null, path) !== "unknown") throw new Error("null");
+  if (reconcileApproval({ status: 3 }, path) !== "unknown") {
+    throw new Error("non-string");
+  }
 });

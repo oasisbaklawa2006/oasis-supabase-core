@@ -3,6 +3,7 @@ import {
   planPromotion,
   PUBLIC_BUCKET,
   publicUrlFor,
+  reconcileApproval,
   STAGING_BUCKET,
 } from "../_shared/catalogueMediaPromotion.ts";
 
@@ -66,12 +67,26 @@ Deno.serve(async (req) => {
   }
   const { plan } = planned;
 
+  // Authoritative owner/folder/provenance check BEFORE any service-credential copy: nothing becomes
+  // public unless the staged object belongs to this draft's submitter and this product.
+  const { data: preflight, error: preflightError } = await asUser.rpc(
+    "catalogue_media_promotion_preflight_v1",
+    { p_draft_id: plan.draftId },
+  );
+  if (
+    preflightError || preflight?.promoted_path !== plan.promotedPath ||
+    preflight?.staging_path !== plan.stagingPath
+  ) {
+    return json({
+      error: "provenance_refused",
+      detail: preflightError?.message?.slice(0, 200) ?? "plan mismatch",
+    }, 409);
+  }
+
   const copy = await admin.storage.from(STAGING_BUCKET).copy(
     plan.stagingPath,
     plan.promotedPath,
-    {
-      destinationBucket: PUBLIC_BUCKET,
-    },
+    { destinationBucket: PUBLIC_BUCKET },
   );
   // A prior attempt for the same draft addresses the same deterministic object; reuse it.
   const alreadyThere = copy.error &&
@@ -85,17 +100,56 @@ Deno.serve(async (req) => {
       p_public_url: publicUrlFor(url, plan.promotedPath),
     },
   );
-  if (approveError) {
-    // Approval rolled back atomically; do not leave an unapproved public object behind.
-    await admin.storage.from(PUBLIC_BUCKET).remove([plan.promotedPath]);
+  if (!approveError) {
     return json({
-      error: "approval_failed",
-      detail: approveError.message.slice(0, 200),
-    }, 409);
+      ok: true,
+      promoted_path: plan.promotedPath,
+      approval: approved,
+    }, 200);
+  }
+
+  // An RPC error is NOT proof of rollback (a transport failure can hide a committed approval).
+  // Reconcile from the authoritative draft row; only a confirmed still-pending draft is cleaned up.
+  const { data: after } = await admin
+    .from("catalogue_media_submissions")
+    .select("status,payload")
+    .eq("id", plan.draftId)
+    .maybeSingle();
+  const outcome = reconcileApproval(after, plan.promotedPath);
+  if (outcome === "approved") {
+    return json({
+      ok: true,
+      promoted_path: plan.promotedPath,
+      reconciled: true,
+    }, 200);
+  }
+  if (outcome === "unknown") {
+    // Keep the object: deleting a committed approval's media is worse than a temporary orphan.
+    console.error(
+      "catalogue-media-promote: approval outcome unknown; object kept",
+      plan.promotedPath,
+    );
+    return json({
+      error: "approval_outcome_unknown",
+      promoted_path: plan.promotedPath,
+    }, 202);
+  }
+  const removal = await admin.storage.from(PUBLIC_BUCKET).remove([
+    plan.promotedPath,
+  ]);
+  if (removal.error) {
+    // The copy is still publicly readable. Surface it explicitly so an operator can remove it.
+    console.error(
+      "catalogue-media-promote: cleanup failed; orphan public object",
+      plan.promotedPath,
+    );
+    return json({
+      error: "approval_failed_cleanup_failed",
+      orphan_public_object: plan.promotedPath,
+    }, 500);
   }
   return json({
-    ok: true,
-    promoted_path: plan.promotedPath,
-    approval: approved,
-  }, 200);
+    error: "approval_failed",
+    detail: approveError.message.slice(0, 200),
+  }, 409);
 });

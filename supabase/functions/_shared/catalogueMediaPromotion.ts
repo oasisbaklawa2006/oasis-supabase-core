@@ -65,7 +65,9 @@ export function planPromotion(
   if (!isGovernedStagingPath(stagingPath)) {
     return { ok: false, reason: "bad_staging_path" };
   }
-  const productId = text(payload.product_id);
+  const rawProductId = text(payload.product_id);
+  // PostgreSQL renders uuids lower-case; the destination must match what the database computes.
+  const productId = rawProductId?.toLowerCase();
   if (!productId || !UUID.test(productId)) {
     return { ok: false, reason: "bad_product_id" };
   }
@@ -79,12 +81,34 @@ export function planPromotion(
   return {
     ok: true,
     plan: {
-      draftId: draft.id,
+      draftId: draft.id.toLowerCase(),
       productId,
       stagingPath,
-      promotedPath: `products/${productId}/promoted/${draft.id}.${ext}`,
+      promotedPath:
+        `products/${productId}/promoted/${draft.id.toLowerCase()}.${ext}`,
     },
   };
+}
+
+export type ApprovalReconciliation = "approved" | "still_pending" | "unknown";
+
+/**
+ * After an approval RPC error, decide what actually happened from the authoritative draft row.
+ * A transport failure can hide a committed approval, so cleanup is only safe for "still_pending".
+ */
+export function reconcileApproval(
+  draft: { status?: unknown; payload?: unknown } | null | undefined,
+  promotedPath: string,
+): ApprovalReconciliation {
+  if (!draft || typeof draft.status !== "string") return "unknown";
+  const promotion =
+    (draft.payload as { promotion?: { promoted_path?: unknown } } | null)
+      ?.promotion;
+  if (
+    draft.status === "approved" || promotion?.promoted_path === promotedPath
+  ) return "approved";
+  if (draft.status === "pending_approval") return "still_pending";
+  return "unknown";
 }
 
 /** Public URL for the promoted object; must match what the database function recomputes. */
