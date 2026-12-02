@@ -1,6 +1,6 @@
 -- Contract for 20261202091000_catalogue_media_promotion_approval_v1.sql (rejection paths; rolls back).
 begin;
-select plan(15);
+select plan(18);
 
 select has_function('public', 'approve_catalogue_media_with_promotion_v1', array['uuid','text','uuid'], 'promotion approval RPC exists (claim-gated, 3 args)');
 select has_function('public', 'catalogue_media_promotion_preflight_v1', array['uuid'], 'preflight RPC exists');
@@ -59,5 +59,19 @@ select ok(
   and not has_table_privilege('anon', 'public.catalogue_media_promotion_claims_v1', 'INSERT')
   and (select count(*) from pg_policies where tablename = 'catalogue_media_promotion_claims_v1') = 0,
   'claims table has RLS, no client privileges and no client policies');
+select is(
+  public.catalogue_media_promotion_attempt_path_v1(
+    'products/p/promoted/d.jpg', 'a1202100-0000-0000-0000-000000000011'::uuid),
+  'products/p/promoted/d/a1202100-0000-0000-0000-000000000011.jpg',
+  'claim A has its own object key');
+select isnt(
+  public.catalogue_media_promotion_attempt_path_v1(
+    'products/p/promoted/d.jpg', 'a1202100-0000-0000-0000-000000000011'::uuid),
+  public.catalogue_media_promotion_attempt_path_v1(
+    'products/p/promoted/d.jpg', 'a1202100-0000-0000-0000-000000000012'::uuid),
+  'delayed cleanup for claim A cannot target successor B');
+select ok(
+  not has_function_privilege('authenticated', 'public.catalogue_media_promotion_attempt_path_v1(text,uuid)', 'EXECUTE'),
+  'internal attempt path function is not client-callable');
 select * from finish();
 rollback;
