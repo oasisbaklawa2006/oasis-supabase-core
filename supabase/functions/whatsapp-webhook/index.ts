@@ -9,7 +9,7 @@ import {
 } from "../_shared/wa-governance/resolveWebhookCompany.ts";
 import { fanOutToStudioInbox } from "../_shared/studioInboxFanOut.ts";
 import { safeWebhookHeaders, verifyChallengeToken } from "../_shared/whatsappWebhookSecurity.ts";
-import { authenticateAndParseWebhook } from "../_shared/whatsappWebhookBoundary.ts";
+import { authenticateAndParseWebhook, click2ApiHeaderToken } from "../_shared/whatsappWebhookBoundary.ts";
 import {
   durablePersistenceFailed,
   INBOUND_COMPLETION_DIRECTION,
@@ -881,6 +881,7 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
       rawBody,
       requestUrl: req.url,
       signatureHeader: req.headers.get("x-hub-signature-256"),
+      headerToken: click2ApiHeaderToken(req.headers),
       verifyToken: Deno.env.get("WHATSAPP_WEBHOOK_VERIFY_TOKEN"),
       appSecret: Deno.env.get("WHATSAPP_META_APP_SECRET") || Deno.env.get("WHATSAPP_APP_SECRET"),
     });

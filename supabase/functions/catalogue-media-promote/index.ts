@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import {
   attemptPromotedPath,
+  confirmStorageCopy,
   planPromotion,
   PUBLIC_BUCKET,
   publicUrlFor,
@@ -139,32 +140,30 @@ Deno.serve(async (req) => {
   }
   const claimToken: string = claim.claim_token;
 
-  const copy = await admin.storage.from(STAGING_BUCKET).copy(
-    plan.stagingPath,
-    promotedPath,
-    { destinationBucket: PUBLIC_BUCKET },
-  );
-  // Never reuse bytes from another attempt or accept an unexpected existing object.
-  if (copy.error) {
-    const cleanup = await releaseAndClean(
-      asUser,
-      admin,
-      plan.draftId,
-      claimToken,
+  // A rejected or lost Storage response does not prove the server stopped copying.
+  // Never release an ambiguous attempt: its durable claim blocks a successor.
+  const copyConfirmed = await confirmStorageCopy(async () => {
+    const copy = await admin.storage.from(STAGING_BUCKET).copy(
+      plan.stagingPath,
+      promotedPath,
+      { destinationBucket: PUBLIC_BUCKET },
     );
-    if (cleanup === "cleanup_failed" || cleanup === "unknown") {
-      console.error(
-        "catalogue-media-promote: copy failed and cleanup incomplete",
-        plan.draftId,
-        promotedPath,
-        cleanup,
-      );
-      return json({
-        error: "copy_failed_cleanup_incomplete",
-        promoted_path: promotedPath,
-      }, 502);
-    }
-    return json({ error: "copy_failed" }, 502);
+    return !copy.error;
+  });
+  if (!copyConfirmed) {
+    console.error("catalogue-media-promote: copy outcome unknown; claim retained",
+      plan.draftId, promotedPath);
+    return json({ error: "copy_outcome_unknown", promoted_path: promotedPath }, 202);
+  }
+
+  // Only the server may record a positive copy acknowledgement. An uncertain
+  // acknowledgement of this RPC is also fail-closed: do not approve or clean up.
+  const { data: recorded, error: recordError } = await admin.rpc(
+    "catalogue_media_promotion_copy_confirmed_v1",
+    { p_draft_id: plan.draftId, p_claim_token: claimToken },
+  );
+  if (recordError || recorded !== true) {
+    return json({ error: "copy_confirmation_unknown", promoted_path: promotedPath }, 202);
   }
 
   const { data: approved, error: approveError } = await asUser.rpc(
@@ -259,7 +258,7 @@ async function releaseAndClean(
     release.promoted_path,
   ]);
   if (removal.error) return "cleanup_failed";
-  const { data: done, error: doneError } = await asUser.rpc(
+  const { data: done, error: doneError } = await admin.rpc(
     "catalogue_media_promotion_cleanup_done_v1",
     { p_draft_id: draftId, p_claim_token: claimToken },
   );
