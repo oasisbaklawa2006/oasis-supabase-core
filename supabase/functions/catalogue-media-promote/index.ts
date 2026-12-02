@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import {
+  attemptPromotedPath,
   planPromotion,
   PUBLIC_BUCKET,
   publicUrlFor,
@@ -63,6 +64,10 @@ Deno.serve(async (req) => {
     .maybeSingle();
   if (draftError || !draft) return json({ error: "draft_not_found" }, 404);
 
+  if (draft.status === "approved" && draft.payload?.promotion?.promoted_path) {
+    return json({ ok: true, already_approved: true }, 200);
+  }
+
   const planned = planPromotion(draft);
   if (!planned.ok) {
     return json({ error: "not_promotable", reason: planned.reason }, 409);
@@ -88,11 +93,15 @@ Deno.serve(async (req) => {
   if (claim?.state === "busy") {
     return json({ error: "promotion_in_progress" }, 409);
   }
-  if (claim?.state === "cleanup_pending") {
+  if (claim?.state === "cleanup_pending" || claim?.state === "recovery_pending") {
     return json({ error: "cleanup_pending_operator_review" }, 409);
   }
+  const promotedPath = typeof claim?.claim_token === "string"
+    ? attemptPromotedPath(plan.promotedPath, claim.claim_token)
+    : null;
   if (
-    claim?.state !== "claimed" || claim.promoted_path !== plan.promotedPath ||
+    claim?.state !== "claimed" || !promotedPath ||
+    claim.promoted_path !== promotedPath ||
     claim.staging_path !== plan.stagingPath ||
     typeof claim.claim_token !== "string"
   ) {
@@ -102,14 +111,11 @@ Deno.serve(async (req) => {
 
   const copy = await admin.storage.from(STAGING_BUCKET).copy(
     plan.stagingPath,
-    plan.promotedPath,
+    promotedPath,
     { destinationBucket: PUBLIC_BUCKET },
   );
-  // The claim makes this attempt the only one for the draft, so an existing object is a leftover of a
-  // previous attempt at the same deterministic path; reuse it.
-  const alreadyThere = copy.error &&
-    /already exists|Duplicate/i.test(copy.error.message ?? "");
-  if (copy.error && !alreadyThere) {
+  // Never reuse bytes from another attempt or accept an unexpected existing object.
+  if (copy.error) {
     const cleanup = await releaseAndClean(
       asUser,
       admin,
@@ -120,12 +126,12 @@ Deno.serve(async (req) => {
       console.error(
         "catalogue-media-promote: copy failed and cleanup incomplete",
         plan.draftId,
-        plan.promotedPath,
+        promotedPath,
         cleanup,
       );
       return json({
         error: "copy_failed_cleanup_incomplete",
-        promoted_path: plan.promotedPath,
+        promoted_path: promotedPath,
       }, 502);
     }
     return json({ error: "copy_failed" }, 502);
@@ -135,14 +141,14 @@ Deno.serve(async (req) => {
     "approve_catalogue_media_with_promotion_v1",
     {
       p_draft_id: plan.draftId,
-      p_public_url: publicUrlFor(url, plan.promotedPath),
+      p_public_url: publicUrlFor(url, promotedPath),
       p_claim_token: claimToken,
     },
   );
   if (!approveError) {
     return json({
       ok: true,
-      promoted_path: plan.promotedPath,
+      promoted_path: promotedPath,
       approval: approved,
     }, 200);
   }
@@ -159,7 +165,7 @@ Deno.serve(async (req) => {
   if (outcome === "approved") {
     return json({
       ok: true,
-      promoted_path: plan.promotedPath,
+      promoted_path: promotedPath,
       reconciled: true,
     }, 200);
   }
@@ -172,19 +178,19 @@ Deno.serve(async (req) => {
   console.error(
     "catalogue-media-promote: cleanup not completed; claim left in cleanup/claimed for operator review",
     plan.draftId,
-    plan.promotedPath,
+    promotedPath,
     outcome,
   );
   if (outcome === "unknown") {
     // Neither approval nor release could be confirmed: the approval may have committed.
     return json({
       error: "approval_outcome_unknown",
-      promoted_path: plan.promotedPath,
+      promoted_path: promotedPath,
     }, 202);
   }
   return json({
     error: "approval_failed_cleanup_pending",
-    promoted_path: plan.promotedPath,
+    promoted_path: promotedPath,
     detail: approveError.message.slice(0, 200),
   }, 500);
 });
