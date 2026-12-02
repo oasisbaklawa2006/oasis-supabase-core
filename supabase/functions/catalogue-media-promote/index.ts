@@ -3,7 +3,6 @@ import {
   planPromotion,
   PUBLIC_BUCKET,
   publicUrlFor,
-  reconcileApproval,
   STAGING_BUCKET,
 } from "../_shared/catalogueMediaPromotion.ts";
 
@@ -11,8 +10,9 @@ import {
 // Authority: caller must be an authenticated catalogue reviewer (checked here AND inside the database
 // function). Service credentials are used ONLY for the Storage byte copy and for reading the draft
 // to report the outcome. Approval runs as the caller so the audit trail names the reviewer.
-// This function NEVER deletes the promoted object: if approval fails or its outcome is unknown the
-// (public) copy is retained and reported for operator review; see the comment at the failure branch.
+// Approval and cleanup are serialised per draft by a database claim (see migration 20261202092000): the
+// object is deleted only after the database confirms the draft is not, and can no longer be, approved.
+// A claim left in 'claimed'/'cleanup' past its lease is the durable record of a retained object.
 
 const json = (body: unknown, status: number) =>
   new Response(JSON.stringify(body), {
@@ -69,37 +69,54 @@ Deno.serve(async (req) => {
   }
   const { plan } = planned;
 
-  // Authoritative owner/folder/provenance check BEFORE any service-credential copy: nothing becomes
-  // public unless the staged object belongs to this draft's submitter and this product.
-  const { data: preflight, error: preflightError } = await asUser.rpc(
-    "catalogue_media_promotion_preflight_v1",
+  // Claim the draft. The database arbitrates: it verifies owner/folder/provenance, and serialises this
+  // attempt against every other approval or cleanup for the same draft. Nothing is copied unless the
+  // claim is held.
+  const { data: claim, error: claimError } = await asUser.rpc(
+    "catalogue_media_promotion_claim_v1",
     { p_draft_id: plan.draftId },
   );
-  if (
-    preflightError || preflight?.promoted_path !== plan.promotedPath ||
-    preflight?.staging_path !== plan.stagingPath
-  ) {
+  if (claimError) {
     return json({
       error: "provenance_refused",
-      detail: preflightError?.message?.slice(0, 200) ?? "plan mismatch",
+      detail: claimError.message.slice(0, 200),
     }, 409);
   }
+  if (claim?.state === "approved") {
+    return json({ ok: true, already_approved: true }, 200);
+  }
+  if (claim?.state === "busy") {
+    return json({ error: "promotion_in_progress" }, 409);
+  }
+  if (
+    claim?.state !== "claimed" || claim.promoted_path !== plan.promotedPath ||
+    claim.staging_path !== plan.stagingPath ||
+    typeof claim.claim_token !== "string"
+  ) {
+    return json({ error: "provenance_refused", detail: "claim mismatch" }, 409);
+  }
+  const claimToken: string = claim.claim_token;
 
   const copy = await admin.storage.from(STAGING_BUCKET).copy(
     plan.stagingPath,
     plan.promotedPath,
     { destinationBucket: PUBLIC_BUCKET },
   );
-  // A prior attempt for the same draft addresses the same deterministic object; reuse it.
+  // The claim makes this attempt the only one for the draft, so an existing object is a leftover of a
+  // previous attempt at the same deterministic path; reuse it.
   const alreadyThere = copy.error &&
     /already exists|Duplicate/i.test(copy.error.message ?? "");
-  if (copy.error && !alreadyThere) return json({ error: "copy_failed" }, 502);
+  if (copy.error && !alreadyThere) {
+    await releaseAndClean(asUser, admin, plan.draftId, claimToken);
+    return json({ error: "copy_failed" }, 502);
+  }
 
   const { data: approved, error: approveError } = await asUser.rpc(
     "approve_catalogue_media_with_promotion_v1",
     {
       p_draft_id: plan.draftId,
       p_public_url: publicUrlFor(url, plan.promotedPath),
+      p_claim_token: claimToken,
     },
   );
   if (!approveError) {
@@ -110,14 +127,15 @@ Deno.serve(async (req) => {
     }, 200);
   }
 
-  // An RPC error is NOT proof of rollback (a transport failure can hide a committed approval).
-  // Reconcile from the authoritative draft row to report the real outcome.
-  const { data: after } = await admin
-    .from("catalogue_media_submissions")
-    .select("status,payload")
-    .eq("id", plan.draftId)
-    .maybeSingle();
-  const outcome = reconcileApproval(after, plan.promotedPath);
+  // An RPC error is NOT proof of rollback (a transport failure can hide a committed approval). The
+  // release call below is the authority: it waits for any in-flight approval of this draft, and only
+  // permits deletion when the draft is not (and can no longer be) approved under this claim.
+  const outcome = await releaseAndClean(
+    asUser,
+    admin,
+    plan.draftId,
+    claimToken,
+  );
   if (outcome === "approved") {
     return json({
       ok: true,
@@ -125,24 +143,61 @@ Deno.serve(async (req) => {
       reconciled: true,
     }, 200);
   }
-  // Never delete after an approval error. Reading the draft and removing the object are separate
-  // steps, so a concurrent or in-flight approval could commit in between and be left pointing at a
-  // deleted object. The retained copy is PUBLICLY readable and MAY already be (or later become)
-  // referenced by an approved draft: only an operator, after confirming no approved draft references
-  // this path, may remove it. It was provenance-verified by the preflight before it was copied and
-  // sits at a per-draft path, but that is not secrecy. There is no durable record of retained objects
-  // yet; they are identifiable only by this log line and the `promoted` path pattern.
-  // Retaining is the safe failure mode, not a safe resting state.
+  if (outcome === "cleaned") {
+    return json({
+      error: "approval_failed",
+      detail: approveError.message.slice(0, 200),
+    }, 409);
+  }
   console.error(
-    "catalogue-media-promote: approval did not complete; object retained",
+    "catalogue-media-promote: cleanup not completed; claim left in cleanup/claimed for operator review",
     plan.promotedPath,
     outcome,
   );
-  // A draft that still reads pending may have an approval transaction in flight, so a failure is
-  // never reported as certain: the outcome is unknown and the client must re-check the draft.
   return json({
-    error: "approval_outcome_unknown",
+    error: "approval_failed_cleanup_pending",
     promoted_path: plan.promotedPath,
     detail: approveError.message.slice(0, 200),
-  }, 202);
+  }, 500);
 });
+
+type ReleaseOutcome =
+  | "approved"
+  | "cleaned"
+  | "kept"
+  | "cleanup_failed"
+  | "unknown";
+
+// Ask the database whether the object may be deleted. The release RPC runs under the draft row lock, so it
+// waits for any approval in flight; if the draft is approved it forbids cleanup. Only a permitted
+// cleanup deletes the object, and the claim stays in 'cleanup' (durable record) until deletion succeeds.
+async function releaseAndClean(
+  // deno-lint-ignore no-explicit-any
+  asUser: any,
+  // deno-lint-ignore no-explicit-any
+  admin: any,
+  draftId: string,
+  claimToken: string,
+): Promise<ReleaseOutcome> {
+  const { data: release, error } = await asUser.rpc(
+    "catalogue_media_promotion_release_v1",
+    { p_draft_id: draftId, p_claim_token: claimToken },
+  );
+  if (error || !release) return "unknown";
+  if (release.reason === "approved") return "approved";
+  if (
+    release.cleanup_allowed !== true ||
+    typeof release.promoted_path !== "string"
+  ) {
+    return "kept";
+  }
+  const removal = await admin.storage.from(PUBLIC_BUCKET).remove([
+    release.promoted_path,
+  ]);
+  if (removal.error) return "cleanup_failed";
+  const { data: done, error: doneError } = await asUser.rpc(
+    "catalogue_media_promotion_cleanup_done_v1",
+    { p_draft_id: draftId, p_claim_token: claimToken },
+  );
+  return doneError || done !== true ? "cleanup_failed" : "cleaned";
+}

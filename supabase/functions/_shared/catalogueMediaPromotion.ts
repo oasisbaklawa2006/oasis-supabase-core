@@ -90,29 +90,6 @@ export function planPromotion(
   };
 }
 
-export type ApprovalReconciliation = "approved" | "still_pending" | "unknown";
-
-/**
- * After an approval RPC error, decide what actually happened from the authoritative draft row.
- * A transport failure can hide a committed approval, and a draft that still reads "pending_approval"
- * may have an approval transaction in flight, so NO outcome other than "approved" proves failure and
- * nothing is ever deleted on the strength of this result.
- */
-export function reconcileApproval(
-  draft: { status?: unknown; payload?: unknown } | null | undefined,
-  promotedPath: string,
-): ApprovalReconciliation {
-  if (!draft || typeof draft.status !== "string") return "unknown";
-  const promotion =
-    (draft.payload as { promotion?: { promoted_path?: unknown } } | null)
-      ?.promotion;
-  if (
-    draft.status === "approved" || promotion?.promoted_path === promotedPath
-  ) return "approved";
-  if (draft.status === "pending_approval") return "still_pending";
-  return "unknown";
-}
-
 /** Public URL for the promoted object; must match what the database function recomputes. */
 export const publicUrlFor = (
   supabaseUrl: string,
