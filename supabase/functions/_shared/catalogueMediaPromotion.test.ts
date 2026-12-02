@@ -1,0 +1,95 @@
+import {
+  isGovernedStagingPath,
+  planPromotion,
+  publicUrlFor,
+} from "./catalogueMediaPromotion.ts";
+
+const ID = "d0000000-0000-0000-0000-000000000001";
+const PRODUCT = "b0000000-0000-0000-0000-000000000001";
+const draft = (
+  over: Record<string, unknown> = {},
+  payload: Record<string, unknown> = {},
+) => ({
+  id: ID,
+  status: "pending_approval",
+  operation: "create",
+  submitted_by: "c0000000-0000-0000-0000-000000000001",
+  payload: {
+    product_id: PRODUCT,
+    storagePath: "products/SKU-1/submissions/a.JPG",
+    ...payload,
+  },
+  ...over,
+});
+
+Deno.test("plans a deterministic per-draft promoted path", () => {
+  const r = planPromotion(draft());
+  if (!r.ok) throw new Error("expected plan");
+  if (r.plan.promotedPath !== `products/${PRODUCT}/promoted/${ID}.jpg`) {
+    throw new Error(r.plan.promotedPath);
+  }
+  if (r.plan.stagingPath !== "products/SKU-1/submissions/a.JPG") {
+    throw new Error("staging path");
+  }
+});
+
+Deno.test("accepts snake_case storage_path too", () => {
+  const r = planPromotion(
+    draft({}, {
+      storagePath: undefined,
+      storage_path: "products/SKU-1/submissions/a.png",
+    }),
+  );
+  if (!r.ok) throw new Error("expected plan");
+});
+
+Deno.test("refuses anything but a pending create draft", () => {
+  for (
+    const over of [{ status: "approved" }, { operation: "update" }, {
+      id: "not-a-uuid",
+    }]
+  ) {
+    const r = planPromotion(draft(over));
+    if (r.ok || r.reason !== "draft_not_pending_create") {
+      throw new Error(JSON.stringify(over));
+    }
+  }
+});
+
+Deno.test("refuses missing, legacy-layout, traversal and malformed staging paths", () => {
+  const cases: [Record<string, unknown>, string][] = [
+    [{ storagePath: undefined }, "no_staged_object"],
+    [{ storagePath: "products/SKU-1/raw/a.jpg" }, "bad_staging_path"],
+    [{ storagePath: "products/../x/submissions/a.jpg" }, "bad_staging_path"],
+    [{ storagePath: "products/SKU-1/submissions/a/b.jpg" }, "bad_staging_path"],
+    [
+      { storagePath: "products/SKU-1/submissions/a.exe" },
+      "unsupported_extension",
+    ],
+    [{ product_id: "nope" }, "bad_product_id"],
+    [{ fileUrl: "https://example.com/a.jpg" }, "already_has_file_url"],
+  ];
+  for (const [payload, reason] of cases) {
+    const r = planPromotion(draft({}, payload));
+    if (r.ok || r.reason !== reason) {
+      throw new Error(`${JSON.stringify(payload)} -> ${JSON.stringify(r)}`);
+    }
+  }
+});
+
+Deno.test("staging path guard and public URL shape", () => {
+  if (!isGovernedStagingPath("products/a/submissions/b.jpg")) {
+    throw new Error("valid");
+  }
+  if (isGovernedStagingPath("products/a/submissions/")) {
+    throw new Error("empty file");
+  }
+  const url = publicUrlFor(
+    "https://p.supabase.co/",
+    "products/x/promoted/y.jpg",
+  );
+  if (
+    url !==
+      "https://p.supabase.co/storage/v1/object/public/product-media/products/x/promoted/y.jpg"
+  ) throw new Error(url);
+});

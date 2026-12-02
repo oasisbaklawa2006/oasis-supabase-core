@@ -15,6 +15,10 @@ WA_STAGE1B_CERT_SECRET = "env(WA_STAGE1B_CERT_SECRET)"
 [functions.catalogue-ai-copy]
 verify_jwt = true
 
+# Governed private-media promotion + approval (reviewer JWT required; service role only for the byte copy).
+[functions.catalogue-media-promote]
+verify_jwt = true
+
 [functions.test-integration]
 verify_jwt = true
 

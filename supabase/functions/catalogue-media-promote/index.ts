@@ -1,0 +1,101 @@
+import { createClient } from "npm:@supabase/supabase-js@2.95.0";
+import {
+  planPromotion,
+  PUBLIC_BUCKET,
+  publicUrlFor,
+  STAGING_BUCKET,
+} from "../_shared/catalogueMediaPromotion.ts";
+
+// Governed promotion of a reviewed media draft: product-media-staging -> product-media, then approval.
+// Authority: caller must be an authenticated catalogue reviewer (checked here AND inside the database
+// function). Service credentials are used ONLY for the Storage byte copy and cleanup of that copy.
+// Approval runs as the caller so the audit trail names the reviewer; if it fails, the copy is removed.
+
+const json = (body: unknown, status: number) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    },
+  });
+
+Deno.serve(async (req) => {
+  if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+  const authorization = req.headers.get("Authorization");
+  const url = Deno.env.get("SUPABASE_URL");
+  const anon = Deno.env.get("SUPABASE_ANON_KEY") ??
+    Deno.env.get("SUPABASE_PUBLISHABLE_KEY");
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!authorization?.startsWith("Bearer ") || !url || !anon || !service) {
+    return json({ error: "unauthorized" }, 401);
+  }
+
+  let draftId: string | null = null;
+  try {
+    const body = await req.json();
+    draftId = typeof body?.draft_id === "string" ? body.draft_id : null;
+  } catch { /* handled below */ }
+  if (!draftId) return json({ error: "draft_id_required" }, 400);
+
+  const asUser = createClient(url, anon, {
+    global: { headers: { Authorization: authorization } },
+  });
+  const { data: who, error: whoError } = await asUser.auth.getUser(
+    authorization.slice(7),
+  );
+  if (whoError || !who.user?.id) return json({ error: "unauthorized" }, 401);
+  const { data: isReviewer, error: reviewerError } = await asUser.rpc(
+    "is_catalogue_reviewer",
+  );
+  if (reviewerError || isReviewer !== true) {
+    return json({ error: "reviewer_required" }, 403);
+  }
+
+  const admin = createClient(url, service, { auth: { persistSession: false } });
+  const { data: draft, error: draftError } = await admin
+    .from("catalogue_media_submissions")
+    .select("id,status,operation,submitted_by,payload")
+    .eq("id", draftId)
+    .maybeSingle();
+  if (draftError || !draft) return json({ error: "draft_not_found" }, 404);
+
+  const planned = planPromotion(draft);
+  if (!planned.ok) {
+    return json({ error: "not_promotable", reason: planned.reason }, 409);
+  }
+  const { plan } = planned;
+
+  const copy = await admin.storage.from(STAGING_BUCKET).copy(
+    plan.stagingPath,
+    plan.promotedPath,
+    {
+      destinationBucket: PUBLIC_BUCKET,
+    },
+  );
+  // A prior attempt for the same draft addresses the same deterministic object; reuse it.
+  const alreadyThere = copy.error &&
+    /already exists|Duplicate/i.test(copy.error.message ?? "");
+  if (copy.error && !alreadyThere) return json({ error: "copy_failed" }, 502);
+
+  const { data: approved, error: approveError } = await asUser.rpc(
+    "approve_catalogue_media_with_promotion_v1",
+    {
+      p_draft_id: plan.draftId,
+      p_public_url: publicUrlFor(url, plan.promotedPath),
+    },
+  );
+  if (approveError) {
+    // Approval rolled back atomically; do not leave an unapproved public object behind.
+    await admin.storage.from(PUBLIC_BUCKET).remove([plan.promotedPath]);
+    return json({
+      error: "approval_failed",
+      detail: approveError.message.slice(0, 200),
+    }, 409);
+  }
+  return json({
+    ok: true,
+    promoted_path: plan.promotedPath,
+    approval: approved,
+  }, 200);
+});

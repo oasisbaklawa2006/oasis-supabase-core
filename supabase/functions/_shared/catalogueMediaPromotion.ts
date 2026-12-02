@@ -1,0 +1,97 @@
+// Pure helpers for governed private-media promotion (product-media-staging -> product-media).
+// The database function public.approve_catalogue_media_with_promotion_v1 re-verifies everything
+// authoritatively; these checks only keep the service-credential byte copy narrow.
+
+export const STAGING_BUCKET = "product-media-staging";
+export const PUBLIC_BUCKET = "product-media";
+
+const STAGING_PATH = /^products\/[^/\\]+\/submissions\/[^/\\]+$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EXTENSIONS = new Set([
+  "jpg",
+  "jpeg",
+  "png",
+  "webp",
+  "gif",
+  "avif",
+  "mp4",
+  "webm",
+  "pdf",
+]);
+
+export type PromotionDraft = {
+  id: string;
+  status: string;
+  operation: string;
+  submitted_by: string;
+  payload: Record<string, unknown> | null;
+};
+
+export type PromotionPlan = {
+  draftId: string;
+  productId: string;
+  stagingPath: string;
+  promotedPath: string;
+};
+
+export type PromotionRefusal =
+  | "draft_not_pending_create"
+  | "no_staged_object"
+  | "bad_staging_path"
+  | "bad_product_id"
+  | "already_has_file_url"
+  | "unsupported_extension";
+
+export const isGovernedStagingPath = (path: string): boolean =>
+  STAGING_PATH.test(path) &&
+  !path.split("/").some((segment) => segment === "..");
+
+const text = (value: unknown): string | null =>
+  typeof value === "string" && value.trim() ? value.trim() : null;
+
+/** Decide whether a draft is promotable and compute the deterministic destination. */
+export function planPromotion(
+  draft: PromotionDraft,
+): { ok: true; plan: PromotionPlan } | { ok: false; reason: PromotionRefusal } {
+  if (
+    draft.status !== "pending_approval" || draft.operation !== "create" ||
+    !UUID.test(draft.id)
+  ) {
+    return { ok: false, reason: "draft_not_pending_create" };
+  }
+  const payload = draft.payload ?? {};
+  const stagingPath = text(payload.storage_path) ?? text(payload.storagePath);
+  if (!stagingPath) return { ok: false, reason: "no_staged_object" };
+  if (!isGovernedStagingPath(stagingPath)) {
+    return { ok: false, reason: "bad_staging_path" };
+  }
+  const productId = text(payload.product_id);
+  if (!productId || !UUID.test(productId)) {
+    return { ok: false, reason: "bad_product_id" };
+  }
+  if (text(payload.file_url) ?? text(payload.fileUrl)) {
+    return { ok: false, reason: "already_has_file_url" };
+  }
+  const ext = /\.([a-zA-Z0-9]{1,5})$/.exec(stagingPath)?.[1]?.toLowerCase();
+  if (!ext || !EXTENSIONS.has(ext)) {
+    return { ok: false, reason: "unsupported_extension" };
+  }
+  return {
+    ok: true,
+    plan: {
+      draftId: draft.id,
+      productId,
+      stagingPath,
+      promotedPath: `products/${productId}/promoted/${draft.id}.${ext}`,
+    },
+  };
+}
+
+/** Public URL for the promoted object; must match what the database function recomputes. */
+export const publicUrlFor = (
+  supabaseUrl: string,
+  promotedPath: string,
+): string =>
+  `${
+    supabaseUrl.replace(/\/+$/, "")
+  }/storage/v1/object/public/${PUBLIC_BUCKET}/${promotedPath}`;
