@@ -1,4 +1,5 @@
 import {
+  attemptPromotedPath,
   isGovernedStagingPath,
   planPromotion,
   publicUrlFor,
@@ -105,5 +106,27 @@ Deno.test("normalises mixed-case uuids to the lower-case path PostgreSQL compute
   }
   if (upper.plan.promotedPath !== upper.plan.promotedPath.toLowerCase()) {
     throw new Error("not lower-case");
+  }
+});
+
+Deno.test("successor claims never reuse a previous cleanup target", () => {
+  const r = planPromotion(draft());
+  if (!r.ok) throw new Error("expected plan");
+  const a = "a0000000-0000-0000-0000-000000000001";
+  const b = "a0000000-0000-0000-0000-000000000002";
+  const first = attemptPromotedPath(r.plan.promotedPath, a);
+  const second = attemptPromotedPath(r.plan.promotedPath, b);
+  if (first !== `products/${PRODUCT}/promoted/${ID}/${a}.jpg`) {
+    throw new Error("wrong first key");
+  }
+  if (second !== `products/${PRODUCT}/promoted/${ID}/${b}.jpg`) {
+    throw new Error("wrong successor key");
+  }
+  if (attemptPromotedPath(r.plan.promotedPath, "../bad") !== null) {
+    throw new Error("invalid token accepted");
+  }
+  if (publicUrlFor("https://p.supabase.co", first) ===
+      publicUrlFor("https://p.supabase.co", second)) {
+    throw new Error("cleanup target reused");
   }
 });
