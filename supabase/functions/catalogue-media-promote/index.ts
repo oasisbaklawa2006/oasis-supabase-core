@@ -92,6 +92,9 @@ Deno.serve(async (req) => {
   const alreadyThere = copy.error &&
     /already exists|Duplicate/i.test(copy.error.message ?? "");
   if (copy.error && !alreadyThere) return json({ error: "copy_failed" }, 502);
+  // Only the request that actually created the copy may ever remove it. A duplicate request that
+  // merely reused an existing object belongs to someone else's attempt and must never delete it.
+  const createdCopy = !copy.error;
 
   const { data: approved, error: approveError } = await asUser.rpc(
     "approve_catalogue_media_with_promotion_v1",
@@ -133,6 +136,12 @@ Deno.serve(async (req) => {
       error: "approval_outcome_unknown",
       promoted_path: plan.promotedPath,
     }, 202);
+  }
+  if (!createdCopy) {
+    return json({
+      error: "approval_failed",
+      detail: approveError.message.slice(0, 200),
+    }, 409);
   }
   const removal = await admin.storage.from(PUBLIC_BUCKET).remove([
     plan.promotedPath,
