@@ -62,6 +62,13 @@ BEGIN
   IF FOUND AND v_claim.status IN ('claimed', 'cleanup') AND v_claim.lease_expires_at > now() THEN
     RETURN jsonb_build_object('state', 'busy');
   END IF;
+  -- A 'cleanup' claim has handed out deletion authority for the shared deterministic object. Storage
+  -- deletion runs outside this transaction, so an expired lease cannot prove it finished or will never
+  -- run: a successor could reuse and approve the same path and then lose it to the late delete. Never
+  -- re-claim past 'cleanup'; only cleanup_done (or an operator) clears it.
+  IF FOUND AND v_claim.status = 'cleanup' THEN
+    RETURN jsonb_build_object('state', 'cleanup_pending');
+  END IF;
 
   INSERT INTO public.catalogue_media_promotion_claims_v1
     (draft_id, claim_token, promoted_path, status, claimed_by, lease_expires_at)

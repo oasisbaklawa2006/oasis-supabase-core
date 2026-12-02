@@ -88,6 +88,9 @@ Deno.serve(async (req) => {
   if (claim?.state === "busy") {
     return json({ error: "promotion_in_progress" }, 409);
   }
+  if (claim?.state === "cleanup_pending") {
+    return json({ error: "cleanup_pending_operator_review" }, 409);
+  }
   if (
     claim?.state !== "claimed" || claim.promoted_path !== plan.promotedPath ||
     claim.staging_path !== plan.stagingPath ||
@@ -107,7 +110,19 @@ Deno.serve(async (req) => {
   const alreadyThere = copy.error &&
     /already exists|Duplicate/i.test(copy.error.message ?? "");
   if (copy.error && !alreadyThere) {
-    await releaseAndClean(asUser, admin, plan.draftId, claimToken);
+    const cleanup = await releaseAndClean(asUser, admin, plan.draftId, claimToken);
+    if (cleanup === "cleanup_failed" || cleanup === "unknown") {
+      console.error(
+        "catalogue-media-promote: copy failed and cleanup incomplete",
+        plan.draftId,
+        plan.promotedPath,
+        cleanup,
+      );
+      return json({
+        error: "copy_failed_cleanup_incomplete",
+        promoted_path: plan.promotedPath,
+      }, 502);
+    }
     return json({ error: "copy_failed" }, 502);
   }
 
@@ -151,9 +166,17 @@ Deno.serve(async (req) => {
   }
   console.error(
     "catalogue-media-promote: cleanup not completed; claim left in cleanup/claimed for operator review",
+    plan.draftId,
     plan.promotedPath,
     outcome,
   );
+  if (outcome === "unknown") {
+    // Neither approval nor release could be confirmed: the approval may have committed.
+    return json({
+      error: "approval_outcome_unknown",
+      promoted_path: plan.promotedPath,
+    }, 202);
+  }
   return json({
     error: "approval_failed_cleanup_pending",
     promoted_path: plan.promotedPath,
