@@ -125,9 +125,12 @@ Deno.serve(async (req) => {
   }
   // Never delete after an approval error. Reading the draft and removing the object are separate
   // steps, so a concurrent or in-flight approval could commit in between and be left pointing at a
-  // deleted object. The copy was provenance-verified by the preflight before it was made, sits at an
-  // unguessable per-draft path and is not referenced by any approved row; an operator removes it if
-  // the draft is ultimately rejected. Retaining is the safe failure mode.
+  // deleted object. The retained copy is PUBLICLY readable and MAY already be (or later become)
+  // referenced by an approved draft: only an operator, after confirming no approved draft references
+  // this path, may remove it. It was provenance-verified by the preflight before it was copied and
+  // sits at a per-draft path, but that is not secrecy. There is no durable record of retained objects
+  // yet; they are identifiable only by this log line and the `promoted` path pattern.
+  // Retaining is the safe failure mode, not a safe resting state.
   console.error(
     "catalogue-media-promote: approval did not complete; object retained",
     plan.promotedPath,
