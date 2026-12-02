@@ -1,0 +1,296 @@
+name: Catalogue Media Promote Protected Production Release
+
+# Exactly one reviewed Edge Function, first production release. Never an automatic deployment.
+# The function calls RPCs from migrations 20261202091000 and 20261202092000, so those migrations must already be
+# released to Production by the protected "Production Migration Release" workflow before this one may deploy.
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: "Exact current, independently reviewed Core main commit"
+        required: true
+        type: string
+      deploy:
+        description: "false = read-only preflight; true = protected first release"
+        required: true
+        type: boolean
+        default: false
+      certify_existing:
+        description: "Read-only: certify the already deployed function matches release_sha (no write)"
+        required: true
+        type: boolean
+        default: false
+      db_prereq_run_id:
+        description: "Completed successful Production Migration Release run that applied the two media-promotion migrations"
+        required: true
+        type: string
+      preview_exercise_approved:
+        description: "Human-approved Preview evidence: real Storage copy, public URL host match, concurrent claim, lease expiry and cleanup failure"
+        required: true
+        type: boolean
+        default: false
+      rollback_approved:
+        description: "Independent owner accepted rollback: delete the function (nothing is live to restore; the AI Studio flag stays off)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: supabase-production-catalogue-media-promote
+  cancel-in-progress: false
+
+env:
+  PROJECT_REF: tcxvcatsqqertcnycuop
+  FUNCTION_NAME: catalogue-media-promote
+  CLI_VERSION: 2.117.0
+  # First release: the function must not exist yet. A later release needs a revision of this workflow that pins the live baseline.
+  EXPECTED_LIVE_STATE: absent
+  MIGRATION_PROMOTION_PLAN: supabase/migrations/20261202091000_catalogue_media_promotion_approval_v1.sql
+  MIGRATION_PROMOTION_CLAIM: supabase/migrations/20261202092000_catalogue_media_promotion_claim_v1.sql
+
+jobs:
+  contract:
+    name: Credential-free source and release contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Reject non-main dispatch before checking out or executing candidate code
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
+        with:
+          deno-version: v2.x
+          cache: true
+      - name: Test governed source and offline release controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          files="supabase/functions/catalogue-media-promote/index.ts supabase/functions/_shared/catalogueMediaPromotion.ts supabase/functions/_shared/catalogueMediaPromotion.test.ts"
+          deno fmt --check $files
+          deno lint $files
+          deno test supabase/functions/_shared/catalogueMediaPromotion.test.ts
+          deno check supabase/functions/catalogue-media-promote/index.ts
+          bash scripts/check-catalogue-media-promote-production-release.sh
+          bash scripts/tests/verify-check-catalogue-media-promote-production-release.sh
+
+  preflight:
+    name: Read-only production baseline and database prerequisite
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: supabase-production-readonly
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      RELEASE_SHA: ${{ inputs.release_sha }}
+      DEPLOY_REQUESTED: ${{ inputs.deploy }}
+      CERTIFY_REQUESTED: ${{ inputs.certify_existing }}
+      PREVIEW_APPROVED: ${{ inputs.preview_exercise_approved }}
+      ROLLBACK_APPROVED: ${{ inputs.rollback_approved }}
+      DB_PREREQ_RUN_ID: ${{ inputs.db_prereq_run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ inputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify protected main and explicit signoffs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          git fetch -q origin refs/heads/main:refs/remotes/origin/main
+          test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
+          test "$PROJECT_REF" = tcxvcatsqqertcnycuop
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          [[ "$DB_PREREQ_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          if [[ "$DEPLOY_REQUESTED" == true && "$CERTIFY_REQUESTED" == true ]]; then
+            echo "::error::deploy and certify_existing are mutually exclusive" >&2
+            exit 1
+          fi
+          if [[ "$DEPLOY_REQUESTED" == true ]]; then
+            test "$PREVIEW_APPROVED" = true
+            test "$ROLLBACK_APPROVED" = true
+          fi
+          bash scripts/check-catalogue-media-promote-production-release.sh
+      - name: Verify the media-promotion migrations were released to Production
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID"
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api" -o db-run.json
+          jq -e '.name == "Production Migration Release" and .status == "completed" and .conclusion == "success" and .head_branch == "main"' db-run.json >/dev/null
+          db_sha="$(jq -r .head_sha db-run.json)"
+          [[ "$db_sha" =~ ^[0-9a-f]{40}$ ]]
+          # The released migration commit must be on the release history and must contain both migrations.
+          git merge-base --is-ancestor "$db_sha" "$RELEASE_SHA"
+          git cat-file -e "$db_sha:$MIGRATION_PROMOTION_PLAN"
+          git cat-file -e "$db_sha:$MIGRATION_PROMOTION_CLAIM"
+          curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/artifacts?per_page=100" -o db-artifacts.json
+          jq -e --arg n "production-migration-deployment-$db_sha" '.artifacts | any(.name == $n and .expired == false)' db-artifacts.json >/dev/null
+          printf 'Database prerequisite: run %s at %s\n' "$DB_PREREQ_RUN_ID" "$db_sha" >> "$GITHUB_STEP_SUMMARY"
+      - name: Pin the live baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          code="$(curl -sS -o live-before.json -w '%{http_code}' -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME")"
+          if [[ "$CERTIFY_REQUESTED" == true ]]; then
+            test "$code" = 200
+            jq -e --arg fn "$FUNCTION_NAME" '.slug == $fn and .status == "ACTIVE" and .verify_jwt == true' live-before.json >/dev/null
+          else
+            # First release: refuse if anything is already deployed under this name.
+            test "$code" = 404
+          fi
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: ${{ env.CLI_VERSION }}
+      - name: Build the deterministic source closure manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/edge-function-source-manifest.py supabase/functions "$FUNCTION_NAME" --output candidate-manifest.json
+          jq -e '.function == "catalogue-media-promote" and .fileCount == 2' candidate-manifest.json >/dev/null
+      - name: Preserve preflight evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: catalogue-media-promote-preflight-${{ inputs.release_sha }}-${{ github.run_attempt }}
+          path: |
+            candidate-manifest.json
+            live-before.json
+          if-no-files-found: error
+          retention-days: 90
+
+  deploy:
+    name: Independently approved named-function first production deployment
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy == true && inputs.certify_existing != true && inputs.preview_exercise_approved == true && inputs.rollback_approved == true
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: supabase-production
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      RELEASE_SHA: ${{ inputs.release_sha }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: ${{ env.CLI_VERSION }}
+      - name: Re-verify exact current main and that the function is still absent
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          git fetch -q origin refs/heads/main:refs/remotes/origin/main
+          test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
+          test "$PROJECT_REF" = tcxvcatsqqertcnycuop
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME")"
+          test "$code" = 404
+      - name: Deploy catalogue-media-promote ONLY with JWT verification enabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch -q origin refs/heads/main:refs/remotes/origin/main
+          test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
+          supabase functions deploy catalogue-media-promote --project-ref "$PROJECT_REF" --use-api
+      - name: Verify version, JWT and all deployed source files
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > live-after.json
+          jq '{slug,version,status,verify_jwt,ezbr_sha256}' live-after.json > live-after-safe.json
+          jq -e --arg fn "$FUNCTION_NAME" '.slug == $fn and .status == "ACTIVE" and .version >= 1 and .verify_jwt == true' live-after.json >/dev/null
+          mkdir -p deployed-source
+          (cd deployed-source && supabase --workdir "$PWD" functions download catalogue-media-promote --project-ref "$PROJECT_REF" --use-api)
+          cmp supabase/functions/catalogue-media-promote/index.ts deployed-source/supabase/functions/catalogue-media-promote/index.ts
+          cmp supabase/functions/_shared/catalogueMediaPromotion.ts deployed-source/supabase/functions/_shared/catalogueMediaPromotion.ts
+      - name: Confirm unauthenticated and invalid JWT requests fail closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="https://$PROJECT_REF.supabase.co/functions/v1/$FUNCTION_NAME"
+          code="$(curl -sS -o anonymous-body.txt -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{"draft_id":"00000000-0000-4000-8000-000000000000"}' "$target")"
+          test "$code" = 401
+          code="$(curl -sS -o invalid-jwt-body.txt -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'Authorization: Bearer invalid-jwt' --data '{"draft_id":"00000000-0000-4000-8000-000000000000"}' "$target")"
+          test "$code" = 401
+          # A valid reviewer JWT against a real staged draft is the human-run production acceptance step; it is not automated here.
+      - name: Archive sanitized post-release deployment evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: catalogue-media-promote-deployment-${{ inputs.release_sha }}-${{ github.run_attempt }}
+          path: live-after-safe.json
+          if-no-files-found: warn
+          retention-days: 90
+
+  certify_existing:
+    name: Read-only certification of the already deployed function
+    if: github.event_name == 'workflow_dispatch' && inputs.certify_existing == true && inputs.deploy == false
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: supabase-production-readonly
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      RELEASE_SHA: ${{ inputs.release_sha }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: ${{ env.CLI_VERSION }}
+      - name: Verify live version, JWT and exact reviewed source without writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          git fetch -q origin refs/heads/main:refs/remotes/origin/main
+          test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
+          curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > certify-live.json
+          jq -e --arg fn "$FUNCTION_NAME" '.slug == $fn and .status == "ACTIVE" and .verify_jwt == true' certify-live.json >/dev/null
+          jq '{slug,version,status,verify_jwt,ezbr_sha256}' certify-live.json > certify-live-safe.json
+          mkdir -p certify-source
+          (cd certify-source && supabase --workdir "$PWD" functions download catalogue-media-promote --project-ref "$PROJECT_REF" --use-api)
+          cmp supabase/functions/catalogue-media-promote/index.ts certify-source/supabase/functions/catalogue-media-promote/index.ts
+          cmp supabase/functions/_shared/catalogueMediaPromotion.ts certify-source/supabase/functions/_shared/catalogueMediaPromotion.ts
+      - name: Recheck rejection responses
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="https://$PROJECT_REF.supabase.co/functions/v1/$FUNCTION_NAME"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "$target")"
+          test "$code" = 401
+      - name: Archive read-only certification result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: catalogue-media-promote-certification-${{ inputs.release_sha }}-${{ github.run_attempt }}
+          path: certify-live-safe.json
+          if-no-files-found: warn
+          retention-days: 90
