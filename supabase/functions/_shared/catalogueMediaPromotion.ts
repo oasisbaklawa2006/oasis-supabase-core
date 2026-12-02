@@ -94,7 +94,9 @@ export type ApprovalReconciliation = "approved" | "still_pending" | "unknown";
 
 /**
  * After an approval RPC error, decide what actually happened from the authoritative draft row.
- * A transport failure can hide a committed approval, so cleanup is only safe for "still_pending".
+ * A transport failure can hide a committed approval, and a draft that still reads "pending_approval"
+ * may have an approval transaction in flight, so NO outcome other than "approved" proves failure and
+ * nothing is ever deleted on the strength of this result.
  */
 export function reconcileApproval(
   draft: { status?: unknown; payload?: unknown } | null | undefined,

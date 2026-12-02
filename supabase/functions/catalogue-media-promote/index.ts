@@ -133,11 +133,11 @@ Deno.serve(async (req) => {
     plan.promotedPath,
     outcome,
   );
+  // A draft that still reads pending may have an approval transaction in flight, so a failure is
+  // never reported as certain: the outcome is unknown and the client must re-check the draft.
   return json({
-    error: outcome === "unknown"
-      ? "approval_outcome_unknown"
-      : "approval_failed_object_retained",
+    error: "approval_outcome_unknown",
     promoted_path: plan.promotedPath,
     detail: approveError.message.slice(0, 200),
-  }, outcome === "unknown" ? 202 : 409);
+  }, 202);
 });

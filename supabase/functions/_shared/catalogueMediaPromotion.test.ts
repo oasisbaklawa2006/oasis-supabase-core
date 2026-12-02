@@ -109,7 +109,7 @@ Deno.test("normalises mixed-case uuids to the lower-case path PostgreSQL compute
   }
 });
 
-Deno.test("reconcileApproval only permits cleanup when the draft is confirmed still pending", () => {
+Deno.test("reconcileApproval reports approved only when committed; a pending draft is never proof of failure", () => {
   const path = "products/p/promoted/d.jpg";
   if (
     reconcileApproval({ status: "approved", payload: {} }, path) !== "approved"
