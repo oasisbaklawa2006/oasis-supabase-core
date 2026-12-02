@@ -112,8 +112,7 @@ AS $function$
 DECLARE
   v_draft public.catalogue_media_submissions%ROWTYPE;
   v_plan record;
-  v_expected_suffix text;
-  v_url_host text;
+  v_expected_url text;
   v_request_host text;
 BEGIN
   IF NOT public.is_catalogue_reviewer() THEN
@@ -133,23 +132,20 @@ BEGIN
     RAISE EXCEPTION 'Promoted object not found in the approved public bucket';
   END IF;
 
-  v_expected_suffix := '/storage/v1/object/public/product-media/' || v_plan.promoted_path;
-  IF p_public_url IS NULL
-     OR p_public_url !~ '^https://[a-z0-9-]+\.supabase\.co/'
-     OR right(p_public_url, length(v_expected_suffix)) <> v_expected_suffix
-     OR position('%' IN p_public_url) > 0 THEN
-    RAISE EXCEPTION 'Public URL does not match the promoted object';
-  END IF;
-  -- Bind the URL to the project that actually served this request. The database holds no project
-  -- origin of its own; when the PostgREST gateway supplies the request Host, it must match exactly.
-  v_url_host := substring(p_public_url FROM '^https://([^/]+)/');
+  -- The URL must be EXACTLY this project's public URL for the promoted object. The database holds no
+  -- project origin of its own, so the origin is the Host the PostgREST gateway served this request on.
+  -- Fail closed when it is unavailable: a missing origin must never widen what is accepted.
   BEGIN
     v_request_host := lower(nullif(current_setting('request.headers', true), '')::json ->> 'host');
   EXCEPTION WHEN others THEN
     v_request_host := NULL;
   END;
-  IF v_request_host IS NOT NULL AND v_request_host <> lower(v_url_host) THEN
-    RAISE EXCEPTION 'Public URL origin does not match this project';
+  IF v_request_host IS NULL OR v_request_host !~ '^[a-z0-9-]+\.supabase\.co$' THEN
+    RAISE EXCEPTION 'Request origin unavailable; refusing to bind the public URL';
+  END IF;
+  v_expected_url := 'https://' || v_request_host || '/storage/v1/object/public/product-media/' || v_plan.promoted_path;
+  IF p_public_url IS DISTINCT FROM v_expected_url THEN
+    RAISE EXCEPTION 'Public URL does not match the promoted object';
   END IF;
 
   UPDATE public.catalogue_media_submissions
@@ -173,5 +169,5 @@ $function$;
 REVOKE ALL ON FUNCTION public.approve_catalogue_media_with_promotion_v1(uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.approve_catalogue_media_with_promotion_v1(uuid, text) TO authenticated, service_role;
 COMMENT ON FUNCTION public.approve_catalogue_media_with_promotion_v1(uuid, text) IS
-  'Atomic governed media approval after Edge-side byte promotion: reviewer-only; re-verifies staged-object owner/folder and the promoted object in storage.objects; binds the public URL to this project; swaps the staging reference for file_url; calls the existing approval dispatcher; rolls back entirely on any failure.';
+  'Atomic governed media approval after Edge-side byte promotion: reviewer-only; re-verifies staged-object owner/folder and the promoted object in storage.objects; requires the exact public URL on the serving project origin (fail-closed); swaps the staging reference for file_url; calls the existing approval dispatcher; rolls back entirely on any failure.';
 COMMIT;

@@ -92,9 +92,6 @@ Deno.serve(async (req) => {
   const alreadyThere = copy.error &&
     /already exists|Duplicate/i.test(copy.error.message ?? "");
   if (copy.error && !alreadyThere) return json({ error: "copy_failed" }, 502);
-  // Only the request that actually created the copy may ever remove it. A duplicate request that
-  // merely reused an existing object belongs to someone else's attempt and must never delete it.
-  const createdCopy = !copy.error;
 
   const { data: approved, error: approveError } = await asUser.rpc(
     "approve_catalogue_media_with_promotion_v1",
@@ -112,7 +109,7 @@ Deno.serve(async (req) => {
   }
 
   // An RPC error is NOT proof of rollback (a transport failure can hide a committed approval).
-  // Reconcile from the authoritative draft row; only a confirmed still-pending draft is cleaned up.
+  // Reconcile from the authoritative draft row to report the real outcome.
   const { data: after } = await admin
     .from("catalogue_media_submissions")
     .select("status,payload")
@@ -126,39 +123,21 @@ Deno.serve(async (req) => {
       reconciled: true,
     }, 200);
   }
-  if (outcome === "unknown") {
-    // Keep the object: deleting a committed approval's media is worse than a temporary orphan.
-    console.error(
-      "catalogue-media-promote: approval outcome unknown; object kept",
-      plan.promotedPath,
-    );
-    return json({
-      error: "approval_outcome_unknown",
-      promoted_path: plan.promotedPath,
-    }, 202);
-  }
-  if (!createdCopy) {
-    return json({
-      error: "approval_failed",
-      detail: approveError.message.slice(0, 200),
-    }, 409);
-  }
-  const removal = await admin.storage.from(PUBLIC_BUCKET).remove([
+  // Never delete after an approval error. Reading the draft and removing the object are separate
+  // steps, so a concurrent or in-flight approval could commit in between and be left pointing at a
+  // deleted object. The copy was provenance-verified by the preflight before it was made, sits at an
+  // unguessable per-draft path and is not referenced by any approved row; an operator removes it if
+  // the draft is ultimately rejected. Retaining is the safe failure mode.
+  console.error(
+    "catalogue-media-promote: approval did not complete; object retained",
     plan.promotedPath,
-  ]);
-  if (removal.error) {
-    // The copy is still publicly readable. Surface it explicitly so an operator can remove it.
-    console.error(
-      "catalogue-media-promote: cleanup failed; orphan public object",
-      plan.promotedPath,
-    );
-    return json({
-      error: "approval_failed_cleanup_failed",
-      orphan_public_object: plan.promotedPath,
-    }, 500);
-  }
+    outcome,
+  );
   return json({
-    error: "approval_failed",
+    error: outcome === "unknown"
+      ? "approval_outcome_unknown"
+      : "approval_failed_object_retained",
+    promoted_path: plan.promotedPath,
     detail: approveError.message.slice(0, 200),
-  }, 409);
+  }, outcome === "unknown" ? 202 : 409);
 });
