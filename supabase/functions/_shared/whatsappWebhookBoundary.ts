@@ -122,17 +122,32 @@ export function detectWebhookStatusEvent(payload: any): WebhookStatusEvent | nul
   return detectWebhookStatusEvents(payload)[0] ?? null;
 }
 
+/**
+ * Extracts a Click2API webhook token from request headers so it need not travel in the URL
+ * (URLs are logged by proxies and edge logs). Accepts `X-Webhook-Token` or `Authorization: Bearer`.
+ * Returns null when neither header carries a token.
+ */
+export function click2ApiHeaderToken(headers: { get(name: string): string | null }): string | null {
+  const direct = headers.get("x-webhook-token")?.trim();
+  if (direct) return direct;
+  const auth = headers.get("authorization")?.trim() ?? "";
+  const match = /^Bearer\s+(\S+)$/i.exec(auth);
+  return match ? match[1] : null;
+}
+
 export async function authenticateAndParseWebhook(args: {
   rawBody: Uint8Array;
   requestUrl: string;
   signatureHeader: string | null;
+  /** Optional header-carried Click2API token (see click2ApiHeaderToken). Wins over `?token=` when present. */
+  headerToken?: string | null;
   verifyToken: string | undefined;
   appSecret: string | undefined;
 }): Promise<WebhookBoundaryResult> {
   const url = new URL(args.requestUrl);
   const source = url.searchParams.get("source");
   const authResult = source === "click2api"
-    ? verifyChallengeToken(url.searchParams.get("token"), args.verifyToken)
+    ? verifyChallengeToken(args.headerToken ?? url.searchParams.get("token"), args.verifyToken)
     : await verifyMetaSignature(args.rawBody, args.signatureHeader, args.appSecret);
   if (!authResult.ok) return authResult;
   let payload: any;
