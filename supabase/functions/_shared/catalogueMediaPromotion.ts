@@ -42,9 +42,11 @@ export type PromotionRefusal =
   | "already_has_file_url"
   | "unsupported_extension";
 
+// A regex (not a quoted literal) so the release tooling's import scanner does not read a path segment as an import specifier.
+const PARENT_SEGMENT = /(^|\/)\.\.(\/|$)/;
+
 export const isGovernedStagingPath = (path: string): boolean =>
-  STAGING_PATH.test(path) &&
-  !path.split("/").some((segment) => segment === "..");
+  STAGING_PATH.test(path) && !PARENT_SEGMENT.test(path);
 
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() ? value.trim() : null;

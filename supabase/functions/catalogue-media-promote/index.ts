@@ -110,7 +110,12 @@ Deno.serve(async (req) => {
   const alreadyThere = copy.error &&
     /already exists|Duplicate/i.test(copy.error.message ?? "");
   if (copy.error && !alreadyThere) {
-    const cleanup = await releaseAndClean(asUser, admin, plan.draftId, claimToken);
+    const cleanup = await releaseAndClean(
+      asUser,
+      admin,
+      plan.draftId,
+      claimToken,
+    );
     if (cleanup === "cleanup_failed" || cleanup === "unknown") {
       console.error(
         "catalogue-media-promote: copy failed and cleanup incomplete",
