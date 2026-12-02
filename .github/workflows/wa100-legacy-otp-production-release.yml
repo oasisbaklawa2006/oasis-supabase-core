@@ -171,6 +171,14 @@ jobs:
             exit 1
           fi
           supabase functions deploy whatsapp-otp --project-ref "$PROJECT_REF" --use-api
+          cur_jwt=$(curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" | jq -r '.verify_jwt')
+          if [ "$cur_jwt" != "true" ]; then
+            curl -fsS -X PATCH -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{"verify_jwt":true}' \
+              "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" >/dev/null
+          fi
       - name: Verify production JWT guard, source and monotonically newer version
         shell: bash
         run: |
