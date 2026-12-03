@@ -113,7 +113,9 @@ export const publicUrlFor = (
   }/storage/v1/object/public/${PUBLIC_BUCKET}/${promotedPath}`;
 
 /** Only an affirmative Storage response proves that the copy is no longer in flight. */
-export async function confirmStorageCopy(copy: () => Promise<boolean>): Promise<boolean> {
+export async function confirmStorageCopy(
+  copy: () => Promise<boolean>,
+): Promise<boolean> {
   try {
     return (await copy()) === true;
   } catch {

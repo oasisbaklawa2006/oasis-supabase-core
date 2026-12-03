@@ -126,8 +126,10 @@ Deno.test("successor claims never reuse a previous cleanup target", () => {
   if (attemptPromotedPath(r.plan.promotedPath, "../bad") !== null) {
     throw new Error("invalid token accepted");
   }
-  if (publicUrlFor("https://p.supabase.co", first) ===
-      publicUrlFor("https://p.supabase.co", second)) {
+  if (
+    publicUrlFor("https://p.supabase.co", first) ===
+      publicUrlFor("https://p.supabase.co", second)
+  ) {
     throw new Error("cleanup target reused");
   }
 });
@@ -136,7 +138,9 @@ Deno.test("ambiguous Storage outcomes never confirm a copy", async () => {
   if (await confirmStorageCopy(() => Promise.resolve(false))) {
     throw new Error("errored copy confirmed");
   }
-  if (await confirmStorageCopy(() => Promise.reject(new Error("lost response")))) {
+  if (
+    await confirmStorageCopy(() => Promise.reject(new Error("lost response")))
+  ) {
     throw new Error("lost response confirmed");
   }
   if (!await confirmStorageCopy(() => Promise.resolve(true))) {

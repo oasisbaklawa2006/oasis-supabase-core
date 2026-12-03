@@ -124,7 +124,9 @@ Deno.serve(async (req) => {
   if (claim?.state === "busy") {
     return json({ error: "promotion_in_progress" }, 409);
   }
-  if (claim?.state === "cleanup_pending" || claim?.state === "recovery_pending") {
+  if (
+    claim?.state === "cleanup_pending" || claim?.state === "recovery_pending"
+  ) {
     return json({ error: "cleanup_pending_operator_review" }, 409);
   }
   const promotedPath = typeof claim?.claim_token === "string"
@@ -151,9 +153,15 @@ Deno.serve(async (req) => {
     return !copy.error;
   });
   if (!copyConfirmed) {
-    console.error("catalogue-media-promote: copy outcome unknown; claim retained",
-      plan.draftId, promotedPath);
-    return json({ error: "copy_outcome_unknown", promoted_path: promotedPath }, 202);
+    console.error(
+      "catalogue-media-promote: copy outcome unknown; claim retained",
+      plan.draftId,
+      promotedPath,
+    );
+    return json(
+      { error: "copy_outcome_unknown", promoted_path: promotedPath },
+      202,
+    );
   }
 
   // Only the server may record a positive copy acknowledgement. An uncertain
@@ -163,7 +171,10 @@ Deno.serve(async (req) => {
     { p_draft_id: plan.draftId, p_claim_token: claimToken },
   );
   if (recordError || recorded !== true) {
-    return json({ error: "copy_confirmation_unknown", promoted_path: promotedPath }, 202);
+    return json({
+      error: "copy_confirmation_unknown",
+      promoted_path: promotedPath,
+    }, 202);
   }
 
   const { data: approved, error: approveError } = await asUser.rpc(
