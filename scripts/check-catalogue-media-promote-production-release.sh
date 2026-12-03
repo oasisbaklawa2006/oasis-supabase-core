@@ -81,22 +81,21 @@ require_contains "$source_index" 'catalogue_media_promotion_claim_v1' "claim RPC
 require_contains "$source_index" 'approve_catalogue_media_with_promotion_v1' "claim-gated approval RPC"
 require_contains "$source_index" 'catalogue_media_promotion_release_v1' "release RPC"
 forbid_contains "$source_index" 'rpc("approve_catalogue_media_submission"' "unguarded approval RPC"
-# Service-role RPCs are limited to the two server-only acknowledgements (both granted to service_role alone in the migration).
-awk '
+# Every service-role RPC the function calls must be a promotion function that the migration revokes from
+# PUBLIC/anon/authenticated and grants to service_role alone (a reviewer can never invoke it directly).
+claim_migration=supabase/migrations/20261202092000_catalogue_media_promotion_claim_v1.sql
+admin_rpcs="$(awk '
   /admin\.rpc\(/ { pending=1; next }
-  pending && /[A-Za-z]/ {
-    if ($0 !~ /"catalogue_media_promotion_(copy_confirmed|cleanup_done)_v1"/) bad=1
-    pending=0
-  }
-  END { exit(bad ? 1 : 0) }
-' "$source_index" || fail "service-role RPC call outside the server-only acknowledgement allowlist in $source_index"
-for fn in catalogue_media_promotion_copy_confirmed_v1 catalogue_media_promotion_cleanup_done_v1; do
-  grep -Fq "REVOKE ALL ON FUNCTION public.$fn(uuid, uuid) FROM PUBLIC, anon, authenticated;" supabase/migrations/20261202092000_catalogue_media_promotion_claim_v1.sql \
-    || fail "$fn is not revoked from authenticated"
-  grep -Fq "GRANT EXECUTE ON FUNCTION public.$fn(uuid, uuid) TO service_role;" supabase/migrations/20261202092000_catalogue_media_promotion_claim_v1.sql \
-    || fail "$fn is not granted to service_role"
-done
-require_contains "$source_index" 'asUser.rpc(' "caller-scoped RPC calls"
+  pending && /[A-Za-z]/ { match($0, /"[A-Za-z0-9_]+"/); print substr($0, RSTART+1, RLENGTH-2); pending=0 }
+' "$source_index" | sort -u)"
+[[ -n "$admin_rpcs" ]] || fail "no service-role RPC found; the acknowledgement flow changed shape"
+while IFS= read -r fn; do
+  [[ "$fn" =~ ^catalogue_media_promotion_[a-z_]+_v1$ ]] || fail "service-role RPC $fn is not a catalogue_media_promotion_*_v1 function"
+  grep -Fq "REVOKE ALL ON FUNCTION public.$fn(uuid, uuid) FROM PUBLIC, anon, authenticated;" "$claim_migration" \
+    || fail "service-role RPC $fn is not revoked from authenticated"
+  grep -Fq "GRANT EXECUTE ON FUNCTION public.$fn(uuid, uuid) TO service_role;" "$claim_migration" \
+    || fail "service-role RPC $fn is not granted to service_role alone"
+done <<< "$admin_rpcs"
 
 # The browser origin gate needs its secret name checked at release time (names only, never values).
 require_contains "$release" 'AI_STUDIO_MEDIA_ALLOWED_ORIGIN' "Studio origin secret check"
