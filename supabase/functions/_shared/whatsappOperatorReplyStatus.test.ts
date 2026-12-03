@@ -92,7 +92,8 @@ class FakeAdmin {
   }
 
   async rpc(name: string, args: Record<string, unknown>) {
-    if (name !== "persist_whatsapp_operator_reply_provider_status") {
+    if (name !== "persist_whatsapp_operator_reply_provider_status" &&
+        name !== "persist_whatsapp_operator_reply_correlated_status") {
       return { data: null, error: { message: "unexpected rpc" } };
     }
 

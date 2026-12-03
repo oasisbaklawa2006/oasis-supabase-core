@@ -222,3 +222,32 @@ Deno.test("click2ApiHeaderToken reads X-Webhook-Token then Bearer", () => {
   if (click2ApiHeaderToken(h({ authorization: "Basic xyz" })) !== null) throw new Error("non-bearer");
   if (click2ApiHeaderToken(h({})) !== null) throw new Error("none");
 });
+
+Deno.test("only an authenticated Click2API callback can bind a queue ID to a WhatsApp message ID", async () => {
+  const queueId = "ABCDEF12-0000-0000-0000-000000000123";
+  const rawBody = encoder.encode(JSON.stringify({
+    message: { queue_id: queueId, message_status: "delivered" },
+    response: { messages: [{ id: "wamid.synthetic-test" }] },
+  }));
+  const click2api = await authenticateAndParseWebhook({
+    rawBody,
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  });
+  if (!click2api.ok || click2api.statusEvent?.click2apiQueueId !== queueId.toLowerCase()) {
+    throw new Error("missing authenticated queue-to-message mapping");
+  }
+  const meta = await authenticateAndParseWebhook({
+    rawBody,
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook",
+    signatureHeader: await sign(rawBody, "synthetic-secret"),
+    verifyToken: undefined,
+    appSecret: "synthetic-secret",
+  });
+  if (!meta.ok || meta.statusEvent?.click2apiQueueId !== undefined) {
+    throw new Error("a non-Click2API callback supplied a queue mapping");
+  }
+});

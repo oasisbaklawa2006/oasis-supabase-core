@@ -3,6 +3,7 @@ import { verifyChallengeToken, verifyMetaSignature } from "./whatsappWebhookSecu
 export type WebhookStatusEvent = {
   status: string;
   providerMessageId: string | null;
+  click2apiQueueId?: string;
   providerErrorCode?: string | number | null;
 };
 
@@ -157,5 +158,14 @@ export async function authenticateAndParseWebhook(args: {
     return { ok: false, status: 400, code: "invalid_json" };
   }
   const { events: statusEvents, quarantined: statusQuarantined } = detectWebhookStatusEventsWithQuarantine(payload);
+  if (source === "click2api" && !Array.isArray(payload?.entry) && statusEvents.length === 1) {
+    const queueId = payload?.message?.queue_id;
+    const messageId = statusEvents[0].providerMessageId;
+    if (typeof queueId === "string" &&
+        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId) &&
+        typeof messageId === "string" && /^wamid\.[A-Za-z0-9+/=_-]{1,122}$/.test(messageId)) {
+      statusEvents[0].click2apiQueueId = queueId.toLowerCase();
+    }
+  }
   return { ok: true, payload, statusEvent: statusEvents[0] ?? null, statusEvents, statusQuarantined };
 }

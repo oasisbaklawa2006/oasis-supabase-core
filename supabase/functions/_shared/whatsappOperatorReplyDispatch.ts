@@ -174,17 +174,27 @@ export async function dispatchClaimedOperatorReply(
   const providerBody = redirectBlocked
     ? {}
     : await providerResponse.json().catch(() => ({}));
-  const providerId = redirectBlocked
+  const selectedId = redirectBlocked
     ? null
     : selectClick2ApiProviderMessageId(providerBody);
+  const queueIds = new Set(
+    [providerBody?.queue_id, providerBody?.response?.queue_id, providerBody?.message?.queue_id]
+      .filter((id): id is string => typeof id === "string" &&
+        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
+      .map((id) => id.toLowerCase()),
+  );
+  const providerId = selectedId != null &&
+      !String(selectedId).startsWith("wamid.") && queueIds.size === 1
+    ? [...queueIds][0]
+    : selectedId;
   if (providerResponse.ok && providerId != null) {
     const completed = await rpcOrThrow(
       "COMPLETE_FAILED",
-      admin.rpc("complete_whatsapp_operator_reply", {
+      admin.rpc("complete_click2api_whatsapp_operator_reply", {
         p_reply_id: row.id,
         p_lease_token: row.lease_token,
-        p_provider: "click2api",
         p_provider_message_id: String(providerId),
+        p_http_status: providerResponse.status,
       }),
     );
     return {
