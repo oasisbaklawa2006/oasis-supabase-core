@@ -210,7 +210,10 @@ export async function dispatchClaimedOperatorReply(
           (completed as Record<string, unknown>).status ?? "ACCEPTED",
         ),
       };
-    } catch {
+    } catch (completionError) {
+      const cause = completionError instanceof Error
+        ? completionError.message.slice(0, 200)
+        : "unknown";
       // A 2xx may already represent a real customer send. A database
       // conflict or transport failure must never authorize another send.
       await rpcOrThrow(
@@ -220,7 +223,7 @@ export async function dispatchClaimedOperatorReply(
           p_lease_token: row.lease_token,
           p_error_code: "PROVIDER_ACCEPTANCE_COMPLETION_FAILED",
           p_error_detail:
-            "Click2API accepted HTTP request; completion uncertain",
+            `Click2API accepted HTTP request; completion uncertain: ${cause}`,
           p_acceptance_unknown: true,
         }),
         true,

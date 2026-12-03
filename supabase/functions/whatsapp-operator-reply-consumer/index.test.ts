@@ -491,6 +491,15 @@ Deno.test("2xx completion conflict is acceptance-unknown and stops the tick", as
             quarantines += 1;
             assertEquals(args.p_acceptance_unknown, true, "no retry");
             assertEquals(
+              String(args.p_error_detail).includes(
+                mode === "transport"
+                  ? "synthetic transport failure"
+                  : "WA5_PROVIDER_ID_CONFLICT",
+              ),
+              true,
+              "quarantine retains the completion failure cause",
+            );
+            assertEquals(
               args.p_error_code,
               "PROVIDER_ACCEPTANCE_COMPLETION_FAILED",
               "bounded error code",
