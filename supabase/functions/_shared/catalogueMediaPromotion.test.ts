@@ -1,6 +1,7 @@
 import {
   attemptPromotedPath,
   confirmStorageCopy,
+  isCanonicalSupabaseOrigin,
   isGovernedStagingPath,
   planPromotion,
   publicUrlFor,
@@ -145,5 +146,12 @@ Deno.test("ambiguous Storage outcomes never confirm a copy", async () => {
   }
   if (!await confirmStorageCopy(() => Promise.resolve(true))) {
     throw new Error("successful copy not confirmed");
+  }
+});
+
+Deno.test("promotion rejects noncanonical project origins before acquiring a claim", () => {
+  if (!isCanonicalSupabaseOrigin("https://preview.supabase.co")) throw new Error("canonical origin refused");
+  for (const url of ["http://preview.supabase.co", "https://PREVIEW.supabase.co", "https://preview.supabase.co:443", "https://preview.supabase.co/path", "https://custom.example.com"]) {
+    if (isCanonicalSupabaseOrigin(url)) throw new Error("noncanonical origin accepted");
   }
 });

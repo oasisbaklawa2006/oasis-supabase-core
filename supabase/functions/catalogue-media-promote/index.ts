@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import {
   attemptPromotedPath,
   confirmStorageCopy,
+  isCanonicalSupabaseOrigin,
   planPromotion,
   PUBLIC_BUCKET,
   publicUrlFor,
@@ -66,6 +67,11 @@ Deno.serve(async (req) => {
     return json({ error: "unauthorized" }, 401);
   }
 
+  // The SQL URL binding deliberately supports only canonical hosted project origins.
+  if (!isCanonicalSupabaseOrigin(url)) {
+    return json({ error: "promotion_origin_not_configured" }, 503);
+  }
+
   let draftId: string | null = null;
   try {
     const body = await req.json();
@@ -108,16 +114,18 @@ Deno.serve(async (req) => {
   // Claim the draft. The database arbitrates: it verifies owner/folder/provenance, and serialises this
   // attempt against every other approval or cleanup for the same draft. Nothing is copied unless the
   // claim is held.
-  const { data: claim, error: claimError } = await asUser.rpc(
-    "catalogue_media_promotion_claim_v1",
-    { p_draft_id: plan.draftId },
-  );
-  if (claimError) {
-    return json({
-      error: "provenance_refused",
-      detail: claimError.message.slice(0, 200),
-    }, 409);
+  const requestToken = crypto.randomUUID();
+  const claimArgs = { p_draft_id: plan.draftId, p_request_token: requestToken };
+  // Recover the same acquisition if its response was lost. No copy starts until
+  // the server has separately committed the dispatch fence for this token.
+  let acquisition = await asUser.rpc("catalogue_media_promotion_claim_v1", claimArgs);
+  if (acquisition.error) {
+    acquisition = await asUser.rpc("catalogue_media_promotion_claim_v1", claimArgs);
   }
+  if (acquisition.error) {
+    return json({ error: "claim_outcome_unknown" }, 202);
+  }
+  const claim = acquisition.data;
   if (claim?.state === "approved") {
     return json({ ok: true, already_approved: true }, 200);
   }
@@ -133,7 +141,8 @@ Deno.serve(async (req) => {
     ? attemptPromotedPath(plan.promotedPath, claim.claim_token)
     : null;
   if (
-    claim?.state !== "claimed" || !promotedPath ||
+    claim?.state !== "claimed" || claim.claim_token !== requestToken ||
+    !promotedPath ||
     claim.promoted_path !== promotedPath ||
     claim.staging_path !== plan.stagingPath ||
     typeof claim.claim_token !== "string"
@@ -141,6 +150,14 @@ Deno.serve(async (req) => {
     return json({ error: "provenance_refused", detail: "claim mismatch" }, 409);
   }
   const claimToken: string = claim.claim_token;
+
+  const { data: started, error: startError } = await admin.rpc(
+    "catalogue_media_promotion_copy_started_v1",
+    { p_draft_id: plan.draftId, p_claim_token: claimToken },
+  );
+  if (startError || started !== true) {
+    return json({ error: "copy_start_unconfirmed" }, 202);
+  }
 
   // A rejected or lost Storage response does not prove the server stopped copying.
   // Never release an ambiguous attempt: its durable claim blocks a successor.

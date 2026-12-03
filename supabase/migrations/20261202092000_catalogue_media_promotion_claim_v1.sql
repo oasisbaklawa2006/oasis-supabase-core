@@ -21,7 +21,9 @@ CREATE TABLE public.catalogue_media_promotion_claims_v1 (
   claim_token uuid NOT NULL,
   promoted_path text NOT NULL,
   status text NOT NULL CHECK (status IN ('claimed', 'approved', 'cleanup', 'released')),
+  copy_started boolean NOT NULL DEFAULT false,
   copy_confirmed boolean NOT NULL DEFAULT false,
+  CHECK (NOT copy_confirmed OR copy_started),
   claimed_by uuid NOT NULL,
   claimed_at timestamptz NOT NULL DEFAULT now(),
   lease_expires_at timestamptz NOT NULL,
@@ -47,7 +49,7 @@ $path$;
 REVOKE ALL ON FUNCTION public.catalogue_media_promotion_attempt_path_v1(text, uuid)
   FROM PUBLIC, anon, authenticated;
 
-CREATE OR REPLACE FUNCTION public.catalogue_media_promotion_claim_v1(p_draft_id uuid)
+CREATE OR REPLACE FUNCTION public.catalogue_media_promotion_claim_v1(p_draft_id uuid, p_request_token uuid DEFAULT gen_random_uuid())
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -57,7 +59,7 @@ DECLARE
   v_status text;
   v_plan record;
   v_claim public.catalogue_media_promotion_claims_v1%ROWTYPE;
-  v_token uuid := gen_random_uuid();
+  v_token uuid := p_request_token;
   v_attempt_path text;
 BEGIN
   IF NOT public.is_catalogue_reviewer() THEN
@@ -74,8 +76,17 @@ BEGIN
 
   SELECT * INTO v_plan FROM public.catalogue_media_promotion_plan_v1(p_draft_id);
 
+  IF v_token IS NULL THEN RAISE EXCEPTION 'Request token required'; END IF;
   SELECT * INTO v_claim FROM public.catalogue_media_promotion_claims_v1 WHERE draft_id = p_draft_id FOR UPDATE;
-  IF FOUND AND v_claim.status IN ('claimed', 'cleanup') AND v_claim.lease_expires_at > now() THEN
+  -- Only the same reviewer and acquisition token may recover a lost response.
+  IF FOUND AND v_claim.status = 'claimed' AND NOT v_claim.copy_started
+     AND v_claim.claim_token = v_token AND v_claim.claimed_by = auth.uid()
+     AND v_claim.lease_expires_at > clock_timestamp() THEN
+    RETURN jsonb_build_object('state', 'claimed', 'claim_token', v_token,
+      'product_id', v_plan.product_id, 'staging_path', v_plan.staging_path,
+      'promoted_path', v_claim.promoted_path);
+  END IF;
+  IF FOUND AND v_claim.status IN ('claimed', 'cleanup') AND v_claim.lease_expires_at > clock_timestamp() THEN
     RETURN jsonb_build_object('state', 'busy');
   END IF;
   -- Preserve unresolved cleanup evidence rather than overwrite the only durable claim row.
@@ -84,16 +95,22 @@ BEGIN
     RETURN jsonb_build_object('state', 'cleanup_pending');
   END IF;
 
-  IF FOUND AND v_claim.status = 'claimed' THEN
+  IF FOUND AND v_claim.status = 'claimed' AND v_claim.copy_started THEN
     RETURN jsonb_build_object('state', 'recovery_pending');
   END IF;
+  -- Never reuse an attempt key, even if its old claim was released.
+  IF FOUND AND v_claim.claim_token = v_token THEN
+    RETURN jsonb_build_object('state', 'recovery_pending');
+  END IF;
+  -- An expired claim without a dispatch fence is safe to replace. The old
+  -- worker cannot start a copy because its token will no longer match.
 
   v_attempt_path := public.catalogue_media_promotion_attempt_path_v1(v_plan.promoted_path, v_token);
   INSERT INTO public.catalogue_media_promotion_claims_v1
     (draft_id, claim_token, promoted_path, status, claimed_by, lease_expires_at)
   VALUES (p_draft_id, v_token, v_attempt_path, 'claimed', auth.uid(), now() + interval '5 minutes')
   ON CONFLICT (draft_id) DO UPDATE
-    SET claim_token = EXCLUDED.claim_token, promoted_path = EXCLUDED.promoted_path, status = 'claimed', copy_confirmed = false,
+    SET claim_token = EXCLUDED.claim_token, promoted_path = EXCLUDED.promoted_path, status = 'claimed', copy_started = false, copy_confirmed = false,
         claimed_by = EXCLUDED.claimed_by, claimed_at = now(),
         lease_expires_at = EXCLUDED.lease_expires_at, updated_at = now();
 
@@ -102,8 +119,34 @@ BEGIN
     'staging_path', v_plan.staging_path, 'promoted_path', v_attempt_path);
 END;
 $function$;
-REVOKE ALL ON FUNCTION public.catalogue_media_promotion_claim_v1(uuid) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.catalogue_media_promotion_claim_v1(uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.catalogue_media_promotion_claim_v1(uuid, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.catalogue_media_promotion_claim_v1(uuid, uuid) TO authenticated, service_role;
+
+-- One-shot service-side fence must commit before any Storage request is issued.
+CREATE FUNCTION public.catalogue_media_promotion_copy_started_v1(p_draft_id uuid, p_claim_token uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_status text;
+  v_rows integer;
+BEGIN
+  SELECT status INTO v_status FROM public.catalogue_media_submissions
+    WHERE id = p_draft_id FOR UPDATE;
+  IF NOT FOUND OR v_status <> 'pending_approval' THEN RETURN false; END IF;
+  UPDATE public.catalogue_media_promotion_claims_v1
+     SET copy_started = true, updated_at = now()
+   WHERE draft_id = p_draft_id AND claim_token = p_claim_token
+     AND status = 'claimed' AND NOT copy_started
+     AND lease_expires_at > clock_timestamp();
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  RETURN v_rows = 1;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.catalogue_media_promotion_copy_started_v1(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.catalogue_media_promotion_copy_started_v1(uuid, uuid) TO service_role;
 
 -- Only the trusted Edge worker can acknowledge a completed Storage copy.
 -- A lost response must leave copy_confirmed false; expiry never permits release.
@@ -120,7 +163,7 @@ BEGIN
   IF NOT FOUND THEN RETURN false; END IF;
   UPDATE public.catalogue_media_promotion_claims_v1
      SET copy_confirmed = true, updated_at = now()
-   WHERE draft_id = p_draft_id AND claim_token = p_claim_token AND status = 'claimed';
+   WHERE draft_id = p_draft_id AND claim_token = p_claim_token AND status = 'claimed' AND copy_started;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows = 1;
 END;
@@ -159,7 +202,7 @@ BEGIN
 
   SELECT * INTO v_claim FROM public.catalogue_media_promotion_claims_v1 WHERE draft_id = p_draft_id FOR UPDATE;
   IF NOT FOUND OR v_claim.claim_token IS DISTINCT FROM p_claim_token
-     OR v_claim.status <> 'claimed' OR NOT v_claim.copy_confirmed OR v_claim.lease_expires_at <= now() THEN
+     OR v_claim.status <> 'claimed' OR NOT v_claim.copy_confirmed OR v_claim.lease_expires_at <= clock_timestamp() THEN
     RAISE EXCEPTION 'Promotion claim is not held';
   END IF;
 

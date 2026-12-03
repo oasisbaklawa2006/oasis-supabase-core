@@ -1,6 +1,6 @@
 -- Contract for 20261202091000_catalogue_media_promotion_approval_v1.sql (rejection paths; rolls back).
 begin;
-select plan(35);
+select plan(42);
 
 select has_function('public', 'approve_catalogue_media_with_promotion_v1', array['uuid','text','uuid'], 'promotion approval RPC exists (claim-gated, 3 args)');
 select has_function('public', 'catalogue_media_promotion_preflight_v1', array['uuid'], 'preflight RPC exists');
@@ -46,10 +46,10 @@ select ok(not exists (select 1 from public.catalogue_media_submissions where pay
   'no draft was modified by a refused call');
 select is((select count(*)::int from storage.objects where bucket_id = 'product-media' and name like 'products/%/promoted/%'), 0,
   'the RPC never creates storage objects (byte copy is Edge-side)');
-select has_function('public', 'catalogue_media_promotion_claim_v1', array['uuid'], 'claim RPC exists');
+select has_function('public', 'catalogue_media_promotion_claim_v1', array['uuid','uuid'], 'claim RPC exists');
 select has_function('public', 'catalogue_media_promotion_release_v1', array['uuid','uuid'], 'release RPC exists');
 select ok(
-  not has_function_privilege('anon', 'public.catalogue_media_promotion_claim_v1(uuid)', 'EXECUTE')
+  not has_function_privilege('anon', 'public.catalogue_media_promotion_claim_v1(uuid,uuid)', 'EXECUTE')
   and not has_function_privilege('anon', 'public.catalogue_media_promotion_release_v1(uuid,uuid)', 'EXECUTE')
   and not has_function_privilege('anon', 'public.catalogue_media_promotion_cleanup_done_v1(uuid,uuid)', 'EXECUTE'),
   'claim, release and cleanup-done RPCs are not anon-callable');
@@ -100,8 +100,25 @@ INSERT INTO public.catalogue_media_submissions
  '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"hero_image","storagePath":"products/MEDIA-CLAIM-TEST/submissions/fixture.jpg"}',
  'pending_approval', 'a1202100-0000-0000-0000-000000000021');
 
+CREATE TEMP TABLE media_claim_lost AS
+ SELECT public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023',
+ 'a1202100-0000-0000-0000-000000000031') AS result;
+SELECT is(public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023',
+ 'a1202100-0000-0000-0000-000000000031')->>'claim_token',
+ (SELECT result->>'claim_token' FROM media_claim_lost), 'same request recovers lost claim response');
+UPDATE public.catalogue_media_promotion_claims_v1 SET lease_expires_at = now() - interval '1 second'
+ WHERE draft_id = 'a1202100-0000-0000-0000-000000000023';
 CREATE TEMP TABLE media_claim_test_a AS
  SELECT public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023') AS result;
+SELECT isnt((SELECT result->>'claim_token' FROM media_claim_lost),
+ (SELECT result->>'claim_token' FROM media_claim_test_a), 'expired unstarted claim can be replaced');
+SELECT ok(NOT public.catalogue_media_promotion_copy_started_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_lost)), 'old worker cannot start copy');
+SELECT ok(NOT has_function_privilege('authenticated','public.catalogue_media_promotion_copy_started_v1(uuid,uuid)','EXECUTE'), 'dispatch fence is server only');
+SELECT ok(public.catalogue_media_promotion_copy_started_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_a)), 'A obtains dispatch fence');
+SELECT ok(NOT public.catalogue_media_promotion_copy_started_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_a)), 'dispatch fence is one shot');
 SELECT is((SELECT result->>'state' FROM media_claim_test_a), 'claimed', 'attempt A claimed');
 SELECT is(public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023')->>'state',
  'busy', 'live claim cannot be displaced');
@@ -134,6 +151,8 @@ SELECT isnt((SELECT result->>'promoted_path' FROM media_claim_test_a),
 -- A is already cleaned in the fixture; only B's metadata exists.
 INSERT INTO storage.objects (bucket_id, name)
  SELECT 'product-media', result->>'promoted_path' FROM media_claim_test_b;
+SELECT ok(public.catalogue_media_promotion_copy_started_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_b)), 'B obtains dispatch fence');
 SELECT ok(public.catalogue_media_promotion_copy_confirmed_v1('a1202100-0000-0000-0000-000000000023',
  (SELECT (result->>'claim_token')::uuid FROM media_claim_test_b)), 'simulate trusted completed copy acknowledgement for B');
 SELECT lives_ok($$SELECT public.approve_catalogue_media_with_promotion_v1(
