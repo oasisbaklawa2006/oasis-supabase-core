@@ -47,6 +47,8 @@ sed -e 's|asUser.rpc(|admin.rpc(|' "$index" > "$tmp/index-admin-rpc.ts"
 expect_fail service-role-approval "$tmp/index-admin-rpc.ts" source
 sed -e '0,/admin.rpc(/s||admin.rpc(\n    "some_other_admin_rpc",\n    admin.rpc(|' "$index" > "$tmp/index-extra-admin-rpc.ts"
 expect_fail extra-service-role-rpc "$tmp/index-extra-admin-rpc.ts" source
+sed -e '0,/admin.rpc(/s||await admin.rpc("some_other_admin_rpc", {});\n  admin.rpc(|' "$index" > "$tmp/index-inline-admin-rpc.ts"
+expect_fail inline-service-role-rpc "$tmp/index-inline-admin-rpc.ts" source
 sed -e 's|approve_catalogue_media_with_promotion_v1|approve_catalogue_media_submission|g' "$index" > "$tmp/index-plain-approve.ts"
 expect_fail unguarded-approval "$tmp/index-plain-approve.ts" source
 

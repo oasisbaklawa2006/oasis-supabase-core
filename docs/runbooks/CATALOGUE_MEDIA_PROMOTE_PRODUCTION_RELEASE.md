@@ -22,4 +22,4 @@ Workflow: `.github/workflows/catalogue-media-promote-production-release.yml` (ma
 
 ## Rollback
 
-Nothing is live before the first release. Rollback is deleting the function (`supabase functions delete catalogue-media-promote --project-ref tcxvcatsqqertcnycuop`), performed by an owner outside this workflow, and leaving `VITE_MEDIA_PROMOTION_ENABLED` off. Promoted objects already approved remain valid public media.
+Nothing is live before the first release. Rollback is deleting the function (`supabase functions delete catalogue-media-promote --project-ref tcxvcatsqqertcnycuop`), performed by an owner outside this workflow, and setting `VITE_MEDIA_PROMOTION_ENABLED` back to off in AI Studio (redeploying it), so AI Studio stops calling the deleted function; leaving the flag off alone is not a rollback once it has been enabled. Promoted objects already approved remain valid public media.

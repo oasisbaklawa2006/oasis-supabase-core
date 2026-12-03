@@ -85,7 +85,13 @@ forbid_contains "$source_index" 'rpc("approve_catalogue_media_submission"' "ungu
 # PUBLIC/anon/authenticated and grants to service_role alone (a reviewer can never invoke it directly).
 claim_migration=supabase/migrations/20261202092000_catalogue_media_promotion_claim_v1.sql
 admin_rpcs="$(awk '
-  /admin\.rpc\(/ { pending=1; next }
+  /admin\.rpc\(/ {
+    if (match($0, /admin\.rpc\([ \t]*"[A-Za-z0-9_]+"/)) {
+      inline=substr($0, RSTART, RLENGTH); match(inline, /"[A-Za-z0-9_]+"/)
+      print substr(inline, RSTART+1, RLENGTH-2); pending=0
+    } else { pending=1 }
+    next
+  }
   pending && /[A-Za-z]/ { match($0, /"[A-Za-z0-9_]+"/); print substr($0, RSTART+1, RLENGTH-2); pending=0 }
 ' "$source_index" | sort -u)"
 [[ -n "$admin_rpcs" ]] || fail "no service-role RPC found; the acknowledgement flow changed shape"
