@@ -219,7 +219,8 @@ export async function dispatchClaimedOperatorReply(
           p_reply_id: row.id,
           p_lease_token: row.lease_token,
           p_error_code: "PROVIDER_ACCEPTANCE_COMPLETION_FAILED",
-          p_error_detail: "Click2API accepted HTTP request; completion uncertain",
+          p_error_detail:
+            "Click2API accepted HTTP request; completion uncertain",
           p_acceptance_unknown: true,
         }),
         true,

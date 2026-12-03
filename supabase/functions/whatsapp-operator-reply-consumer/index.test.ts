@@ -465,21 +465,27 @@ Deno.test("2xx completion conflict is acceptance-unknown and stops the tick", as
           if (name === "claim_whatsapp_operator_reply") {
             claims += 1;
             if (claims > 1) throw new Error("second claim");
-            return { data: {
-              id: "00000000-0000-4000-8000-000000000060",
-              lease_token: "00000000-0000-4000-8000-000000000061",
-              message_type: "TEXT",
-              recipient_phone_e164: "+15555550123",
-              message_body: "Synthetic fixture",
-              message_origin: "STAFF",
-              status: "SENDING",
-            }, error: null };
+            return {
+              data: {
+                id: "00000000-0000-4000-8000-000000000060",
+                lease_token: "00000000-0000-4000-8000-000000000061",
+                message_type: "TEXT",
+                recipient_phone_e164: "+15555550123",
+                message_body: "Synthetic fixture",
+                message_origin: "STAFF",
+                status: "SENDING",
+              },
+              error: null,
+            };
           }
           if (name === "complete_click2api_whatsapp_operator_reply") {
             if (mode === "transport") {
               return Promise.reject(new Error("synthetic transport failure"));
             }
-            return { data: null, error: { message: "WA5_PROVIDER_ID_CONFLICT" } };
+            return {
+              data: null,
+              error: { message: "WA5_PROVIDER_ID_CONFLICT" },
+            };
           }
           if (name === "fail_whatsapp_operator_reply") {
             quarantines += 1;
@@ -496,7 +502,11 @@ Deno.test("2xx completion conflict is acceptance-unknown and stops the tick", as
           throw new Error("unexpected RPC");
         },
       };
-      const result = await consumeAvailableReplies(admin as never, "fixture", 5);
+      const result = await consumeAvailableReplies(
+        admin as never,
+        "fixture",
+        5,
+      );
       assertEquals(result.success, false, "acceptance not certified");
       assertEquals(claims, 1, "stop further claims");
       assertEquals(sends, 1, "no repeat HTTP request");
