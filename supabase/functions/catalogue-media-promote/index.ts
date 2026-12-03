@@ -141,8 +141,7 @@ Deno.serve(async (req) => {
     ? attemptPromotedPath(plan.promotedPath, claim.claim_token)
     : null;
   if (
-    claim?.state !== "claimed" || claim.claim_token !== requestToken ||
-    !promotedPath ||
+    claim?.state !== "claimed" || !promotedPath ||
     claim.promoted_path !== promotedPath ||
     claim.staging_path !== plan.stagingPath ||
     typeof claim.claim_token !== "string"

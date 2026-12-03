@@ -1,6 +1,6 @@
 -- Contract for 20261202091000_catalogue_media_promotion_approval_v1.sql (rejection paths; rolls back).
 begin;
-select plan(42);
+select plan(43);
 
 select has_function('public', 'approve_catalogue_media_with_promotion_v1', array['uuid','text','uuid'], 'promotion approval RPC exists (claim-gated, 3 args)');
 select has_function('public', 'catalogue_media_promotion_preflight_v1', array['uuid'], 'preflight RPC exists');
@@ -106,6 +106,8 @@ CREATE TEMP TABLE media_claim_lost AS
 SELECT is(public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023',
  'a1202100-0000-0000-0000-000000000031')->>'claim_token',
  (SELECT result->>'claim_token' FROM media_claim_lost), 'same request recovers lost claim response');
+SELECT isnt((SELECT result->>'claim_token' FROM media_claim_lost),
+ 'a1202100-0000-0000-0000-000000000031', 'request nonce is not a caller-selected Storage key');
 UPDATE public.catalogue_media_promotion_claims_v1 SET lease_expires_at = now() - interval '1 second'
  WHERE draft_id = 'a1202100-0000-0000-0000-000000000023';
 CREATE TEMP TABLE media_claim_test_a AS
