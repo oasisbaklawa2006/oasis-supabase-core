@@ -178,9 +178,15 @@ export async function dispatchClaimedOperatorReply(
     ? null
     : selectClick2ApiProviderMessageId(providerBody);
   const queueIds = new Set(
-    [providerBody?.queue_id, providerBody?.response?.queue_id, providerBody?.message?.queue_id]
-      .filter((id): id is string => typeof id === "string" &&
-        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
+    [
+      providerBody?.queue_id,
+      providerBody?.response?.queue_id,
+      providerBody?.message?.queue_id,
+    ]
+      .filter((id): id is string =>
+        typeof id === "string" &&
+        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+      )
       .map((id) => id.toLowerCase()),
   );
   const providerId = selectedId != null &&

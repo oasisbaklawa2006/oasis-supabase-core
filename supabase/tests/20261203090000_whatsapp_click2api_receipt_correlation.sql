@@ -1,3 +1,4 @@
+-- Contract for 20261203090000_whatsapp_click2api_receipt_correlation.sql.
 begin;
 select plan(12);
 
