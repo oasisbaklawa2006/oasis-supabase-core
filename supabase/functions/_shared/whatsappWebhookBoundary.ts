@@ -158,13 +158,30 @@ export async function authenticateAndParseWebhook(args: {
     return { ok: false, status: 400, code: "invalid_json" };
   }
   const { events: statusEvents, quarantined: statusQuarantined } = detectWebhookStatusEventsWithQuarantine(payload);
-  if (source === "click2api" && !Array.isArray(payload?.entry) && statusEvents.length === 1) {
+  if (source === "click2api" && !Array.isArray(payload?.entry)) {
+    // The queued send's Channel Webhook is a separate identity bridge.
+    // It may contain both identifiers without a delivery status.
     const queueId = payload?.message?.queue_id;
-    const messageId = statusEvents[0].providerMessageId;
+    const messages = payload?.response?.messages;
+    const messageId = Array.isArray(messages) && messages.length === 1
+      ? messages[0]?.id
+      : null;
     if (typeof queueId === "string" &&
         /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId) &&
         typeof messageId === "string" && /^wamid\.[A-Za-z0-9+/=_-]{1,122}$/.test(messageId)) {
-      statusEvents[0].click2apiQueueId = queueId.toLowerCase();
+      const event = statusEvents[0];
+      const status = event?.status.trim().toLowerCase();
+      if (event && ["sent", "accepted", "delivered", "read", "failed", "undelivered"].includes(status ?? "")) {
+        event.click2apiQueueId = queueId.toLowerCase();
+      } else {
+        // ACCEPTED is a mapping-only no-op for an already accepted reply.
+        // Never infer DELIVERED/READ from the presence of a Meta message ID.
+        statusEvents.splice(0, statusEvents.length, {
+          status: "accepted",
+          providerMessageId: messageId,
+          click2apiQueueId: queueId.toLowerCase(),
+        });
+      }
     }
   }
   return { ok: true, payload, statusEvent: statusEvents[0] ?? null, statusEvents, statusQuarantined };

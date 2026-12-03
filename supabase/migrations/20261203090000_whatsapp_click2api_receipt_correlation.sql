@@ -91,17 +91,19 @@ begin
     if p_click2api_queue_id !~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then
       return jsonb_build_object('matched', false, 'updated', false, 'status', null);
     end if;
-    -- Only bind aliases to newly accepted sends. Failed and quarantined
-    -- historical replies have no acceptance event with the new HTTP status.
+    -- Only bind aliases to positively accepted Click2API sends on receipt
+    -- of a newly authenticated, exact provider bridge. No historical backfill.
+    -- Older ACCEPTED replies are eligible; terminal failed/quarantined rows
+    -- are never eligible for a new alias.
     select reply.id into v_reply_id
     from public.whatsapp_operator_reply_outbox as reply
     where reply.provider_message_id = p_click2api_queue_id
       and reply.provider = 'click2api'
-      and reply.status in ('ACCEPTED', 'DELIVERED', 'READ', 'FAILED_FINAL')
+      and reply.status in ('ACCEPTED', 'DELIVERED', 'READ')
+      and reply.accepted_at is not null
       and exists (
         select 1 from public.whatsapp_operator_reply_events as event
         where event.reply_id = reply.id and event.event_type = 'PROVIDER_ACCEPTED'
-          and event.evidence ? 'provider_http_status'
       )
     for update of reply;
 
@@ -132,6 +134,11 @@ begin
   join public.whatsapp_operator_reply_outbox as reply on reply.id = receipt.reply_id
   where receipt.wamid = v_message_id
     and (p_click2api_queue_id is null or reply.provider_message_id = p_click2api_queue_id);
+  -- An explicit bridge must resolve to the supplied queue, never fall back
+  -- to an unrelated direct wamid if that queue is unknown or mismatched.
+  if p_click2api_queue_id is not null and v_queue_key is null then
+    return jsonb_build_object('matched', false, 'updated', false, 'status', null);
+  end if;
   if v_queue_key is not null and exists (
     select 1 from public.whatsapp_operator_reply_outbox as reply
     where reply.provider_message_id = v_message_id

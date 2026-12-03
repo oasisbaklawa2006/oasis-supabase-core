@@ -1,6 +1,6 @@
 -- Contract for 20261203090000_whatsapp_click2api_receipt_correlation.sql.
 begin;
-select plan(12);
+select plan(17);
 
 insert into auth.users(id, email)
 values ('97600000-0000-0000-0000-000000000001', 'wa-receipt@example.test');
@@ -20,7 +20,8 @@ select id, '97600000-0000-0000-0000-000000000020',
 from (values
   ('97600000-0000-0000-0000-000000000030'::uuid, 'QUEUED'),
   ('97600000-0000-0000-0000-000000000031'::uuid, 'QUEUED'),
-  ('97600000-0000-0000-0000-000000000032'::uuid, 'QUARANTINED')
+  ('97600000-0000-0000-0000-000000000032'::uuid, 'QUARANTINED'),
+  ('97600000-0000-0000-0000-000000000033'::uuid, 'FAILED_FINAL')
 ) as fixtures(id, status);
 
 select set_config('request.jwt.claims', '{"role":"service_role"}', true);
@@ -66,8 +67,22 @@ select is(public.persist_whatsapp_operator_reply_correlated_status(
   'wamid.synthetic-conflict', 'READ', '{}', '97600000-0000-0000-0000-000000000050'
 )->>'matched', 'false', 'a conflicting mapping cannot replace the bound wamid');
 select is(public.persist_whatsapp_operator_reply_correlated_status(
-  'wamid.synthetic-legacy', 'READ', '{}', '97600000-0000-0000-0000-000000000051'
-)->>'matched', 'false', 'the alias path leaves historical acceptance untouched');
+  'wamid.synthetic-legacy', 'ACCEPTED', '{}', '97600000-0000-0000-0000-000000000051'
+)->>'updated', 'false', 'statusless bridge binds an older accepted queue without changing status');
+select ok((select status = 'ACCEPTED' and delivered_at is null and read_at is null
+  from public.whatsapp_operator_reply_outbox where id = '97600000-0000-0000-0000-000000000031'),
+  'identity bridge alone does not fabricate delivery or read receipts');
+select is(public.persist_whatsapp_operator_reply_correlated_status(
+  'wamid.synthetic-legacy', 'DELIVERED', '{}', null
+)->>'status', 'DELIVERED', 'later wamid-only callback resolves the older accepted queue');
+select is(public.persist_whatsapp_operator_reply_correlated_status(
+  'wamid.synthetic-legacy', 'READ', '{}', '97600000-0000-0000-0000-000000000050'
+)->>'matched', 'false', 'a wamid must not be rebound to a different queue');
+select is(public.persist_whatsapp_operator_reply_correlated_status(
+  'wamid.synthetic-legacy', 'READ', '{}', '97600000-0000-0000-0000-000000000099'
+)->>'matched', 'false', 'unknown explicit queue is never substituted by a wamid match');
+select is((select status from public.whatsapp_operator_reply_outbox
+  where id = '97600000-0000-0000-0000-000000000033'), 'FAILED_FINAL', 'historical failure stays terminal');
 select is((select status from public.whatsapp_operator_reply_outbox
   where id = '97600000-0000-0000-0000-000000000032'), 'QUARANTINED', 'historical quarantine stays terminal');
 select ok(not has_function_privilege('authenticated',

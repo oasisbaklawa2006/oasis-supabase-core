@@ -390,6 +390,8 @@ Deno.test("Click2API acceptance stores the callback message ID and real HTTP sta
         expectedId: messageId,
       },
       { body: { queue_id: queueId }, expectedId: queueId },
+      // Exact queued send API response confirmed by Click2API support.
+      { body: { message: { queue_id: queueId } }, expectedId: queueId },
     ];
     for (const { body, expectedId } of cases) {
       globalThis.fetch = () =>

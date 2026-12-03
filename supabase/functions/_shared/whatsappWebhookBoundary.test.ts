@@ -251,3 +251,37 @@ Deno.test("only an authenticated Click2API callback can bind a queue ID to a Wha
     throw new Error("a non-Click2API callback supplied a queue mapping");
   }
 });
+
+Deno.test("authenticated Click2API Channel Webhook binds the confirmed queue/wamid pair without a status", async () => {
+  const queueId = "68899eb7-3780-4a65-b340-6494b22f826b";
+  const rawBody = encoder.encode(JSON.stringify({
+    message: { queue_id: queueId },
+    response: { messages: [{ id: "wamid.synthetic-bridge" }] },
+  }));
+  const args = {
+    rawBody,
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  };
+  const result = await authenticateAndParseWebhook(args);
+  if (!result.ok || result.statusEvents.length !== 1 ||
+      result.statusEvent?.status !== "accepted" ||
+      result.statusEvent.providerMessageId !== "wamid.synthetic-bridge" ||
+      result.statusEvent.click2apiQueueId !== queueId) {
+    throw new Error("statusless Channel Webhook bridge was not classified as mapping-only");
+  }
+  const unauthenticated = await authenticateAndParseWebhook({ ...args, headerToken: "wrong" });
+  if (unauthenticated.ok) throw new Error("unauthenticated bridge was accepted");
+  const meta = await authenticateAndParseWebhook({
+    ...args,
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook",
+    signatureHeader: await sign(rawBody, "synthetic-secret"),
+    appSecret: "synthetic-secret",
+  });
+  if (!meta.ok || meta.statusEvents.length !== 0) {
+    throw new Error("non-Click2API bridge was accepted");
+  }
+});
