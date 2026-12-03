@@ -285,3 +285,22 @@ Deno.test("authenticated Click2API Channel Webhook binds the confirmed queue/wam
     throw new Error("non-Click2API bridge was accepted");
   }
 });
+
+Deno.test("authenticated Click2API queue-only receipt preserves UUID correlation", async () => {
+  const queueId = "68899eb7-3780-4a65-b340-6494b22f826b";
+  const result = await authenticateAndParseWebhook({
+    rawBody: encoder.encode(JSON.stringify({
+      message: { queue_id: queueId, message_status: "delivered" },
+    })),
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  });
+  if (!result.ok || result.statusEvent?.providerMessageId !== queueId ||
+      result.statusEvent.click2apiQueueId !== queueId ||
+      result.statusEvent.status !== "delivered") {
+    throw new Error("queue-only callback lost its authenticated identifier");
+  }
+});

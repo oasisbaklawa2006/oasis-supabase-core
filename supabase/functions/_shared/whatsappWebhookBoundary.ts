@@ -182,6 +182,15 @@ export async function authenticateAndParseWebhook(args: {
           click2apiQueueId: queueId.toLowerCase(),
         });
       }
+    } else if (
+      typeof queueId === "string" &&
+      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId) &&
+      statusEvents.length === 1 &&
+      (messages === undefined || (Array.isArray(messages) && messages.length === 0)) &&
+      statusEvents[0].providerMessageId === null
+    ) {
+      statusEvents[0].providerMessageId = queueId.toLowerCase();
+      statusEvents[0].click2apiQueueId = queueId.toLowerCase();
     }
   }
   return { ok: true, payload, statusEvent: statusEvents[0] ?? null, statusEvents, statusQuarantined };

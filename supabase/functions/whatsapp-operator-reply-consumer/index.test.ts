@@ -389,6 +389,13 @@ Deno.test("Click2API acceptance stores the callback message ID and real HTTP sta
         },
         expectedId: messageId,
       },
+      {
+        body: {
+          message: { queue_id: queueId },
+          response: { messages: [{ id: "wamid.synthetic-dual" }] },
+        },
+        expectedId: "wamid.synthetic-dual",
+      },
       { body: { queue_id: queueId }, expectedId: queueId },
       // Exact queued send API response confirmed by Click2API support.
       { body: { message: { queue_id: queueId } }, expectedId: queueId },
@@ -410,6 +417,11 @@ Deno.test("Click2API acceptance stores the callback message ID and real HTTP sta
             "stored callback ID",
           );
           assertEquals(args.p_http_status, 202, "actual Click2API HTTP status");
+          assertEquals(
+            args.p_click2api_queue_id,
+            queueId,
+            "retained queue identity alongside selected provider ID",
+          );
           completions += 1;
           return { data: { status: "ACCEPTED" }, error: null };
         },

@@ -1,6 +1,6 @@
 -- Contract for 20261203090000_whatsapp_click2api_receipt_correlation.sql.
 begin;
-select plan(17);
+select plan(25);
 
 insert into auth.users(id, email)
 values ('97600000-0000-0000-0000-000000000001', 'wa-receipt@example.test');
@@ -21,7 +21,9 @@ from (values
   ('97600000-0000-0000-0000-000000000030'::uuid, 'QUEUED'),
   ('97600000-0000-0000-0000-000000000031'::uuid, 'QUEUED'),
   ('97600000-0000-0000-0000-000000000032'::uuid, 'QUARANTINED'),
-  ('97600000-0000-0000-0000-000000000033'::uuid, 'FAILED_FINAL')
+  ('97600000-0000-0000-0000-000000000033'::uuid, 'FAILED_FINAL'),
+  ('97600000-0000-0000-0000-000000000034'::uuid, 'QUEUED'),
+  ('97600000-0000-0000-0000-000000000035'::uuid, 'QUEUED')
 ) as fixtures(id, status);
 
 select set_config('request.jwt.claims', '{"role":"service_role"}', true);
@@ -89,5 +91,40 @@ select ok(not has_function_privilege('authenticated',
   'public.persist_whatsapp_operator_reply_correlated_status(text,text,jsonb,text)', 'EXECUTE'),
   'only the trusted server path can reconcile an alias');
 
+
+create temporary table wa_dual_claims as
+select id, lease_token from public.claim_whatsapp_operator_reply(
+  'receipt-fixture', '97600000-0000-0000-0000-000000000034', 60
+) union all
+select id, lease_token from public.claim_whatsapp_operator_reply(
+  'receipt-fixture', '97600000-0000-0000-0000-000000000035', 60
+);
+select is((public.complete_click2api_whatsapp_operator_reply(
+  id, lease_token, 'wamid.synthetic-dual', 202, '97600000-0000-0000-0000-000000000054'
+)).provider_message_id, 'wamid.synthetic-dual', 'dual-ID send retains direct wamid')
+from wa_dual_claims where id = '97600000-0000-0000-0000-000000000034';
+select ok(exists(select 1 from public.whatsapp_click2api_reply_receipt_ids
+  where reply_id = '97600000-0000-0000-0000-000000000034'
+  and queue_id = '97600000-0000-0000-0000-000000000054'
+  and wamid = 'wamid.synthetic-dual'), 'queue and wamid bound during acceptance');
+select is(public.persist_whatsapp_operator_reply_correlated_status(
+  'wamid.synthetic-dual', 'ACCEPTED', '{}', '97600000-0000-0000-0000-000000000054'
+)->>'matched', 'true', 'dual-ID bridge is idempotent');
+select is(public.persist_whatsapp_operator_reply_correlated_status(
+  '97600000-0000-0000-0000-000000000054', 'DELIVERED', '{}', '97600000-0000-0000-0000-000000000054'
+)->>'status', 'DELIVERED', 'queue-only callback resolves dual-ID send');
+select is(public.persist_whatsapp_operator_reply_correlated_status(
+  'wamid.synthetic-dual', 'READ', '{}', null
+)->>'status', 'READ', 'wamid-only callback resolves dual-ID send');
+select ok((select delivered_at is not null and read_at >= delivered_at
+  from public.whatsapp_operator_reply_outbox where id = '97600000-0000-0000-0000-000000000034'),
+  'dual-ID receipt timestamps monotonic');
+select throws_ok($
+  select public.complete_click2api_whatsapp_operator_reply(
+    id, lease_token, 'wamid.synthetic-other', 202, '97600000-0000-0000-0000-000000000054'
+  ) from wa_dual_claims where id = '97600000-0000-0000-0000-000000000035'
+$, 'P0001', 'WA5_PROVIDER_ID_CONFLICT', 'conflicting queue cannot be accepted by another reply');
+select is((select status from public.whatsapp_operator_reply_outbox
+  where id = '97600000-0000-0000-0000-000000000035'), 'SENDING', 'conflict rolls back acceptance');
 select * from finish();
 rollback;

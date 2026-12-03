@@ -179,7 +179,20 @@ export async function dispatchClaimedOperatorReply(
   const providerId = redirectBlocked
     ? null
     : selectClick2ApiProviderMessageId(providerBody);
-  if (providerResponse.ok && providerId != null) {
+  const queueIds = new Set(
+    [
+      providerBody?.queue_id,
+      providerBody?.message?.queue_id,
+      providerBody?.response?.queue_id,
+    ]
+      .filter((id): id is string =>
+        typeof id === "string" &&
+        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+      )
+      .map((id) => id.toLowerCase()),
+  );
+  // Conflicting queue identities are ambiguous acceptance, not a resend.
+  if (providerResponse.ok && providerId != null && queueIds.size <= 1) {
     const completed = await rpcOrThrow(
       "COMPLETE_FAILED",
       admin.rpc("complete_click2api_whatsapp_operator_reply", {
@@ -187,6 +200,7 @@ export async function dispatchClaimedOperatorReply(
         p_lease_token: row.lease_token,
         p_provider_message_id: String(providerId),
         p_http_status: providerResponse.status,
+        p_click2api_queue_id: [...queueIds][0] ?? null,
       }),
     );
     return {

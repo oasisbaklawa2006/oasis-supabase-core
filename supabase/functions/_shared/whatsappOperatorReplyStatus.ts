@@ -77,7 +77,7 @@ export async function persistOperatorReplyProviderStatus(
       ...(targetStatus === "FAILED_FINAL" && providerErrorCode ? { provider_error_code: providerErrorCode } : {}),
     },
   };
-  const rpcResult = (useCorrelation && providerMessageId.startsWith("wamid.")
+  const rpcResult = (useCorrelation && (providerMessageId.startsWith("wamid.") || event.click2apiQueueId !== undefined)
     ? await admin.rpc("persist_whatsapp_operator_reply_correlated_status", {
       ...args,
       p_click2api_queue_id: event.click2apiQueueId ?? null,
