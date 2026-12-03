@@ -193,22 +193,43 @@ export async function dispatchClaimedOperatorReply(
   );
   // Conflicting queue identities are ambiguous acceptance, not a resend.
   if (providerResponse.ok && providerId != null && queueIds.size <= 1) {
-    const completed = await rpcOrThrow(
-      "COMPLETE_FAILED",
-      admin.rpc("complete_click2api_whatsapp_operator_reply", {
-        p_reply_id: row.id,
-        p_lease_token: row.lease_token,
-        p_provider_message_id: String(providerId),
-        p_http_status: providerResponse.status,
-        p_click2api_queue_id: [...queueIds][0] ?? null,
-      }),
-    );
-    return {
-      provider_message_id: String(providerId),
-      status: String(
-        (completed as Record<string, unknown>).status ?? "ACCEPTED",
-      ),
-    };
+    try {
+      const completed = await rpcOrThrow(
+        "COMPLETE_FAILED",
+        admin.rpc("complete_click2api_whatsapp_operator_reply", {
+          p_reply_id: row.id,
+          p_lease_token: row.lease_token,
+          p_provider_message_id: String(providerId),
+          p_http_status: providerResponse.status,
+          p_click2api_queue_id: [...queueIds][0] ?? null,
+        }),
+      );
+      return {
+        provider_message_id: String(providerId),
+        status: String(
+          (completed as Record<string, unknown>).status ?? "ACCEPTED",
+        ),
+      };
+    } catch {
+      // A 2xx may already represent a real customer send. A database
+      // conflict or transport failure must never authorize another send.
+      await rpcOrThrow(
+        "FAIL_ACCEPTANCE_UNKNOWN",
+        admin.rpc("fail_whatsapp_operator_reply", {
+          p_reply_id: row.id,
+          p_lease_token: row.lease_token,
+          p_error_code: "PROVIDER_ACCEPTANCE_COMPLETION_FAILED",
+          p_error_detail: "Click2API accepted HTTP request; completion uncertain",
+          p_acceptance_unknown: true,
+        }),
+        true,
+      );
+      return {
+        provider_message_id: "",
+        status: "ACCEPTANCE_UNKNOWN",
+        stopBatch: true,
+      };
+    }
   }
 
   // A redirected POST may have been accepted before the redirect was
@@ -233,7 +254,7 @@ export async function dispatchClaimedOperatorReply(
     }),
     // If a redirect's quarantine write fails, stop before claiming another
     // recipient even though the RPC error is thrown before a normal outcome.
-    redirectBlocked,
+    acceptanceUnknown,
   );
   const persistedStatus = (failedRow as Record<string, unknown> | null)?.status;
   return {

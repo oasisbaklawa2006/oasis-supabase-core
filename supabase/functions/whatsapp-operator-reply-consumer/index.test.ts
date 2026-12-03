@@ -443,3 +443,75 @@ Deno.test("Click2API acceptance stores the callback message ID and real HTTP sta
     else Deno.env.set("CLICK2API_API_KEY", previousKey);
   }
 });
+
+Deno.test("2xx completion conflict is acceptance-unknown and stops the tick", async () => {
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set("CLICK2API_API_KEY", "SYNTHETIC_COMPLETION_KEY");
+  try {
+    for (const mode of ["conflict", "transport", "quarantine-fails"] as const) {
+      let claims = 0;
+      let sends = 0;
+      let quarantines = 0;
+      globalThis.fetch = () => {
+        sends += 1;
+        return Promise.resolve(Response.json({
+          message: { queue_id: "00000000-0000-4000-8000-000000000062" },
+          response: { messages: [{ id: "wamid.synthetic-dual" }] },
+        }, { status: 202 }));
+      };
+      const admin = {
+        rpc(name: string, args: Record<string, unknown>) {
+          if (name === "claim_whatsapp_operator_reply") {
+            claims += 1;
+            if (claims > 1) throw new Error("second claim");
+            return { data: {
+              id: "00000000-0000-4000-8000-000000000060",
+              lease_token: "00000000-0000-4000-8000-000000000061",
+              message_type: "TEXT",
+              recipient_phone_e164: "+15555550123",
+              message_body: "Synthetic fixture",
+              message_origin: "STAFF",
+              status: "SENDING",
+            }, error: null };
+          }
+          if (name === "complete_click2api_whatsapp_operator_reply") {
+            if (mode === "transport") {
+              return Promise.reject(new Error("synthetic transport failure"));
+            }
+            return { data: null, error: { message: "WA5_PROVIDER_ID_CONFLICT" } };
+          }
+          if (name === "fail_whatsapp_operator_reply") {
+            quarantines += 1;
+            assertEquals(args.p_acceptance_unknown, true, "no retry");
+            assertEquals(
+              args.p_error_code,
+              "PROVIDER_ACCEPTANCE_COMPLETION_FAILED",
+              "bounded error code",
+            );
+            return mode === "quarantine-fails"
+              ? { data: null, error: { message: "synthetic write failure" } }
+              : { data: { status: "ACCEPTANCE_UNKNOWN" }, error: null };
+          }
+          throw new Error("unexpected RPC");
+        },
+      };
+      const result = await consumeAvailableReplies(admin as never, "fixture", 5);
+      assertEquals(result.success, false, "acceptance not certified");
+      assertEquals(claims, 1, "stop further claims");
+      assertEquals(sends, 1, "no repeat HTTP request");
+      assertEquals(quarantines, 1, "quarantine attempted exactly once");
+      assertEquals(
+        JSON.stringify(result.errors),
+        mode === "quarantine-fails"
+          ? '["FAIL_ACCEPTANCE_UNKNOWN"]'
+          : '["ACCEPTANCE_UNKNOWN"]',
+        "honest failure evidence",
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
+  }
+});

@@ -119,11 +119,11 @@ select is(public.persist_whatsapp_operator_reply_correlated_status(
 select ok((select delivered_at is not null and read_at >= delivered_at
   from public.whatsapp_operator_reply_outbox where id = '97600000-0000-0000-0000-000000000034'),
   'dual-ID receipt timestamps monotonic');
-select throws_ok($
+select throws_ok($$
   select public.complete_click2api_whatsapp_operator_reply(
     id, lease_token, 'wamid.synthetic-other', 202, '97600000-0000-0000-0000-000000000054'
   ) from wa_dual_claims where id = '97600000-0000-0000-0000-000000000035'
-$, 'P0001', 'WA5_PROVIDER_ID_CONFLICT', 'conflicting queue cannot be accepted by another reply');
+$$, 'P0001', 'WA5_PROVIDER_ID_CONFLICT', 'conflicting queue cannot be accepted by another reply');
 select is((select status from public.whatsapp_operator_reply_outbox
   where id = '97600000-0000-0000-0000-000000000035'), 'SENDING', 'conflict rolls back acceptance');
 select * from finish();
