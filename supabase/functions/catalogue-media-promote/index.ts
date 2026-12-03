@@ -118,9 +118,15 @@ Deno.serve(async (req) => {
   const claimArgs = { p_draft_id: plan.draftId, p_request_token: requestToken };
   // Recover the same acquisition if its response was lost. No copy starts until
   // the server has separately committed the dispatch fence for this token.
-  let acquisition = await asUser.rpc("catalogue_media_promotion_claim_v1", claimArgs);
+  let acquisition = await asUser.rpc(
+    "catalogue_media_promotion_claim_v1",
+    claimArgs,
+  );
   if (acquisition.error) {
-    acquisition = await asUser.rpc("catalogue_media_promotion_claim_v1", claimArgs);
+    acquisition = await asUser.rpc(
+      "catalogue_media_promotion_claim_v1",
+      claimArgs,
+    );
   }
   if (acquisition.error) {
     return json({ error: "claim_outcome_unknown" }, 202);
