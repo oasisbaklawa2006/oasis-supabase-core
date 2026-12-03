@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import {
   attemptPromotedPath,
   confirmStorageCopy,
+  definiteClaimRefusal,
   isCanonicalSupabaseOrigin,
   planPromotion,
   PUBLIC_BUCKET,
@@ -123,6 +124,12 @@ Deno.serve(async (req) => {
     claimArgs,
   );
   if (acquisition.error) {
+    const refusal = definiteClaimRefusal(acquisition.error);
+    if (refusal) {
+      return json({ error: "provenance_refused", detail: refusal }, 409);
+    }
+    // An initial ambiguous response may have committed. Even a definite
+    // refusal on retry cannot prove the earlier attempt did not commit.
     acquisition = await asUser.rpc(
       "catalogue_media_promotion_claim_v1",
       claimArgs,

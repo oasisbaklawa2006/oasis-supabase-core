@@ -1,6 +1,7 @@
 import {
   attemptPromotedPath,
   confirmStorageCopy,
+  definiteClaimRefusal,
   isCanonicalSupabaseOrigin,
   isGovernedStagingPath,
   planPromotion,
@@ -164,6 +165,25 @@ Deno.test("promotion rejects noncanonical project origins before acquiring a cla
   ) {
     if (isCanonicalSupabaseOrigin(url)) {
       throw new Error("noncanonical origin accepted");
+    }
+  }
+});
+
+Deno.test("only explicit database provenance refusals are definite", () => {
+  const message = "Staged object owner does not match the draft submitter";
+  if (definiteClaimRefusal({ code: "P0001", message }) !== message) {
+    throw new Error("known provenance refusal not recognized");
+  }
+  for (
+    const error of [
+      { code: "", message },
+      { code: "P0001", message: "unexpected database error" },
+      { code: "57014", message: "canceling statement due to timeout" },
+      { message: "Failed to fetch" },
+    ]
+  ) {
+    if (definiteClaimRefusal(error) !== null) {
+      throw new Error("ambiguous response classified as definite");
     }
   }
 });
