@@ -1,6 +1,6 @@
 -- Contract for 20261202091000_catalogue_media_promotion_approval_v1.sql (rejection paths; rolls back).
 begin;
-select plan(15);
+select plan(35);
 
 select has_function('public', 'approve_catalogue_media_with_promotion_v1', array['uuid','text','uuid'], 'promotion approval RPC exists (claim-gated, 3 args)');
 select has_function('public', 'catalogue_media_promotion_preflight_v1', array['uuid'], 'preflight RPC exists');
@@ -59,5 +59,103 @@ select ok(
   and not has_table_privilege('anon', 'public.catalogue_media_promotion_claims_v1', 'INSERT')
   and (select count(*) from pg_policies where tablename = 'catalogue_media_promotion_claims_v1') = 0,
   'claims table has RLS, no client privileges and no client policies');
+select is(
+  public.catalogue_media_promotion_attempt_path_v1(
+    'products/p/promoted/d.jpg', 'a1202100-0000-0000-0000-000000000011'::uuid),
+  'products/p/promoted/d/a1202100-0000-0000-0000-000000000011.jpg',
+  'claim A has its own object key');
+select isnt(
+  public.catalogue_media_promotion_attempt_path_v1(
+    'products/p/promoted/d.jpg', 'a1202100-0000-0000-0000-000000000011'::uuid),
+  public.catalogue_media_promotion_attempt_path_v1(
+    'products/p/promoted/d.jpg', 'a1202100-0000-0000-0000-000000000012'::uuid),
+  'delayed cleanup for claim A cannot target successor B');
+select ok(
+  not has_function_privilege('authenticated', 'public.catalogue_media_promotion_attempt_path_v1(text,uuid)', 'EXECUTE'),
+  'internal attempt path function is not client-callable');
+-- Disposable database fixture: simulate Storage metadata, not a real byte-copy.
+-- Exercise actual claim/release/approve RPCs and stale-token fencing. Real late Storage API deletion is an isolated integration gate.
+SET LOCAL session_replication_role = replica;
+INSERT INTO auth.users (id, email) VALUES
+ ('a1202100-0000-0000-0000-000000000021', 'media-claim-reviewer@test.invalid');
+INSERT INTO public.users (id, role) VALUES
+ ('a1202100-0000-0000-0000-000000000021', 'super_admin');
+SET LOCAL session_replication_role = origin;
+SET LOCAL request.jwt.claim.sub = 'a1202100-0000-0000-0000-000000000021';
+SET LOCAL request.jwt.claim.role = 'authenticated';
+SET LOCAL request.headers = '{"host":"preview.supabase.co"}';
+
+INSERT INTO public.products (id, name, category, sku, hsn_code, production_department)
+ VALUES ('a1202100-0000-0000-0000-000000000022', 'Synthetic claim fixture',
+ 'sweets', 'MEDIA-CLAIM-TEST', '1905', 'arabic_sweets');
+INSERT INTO storage.buckets (id, name, public) VALUES
+ ('product-media-staging', 'product-media-staging', false),
+ ('product-media', 'product-media', true) ON CONFLICT (id) DO NOTHING;
+INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES
+ ('product-media-staging', 'products/MEDIA-CLAIM-TEST/submissions/fixture.jpg',
+ 'a1202100-0000-0000-0000-000000000021');
+INSERT INTO public.catalogue_media_submissions
+ (id, source_app, target_table, operation, payload, status, submitted_by)
+ VALUES ('a1202100-0000-0000-0000-000000000023', 'catalogue_app', 'products', 'create',
+ '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"hero_image","storagePath":"products/MEDIA-CLAIM-TEST/submissions/fixture.jpg"}',
+ 'pending_approval', 'a1202100-0000-0000-0000-000000000021');
+
+CREATE TEMP TABLE media_claim_test_a AS
+ SELECT public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023') AS result;
+SELECT is((SELECT result->>'state' FROM media_claim_test_a), 'claimed', 'attempt A claimed');
+SELECT is(public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023')->>'state',
+ 'busy', 'live claim cannot be displaced');
+SELECT ok(NOT has_function_privilege('authenticated', 'public.catalogue_media_promotion_copy_confirmed_v1(uuid,uuid)', 'EXECUTE')
+ AND NOT has_function_privilege('authenticated', 'public.catalogue_media_promotion_cleanup_done_v1(uuid,uuid)', 'EXECUTE'),
+ 'only trusted worker can confirm copy and completed cleanup');
+UPDATE public.catalogue_media_promotion_claims_v1 SET lease_expires_at = now() - interval '1 second'
+ WHERE draft_id = 'a1202100-0000-0000-0000-000000000023';
+SELECT is(public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023')->>'state',
+ 'recovery_pending', 'expired unresolved claim evidence remains queryable');
+SELECT is(public.catalogue_media_promotion_release_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_a))->>'reason',
+ 'copy_outcome_unknown', 'unconfirmed copy cannot be released even after expiry');
+SELECT ok(public.catalogue_media_promotion_copy_confirmed_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_a)), 'simulate trusted completed copy acknowledgement for A');
+SELECT is(public.catalogue_media_promotion_release_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_a))->>'cleanup_allowed',
+ 'true', 'A can enter governed cleanup');
+UPDATE public.catalogue_media_promotion_claims_v1 SET lease_expires_at = now() - interval '1 second'
+ WHERE draft_id = 'a1202100-0000-0000-0000-000000000023';
+SELECT is(public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023')->>'state',
+ 'cleanup_pending', 'expired cleanup remains held');
+SELECT ok(public.catalogue_media_promotion_cleanup_done_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_a)), 'A cleanup recorded');
+CREATE TEMP TABLE media_claim_test_b AS
+ SELECT public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023') AS result;
+SELECT is((SELECT result->>'state' FROM media_claim_test_b), 'claimed', 'successor B claimed');
+SELECT isnt((SELECT result->>'promoted_path' FROM media_claim_test_a),
+ (SELECT result->>'promoted_path' FROM media_claim_test_b), 'successor B key differs from A');
+-- A is already cleaned in the fixture; only B's metadata exists.
+INSERT INTO storage.objects (bucket_id, name)
+ SELECT 'product-media', result->>'promoted_path' FROM media_claim_test_b;
+SELECT ok(public.catalogue_media_promotion_copy_confirmed_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_b)), 'simulate trusted completed copy acknowledgement for B');
+SELECT lives_ok($$SELECT public.approve_catalogue_media_with_promotion_v1(
+ 'a1202100-0000-0000-0000-000000000023',
+ 'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
+ (SELECT result->>'promoted_path' FROM media_claim_test_b),
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_b))$$,
+ 'B approves its own copied object through actual dispatcher');
+-- SQL tests never delete Storage metadata directly. A real delayed deletion
+-- must be exercised through the isolated Storage API integration gate.
+SELECT is(public.catalogue_media_promotion_release_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_a))->>'cleanup_allowed',
+ 'false', 'stale A claim cannot authorize cleanup of B');
+SELECT ok(EXISTS (SELECT 1 FROM storage.objects WHERE bucket_id = 'product-media'
+ AND name = (SELECT result->>'promoted_path' FROM media_claim_test_b)),
+ 'B object remains intact after stale A release refusal');
+SELECT is((SELECT payload->'promotion'->>'promoted_path' FROM public.catalogue_media_submissions
+ WHERE id = 'a1202100-0000-0000-0000-000000000023'),
+ (SELECT result->>'promoted_path' FROM media_claim_test_b), 'approved provenance retains B key');
+SELECT is(public.catalogue_media_promotion_release_v1('a1202100-0000-0000-0000-000000000023',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_b))->>'cleanup_allowed',
+ 'false', 'approved B object cannot be released for cleanup');
+
 select * from finish();
 rollback;

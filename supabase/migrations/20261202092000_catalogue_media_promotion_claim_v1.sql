@@ -21,6 +21,7 @@ CREATE TABLE public.catalogue_media_promotion_claims_v1 (
   claim_token uuid NOT NULL,
   promoted_path text NOT NULL,
   status text NOT NULL CHECK (status IN ('claimed', 'approved', 'cleanup', 'released')),
+  copy_confirmed boolean NOT NULL DEFAULT false,
   claimed_by uuid NOT NULL,
   claimed_at timestamptz NOT NULL DEFAULT now(),
   lease_expires_at timestamptz NOT NULL,
@@ -31,6 +32,20 @@ REVOKE ALL ON TABLE public.catalogue_media_promotion_claims_v1 FROM PUBLIC, anon
 GRANT SELECT ON TABLE public.catalogue_media_promotion_claims_v1 TO service_role;
 COMMENT ON TABLE public.catalogue_media_promotion_claims_v1 IS
   'Per-draft promotion claim. Rows in claimed/cleanup past lease_expires_at identify retained or orphaned promoted objects (operator-visible). No client policies by design.';
+
+-- Each claim gets a distinct Storage key. A delayed delete from an earlier claim cannot
+-- address a successor's object. The base plan is not itself a publishable destination.
+CREATE FUNCTION public.catalogue_media_promotion_attempt_path_v1(p_base_path text, p_claim_token uuid)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE STRICT
+SET search_path = ''
+AS $path$
+  SELECT regexp_replace(p_base_path, '[.][a-z0-9]+$', '') || '/' || p_claim_token::text
+         || '.' || regexp_replace(p_base_path, '^.*[.]', '')
+$path$;
+REVOKE ALL ON FUNCTION public.catalogue_media_promotion_attempt_path_v1(text, uuid)
+  FROM PUBLIC, anon, authenticated;
 
 CREATE OR REPLACE FUNCTION public.catalogue_media_promotion_claim_v1(p_draft_id uuid)
 RETURNS jsonb
@@ -43,6 +58,7 @@ DECLARE
   v_plan record;
   v_claim public.catalogue_media_promotion_claims_v1%ROWTYPE;
   v_token uuid := gen_random_uuid();
+  v_attempt_path text;
 BEGIN
   IF NOT public.is_catalogue_reviewer() THEN
     RAISE EXCEPTION 'Catalogue reviewer permission required';
@@ -62,29 +78,55 @@ BEGIN
   IF FOUND AND v_claim.status IN ('claimed', 'cleanup') AND v_claim.lease_expires_at > now() THEN
     RETURN jsonb_build_object('state', 'busy');
   END IF;
-  -- A 'cleanup' claim has handed out deletion authority for the shared deterministic object. Storage
-  -- deletion runs outside this transaction, so an expired lease cannot prove it finished or will never
-  -- run: a successor could reuse and approve the same path and then lose it to the late delete. Never
-  -- re-claim past 'cleanup'; only cleanup_done (or an operator) clears it.
+  -- Preserve unresolved cleanup evidence rather than overwrite the only durable claim row.
+  -- Attempt-specific paths also fence a delayed deletion after cleanup_done.
   IF FOUND AND v_claim.status = 'cleanup' THEN
     RETURN jsonb_build_object('state', 'cleanup_pending');
   END IF;
 
+  IF FOUND AND v_claim.status = 'claimed' THEN
+    RETURN jsonb_build_object('state', 'recovery_pending');
+  END IF;
+
+  v_attempt_path := public.catalogue_media_promotion_attempt_path_v1(v_plan.promoted_path, v_token);
   INSERT INTO public.catalogue_media_promotion_claims_v1
     (draft_id, claim_token, promoted_path, status, claimed_by, lease_expires_at)
-  VALUES (p_draft_id, v_token, v_plan.promoted_path, 'claimed', auth.uid(), now() + interval '5 minutes')
+  VALUES (p_draft_id, v_token, v_attempt_path, 'claimed', auth.uid(), now() + interval '5 minutes')
   ON CONFLICT (draft_id) DO UPDATE
-    SET claim_token = EXCLUDED.claim_token, promoted_path = EXCLUDED.promoted_path, status = 'claimed',
+    SET claim_token = EXCLUDED.claim_token, promoted_path = EXCLUDED.promoted_path, status = 'claimed', copy_confirmed = false,
         claimed_by = EXCLUDED.claimed_by, claimed_at = now(),
         lease_expires_at = EXCLUDED.lease_expires_at, updated_at = now();
 
   RETURN jsonb_build_object(
     'state', 'claimed', 'claim_token', v_token, 'product_id', v_plan.product_id,
-    'staging_path', v_plan.staging_path, 'promoted_path', v_plan.promoted_path);
+    'staging_path', v_plan.staging_path, 'promoted_path', v_attempt_path);
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.catalogue_media_promotion_claim_v1(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.catalogue_media_promotion_claim_v1(uuid) TO authenticated, service_role;
+
+-- Only the trusted Edge worker can acknowledge a completed Storage copy.
+-- A lost response must leave copy_confirmed false; expiry never permits release.
+CREATE FUNCTION public.catalogue_media_promotion_copy_confirmed_v1(p_draft_id uuid, p_claim_token uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_rows integer;
+BEGIN
+  PERFORM 1 FROM public.catalogue_media_submissions WHERE id = p_draft_id FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE public.catalogue_media_promotion_claims_v1
+     SET copy_confirmed = true, updated_at = now()
+   WHERE draft_id = p_draft_id AND claim_token = p_claim_token AND status = 'claimed';
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  RETURN v_rows = 1;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.catalogue_media_promotion_copy_confirmed_v1(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.catalogue_media_promotion_copy_confirmed_v1(uuid, uuid) TO service_role;
 
 -- Replace the unmerged 2-argument approval RPC with a claim-gated one.
 DROP FUNCTION IF EXISTS public.approve_catalogue_media_with_promotion_v1(uuid, text);
@@ -117,17 +159,18 @@ BEGIN
 
   SELECT * INTO v_claim FROM public.catalogue_media_promotion_claims_v1 WHERE draft_id = p_draft_id FOR UPDATE;
   IF NOT FOUND OR v_claim.claim_token IS DISTINCT FROM p_claim_token
-     OR v_claim.status <> 'claimed' OR v_claim.lease_expires_at <= now() THEN
+     OR v_claim.status <> 'claimed' OR NOT v_claim.copy_confirmed OR v_claim.lease_expires_at <= now() THEN
     RAISE EXCEPTION 'Promotion claim is not held';
   END IF;
 
   SELECT * INTO v_plan FROM public.catalogue_media_promotion_plan_v1(p_draft_id);
-  IF v_plan.promoted_path IS DISTINCT FROM v_claim.promoted_path THEN
+  IF public.catalogue_media_promotion_attempt_path_v1(v_plan.promoted_path, p_claim_token)
+     IS DISTINCT FROM v_claim.promoted_path THEN
     RAISE EXCEPTION 'Promotion claim does not match the draft';
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'product-media' AND o.name = v_plan.promoted_path
+    SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'product-media' AND o.name = v_claim.promoted_path
   ) THEN
     RAISE EXCEPTION 'Promoted object not found in the approved public bucket';
   END IF;
@@ -140,7 +183,7 @@ BEGIN
   IF v_request_host IS NULL OR v_request_host !~ '^[a-z0-9-]+\.supabase\.co$' THEN
     RAISE EXCEPTION 'Request origin unavailable; refusing to bind the public URL';
   END IF;
-  v_expected_url := 'https://' || v_request_host || '/storage/v1/object/public/product-media/' || v_plan.promoted_path;
+  v_expected_url := 'https://' || v_request_host || '/storage/v1/object/public/product-media/' || v_claim.promoted_path;
   IF p_public_url IS DISTINCT FROM v_expected_url THEN
     RAISE EXCEPTION 'Public URL does not match the promoted object';
   END IF;
@@ -153,7 +196,7 @@ BEGIN
                   'source_bucket', 'product-media-staging',
                   'source_path', v_plan.staging_path,
                   'source_owner', v_plan.staged_owner,
-                  'promoted_path', v_plan.promoted_path,
+                  'promoted_path', v_claim.promoted_path,
                   'promoted_by', auth.uid(),
                   'promoted_at', now())),
          updated_at = now()
@@ -198,6 +241,9 @@ BEGIN
   IF v_status = 'approved' OR v_claim.status = 'approved' THEN
     RETURN jsonb_build_object('cleanup_allowed', false, 'reason', 'approved');
   END IF;
+  IF NOT v_claim.copy_confirmed THEN
+    RETURN jsonb_build_object('cleanup_allowed', false, 'reason', 'copy_outcome_unknown');
+  END IF;
   IF v_claim.status IN ('claimed', 'cleanup') THEN
     UPDATE public.catalogue_media_promotion_claims_v1
        SET status = 'cleanup', lease_expires_at = now() + interval '5 minutes', updated_at = now()
@@ -219,17 +265,18 @@ AS $function$
 DECLARE
   v_rows integer;
 BEGIN
-  IF NOT public.is_catalogue_reviewer() THEN
-    RAISE EXCEPTION 'Catalogue reviewer permission required';
-  END IF;
-  UPDATE public.catalogue_media_promotion_claims_v1
+  -- Service-role only. Never forget a destination whose bytes still exist.
+  UPDATE public.catalogue_media_promotion_claims_v1 c
      SET status = 'released', updated_at = now()
-   WHERE draft_id = p_draft_id AND claim_token = p_claim_token AND status = 'cleanup';
+   WHERE c.draft_id = p_draft_id AND c.claim_token = p_claim_token
+     AND c.status = 'cleanup' AND c.copy_confirmed
+     AND NOT EXISTS (SELECT 1 FROM storage.objects o
+       WHERE o.bucket_id = 'product-media' AND o.name = c.promoted_path);
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows = 1;
 END;
 $function$;
-REVOKE ALL ON FUNCTION public.catalogue_media_promotion_cleanup_done_v1(uuid, uuid) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.catalogue_media_promotion_cleanup_done_v1(uuid, uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.catalogue_media_promotion_cleanup_done_v1(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.catalogue_media_promotion_cleanup_done_v1(uuid, uuid) TO service_role;
 
 COMMIT;

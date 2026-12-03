@@ -1,5 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import {
+  attemptPromotedPath,
+  confirmStorageCopy,
   planPromotion,
   PUBLIC_BUCKET,
   publicUrlFor,
@@ -14,16 +16,46 @@ import {
 // object is deleted only after the database confirms the draft is not, and can no longer be, approved.
 // A claim left in 'claimed'/'cleanup' past its lease is the durable record of a retained object.
 
-const json = (body: unknown, status: number) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-    },
-  });
-
 Deno.serve(async (req) => {
+  // Match an explicitly configured Studio origin; never authorize arbitrary preview origins.
+  // Server-to-server calls without Origin still require the same authenticated reviewer.
+  const requestedOrigin = req.headers.get("Origin");
+  const configuredOrigin = Deno.env.get("AI_STUDIO_MEDIA_ALLOWED_ORIGIN")
+    ?.trim();
+  const allowedOrigin = requestedOrigin && requestedOrigin === configuredOrigin
+    ? requestedOrigin
+    : null;
+  const corsHeaders: Record<string, string> = { "Vary": "Origin" };
+  if (allowedOrigin) {
+    corsHeaders["Access-Control-Allow-Origin"] = allowedOrigin;
+  }
+  const json = (body: unknown, status: number) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+
+  if (requestedOrigin && !allowedOrigin) {
+    return json({ error: "origin_not_allowed" }, 403);
+  }
+  if (req.method === "OPTIONS") {
+    if (!allowedOrigin) return json({ error: "origin_not_allowed" }, 403);
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...corsHeaders,
+        "Access-Control-Allow-Headers":
+          "authorization, content-type, x-client-info, apikey",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Max-Age": "600",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   const authorization = req.headers.get("Authorization");
   const url = Deno.env.get("SUPABASE_URL");
@@ -63,6 +95,10 @@ Deno.serve(async (req) => {
     .maybeSingle();
   if (draftError || !draft) return json({ error: "draft_not_found" }, 404);
 
+  if (draft.status === "approved" && draft.payload?.promotion?.promoted_path) {
+    return json({ ok: true, already_approved: true }, 200);
+  }
+
   const planned = planPromotion(draft);
   if (!planned.ok) {
     return json({ error: "not_promotable", reason: planned.reason }, 409);
@@ -88,11 +124,15 @@ Deno.serve(async (req) => {
   if (claim?.state === "busy") {
     return json({ error: "promotion_in_progress" }, 409);
   }
-  if (claim?.state === "cleanup_pending") {
+  if (claim?.state === "cleanup_pending" || claim?.state === "recovery_pending") {
     return json({ error: "cleanup_pending_operator_review" }, 409);
   }
+  const promotedPath = typeof claim?.claim_token === "string"
+    ? attemptPromotedPath(plan.promotedPath, claim.claim_token)
+    : null;
   if (
-    claim?.state !== "claimed" || claim.promoted_path !== plan.promotedPath ||
+    claim?.state !== "claimed" || !promotedPath ||
+    claim.promoted_path !== promotedPath ||
     claim.staging_path !== plan.stagingPath ||
     typeof claim.claim_token !== "string"
   ) {
@@ -100,49 +140,44 @@ Deno.serve(async (req) => {
   }
   const claimToken: string = claim.claim_token;
 
-  const copy = await admin.storage.from(STAGING_BUCKET).copy(
-    plan.stagingPath,
-    plan.promotedPath,
-    { destinationBucket: PUBLIC_BUCKET },
-  );
-  // The claim makes this attempt the only one for the draft, so an existing object is a leftover of a
-  // previous attempt at the same deterministic path; reuse it.
-  const alreadyThere = copy.error &&
-    /already exists|Duplicate/i.test(copy.error.message ?? "");
-  if (copy.error && !alreadyThere) {
-    const cleanup = await releaseAndClean(
-      asUser,
-      admin,
-      plan.draftId,
-      claimToken,
+  // A rejected or lost Storage response does not prove the server stopped copying.
+  // Never release an ambiguous attempt: its durable claim blocks a successor.
+  const copyConfirmed = await confirmStorageCopy(async () => {
+    const copy = await admin.storage.from(STAGING_BUCKET).copy(
+      plan.stagingPath,
+      promotedPath,
+      { destinationBucket: PUBLIC_BUCKET },
     );
-    if (cleanup === "cleanup_failed" || cleanup === "unknown") {
-      console.error(
-        "catalogue-media-promote: copy failed and cleanup incomplete",
-        plan.draftId,
-        plan.promotedPath,
-        cleanup,
-      );
-      return json({
-        error: "copy_failed_cleanup_incomplete",
-        promoted_path: plan.promotedPath,
-      }, 502);
-    }
-    return json({ error: "copy_failed" }, 502);
+    return !copy.error;
+  });
+  if (!copyConfirmed) {
+    console.error("catalogue-media-promote: copy outcome unknown; claim retained",
+      plan.draftId, promotedPath);
+    return json({ error: "copy_outcome_unknown", promoted_path: promotedPath }, 202);
+  }
+
+  // Only the server may record a positive copy acknowledgement. An uncertain
+  // acknowledgement of this RPC is also fail-closed: do not approve or clean up.
+  const { data: recorded, error: recordError } = await admin.rpc(
+    "catalogue_media_promotion_copy_confirmed_v1",
+    { p_draft_id: plan.draftId, p_claim_token: claimToken },
+  );
+  if (recordError || recorded !== true) {
+    return json({ error: "copy_confirmation_unknown", promoted_path: promotedPath }, 202);
   }
 
   const { data: approved, error: approveError } = await asUser.rpc(
     "approve_catalogue_media_with_promotion_v1",
     {
       p_draft_id: plan.draftId,
-      p_public_url: publicUrlFor(url, plan.promotedPath),
+      p_public_url: publicUrlFor(url, promotedPath),
       p_claim_token: claimToken,
     },
   );
   if (!approveError) {
     return json({
       ok: true,
-      promoted_path: plan.promotedPath,
+      promoted_path: promotedPath,
       approval: approved,
     }, 200);
   }
@@ -159,7 +194,7 @@ Deno.serve(async (req) => {
   if (outcome === "approved") {
     return json({
       ok: true,
-      promoted_path: plan.promotedPath,
+      promoted_path: promotedPath,
       reconciled: true,
     }, 200);
   }
@@ -172,19 +207,19 @@ Deno.serve(async (req) => {
   console.error(
     "catalogue-media-promote: cleanup not completed; claim left in cleanup/claimed for operator review",
     plan.draftId,
-    plan.promotedPath,
+    promotedPath,
     outcome,
   );
   if (outcome === "unknown") {
     // Neither approval nor release could be confirmed: the approval may have committed.
     return json({
       error: "approval_outcome_unknown",
-      promoted_path: plan.promotedPath,
+      promoted_path: promotedPath,
     }, 202);
   }
   return json({
     error: "approval_failed_cleanup_pending",
-    promoted_path: plan.promotedPath,
+    promoted_path: promotedPath,
     detail: approveError.message.slice(0, 200),
   }, 500);
 });
@@ -223,7 +258,7 @@ async function releaseAndClean(
     release.promoted_path,
   ]);
   if (removal.error) return "cleanup_failed";
-  const { data: done, error: doneError } = await asUser.rpc(
+  const { data: done, error: doneError } = await admin.rpc(
     "catalogue_media_promotion_cleanup_done_v1",
     { p_draft_id: draftId, p_claim_token: claimToken },
   );
