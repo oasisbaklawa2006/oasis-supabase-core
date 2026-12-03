@@ -127,3 +127,27 @@ export async function confirmStorageCopy(
 export function isCanonicalSupabaseOrigin(url: string): boolean {
   return /^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url);
 }
+
+/** Only explicit, allowlisted database refusals prove the initial claim did not commit. */
+export function definiteClaimRefusal(
+  error: { code?: string; message?: string },
+): string | null {
+  if (error.code !== "P0001" || typeof error.message !== "string") return null;
+  const messages = new Set([
+    "Catalogue reviewer permission required",
+    "Only pending_approval create drafts can be promoted",
+    "Draft has no staged object to promote",
+    "Staging path is not in the governed layout",
+    "Draft already carries a file_url; refusing to overwrite",
+    "Draft product does not exist",
+    "Staged object folder does not belong to the draft product",
+    "Staged object not found",
+    "Staged object owner does not match the draft submitter",
+    "Unsupported media extension",
+  ]);
+  if (messages.has(error.message)) return error.message;
+  if (/^Draft not found: [0-9a-f-]{36}$/.test(error.message)) {
+    return "Draft not found";
+  }
+  return null;
+}
