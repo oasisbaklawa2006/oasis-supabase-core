@@ -1,5 +1,8 @@
 import { boundedMaxReplies } from "./index.ts";
-import { consumeAvailableReplies } from "../_shared/whatsappOperatorReplyDispatch.ts";
+import {
+  consumeAvailableReplies,
+  dispatchClaimedOperatorReply,
+} from "../_shared/whatsappOperatorReplyDispatch.ts";
 
 function assertEquals(actual: unknown, expected: unknown, message: string) {
   if (actual !== expected) {
@@ -357,5 +360,72 @@ Deno.test("a failing redirect quarantine RPC stops the tick and preserves FAIL_P
     else Deno.env.set("CLICK2API_API_KEY", previousKey);
     if (previousToken == null) Deno.env.delete("CLICK2API_ACCESS_TOKEN");
     else Deno.env.set("CLICK2API_ACCESS_TOKEN", previousToken);
+  }
+});
+
+Deno.test("Click2API acceptance stores the callback message ID and real HTTP status when a queue ID is also present", async () => {
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  const originalFetch = globalThis.fetch;
+  const queueId = "00000000-0000-4000-8000-000000000062";
+  const messageId = "opaque-provider-message";
+  const row = {
+    id: "00000000-0000-4000-8000-000000000060",
+    lease_token: "00000000-0000-4000-8000-000000000061",
+    message_type: "TEXT",
+    recipient_phone_e164: "+15555550123",
+    message_body: "Synthetic fixture",
+    template_name: null,
+    template_language: null,
+    message_origin: "STAFF",
+    status: "SENDING",
+  };
+  Deno.env.set("CLICK2API_API_KEY", "FIXTURE_NOT_A_LIVE_CREDENTIAL");
+  try {
+    const cases = [
+      {
+        body: {
+          response: { messages: [{ id: messageId }] },
+          queue_id: queueId,
+        },
+        expectedId: messageId,
+      },
+      { body: { queue_id: queueId }, expectedId: queueId },
+    ];
+    for (const { body, expectedId } of cases) {
+      globalThis.fetch = () =>
+        Promise.resolve(Response.json(body, { status: 202 }));
+      let completions = 0;
+      const fakeAdmin = {
+        rpc(name: string, args: Record<string, unknown>) {
+          assertEquals(
+            name,
+            "complete_click2api_whatsapp_operator_reply",
+            "acceptance RPC",
+          );
+          assertEquals(
+            args.p_provider_message_id,
+            expectedId,
+            "stored callback ID",
+          );
+          assertEquals(args.p_http_status, 202, "actual Click2API HTTP status");
+          completions += 1;
+          return { data: { status: "ACCEPTED" }, error: null };
+        },
+      };
+      const result = await dispatchClaimedOperatorReply(
+        fakeAdmin as never,
+        row,
+      );
+      assertEquals(
+        result.provider_message_id,
+        expectedId,
+        "returned callback ID",
+      );
+      assertEquals(completions, 1, "acceptance is recorded once");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
   }
 });

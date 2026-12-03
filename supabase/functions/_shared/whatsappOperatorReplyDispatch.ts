@@ -174,25 +174,11 @@ export async function dispatchClaimedOperatorReply(
   const providerBody = redirectBlocked
     ? {}
     : await providerResponse.json().catch(() => ({}));
-  const selectedId = redirectBlocked
+  // Preserve an explicit message ID for exact-match callbacks. The selector
+  // falls back to the transport queue ID only when no message ID is supplied.
+  const providerId = redirectBlocked
     ? null
     : selectClick2ApiProviderMessageId(providerBody);
-  const queueIds = new Set(
-    [
-      providerBody?.queue_id,
-      providerBody?.response?.queue_id,
-      providerBody?.message?.queue_id,
-    ]
-      .filter((id): id is string =>
-        typeof id === "string" &&
-        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
-      )
-      .map((id) => id.toLowerCase()),
-  );
-  const providerId = selectedId != null &&
-      !String(selectedId).startsWith("wamid.") && queueIds.size === 1
-    ? [...queueIds][0]
-    : selectedId;
   if (providerResponse.ok && providerId != null) {
     const completed = await rpcOrThrow(
       "COMPLETE_FAILED",
