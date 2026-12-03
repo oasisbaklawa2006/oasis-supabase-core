@@ -38,10 +38,13 @@ mutate_workflow drops-jwt-assertion 's|\.verify_jwt == true|.status == "ACTIVE"|
 mutate_workflow unpinned-action 's|actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd|actions/checkout@v4|'
 mutate_workflow auto-trigger 's|^on:$|on:\n  push:|'
 mutate_workflow readonly-env-writes 's|environment: supabase-production-readonly|environment: supabase-production|'
+mutate_workflow drops-origin-secret-check 's|AI_STUDIO_MEDIA_ALLOWED_ORIGIN|SOMETHING_ELSE|g'
 mutate_workflow db-push 's|--use-api$|--use-api\n          supabase db push|'
 
 sed -e 's|asUser.rpc(|admin.rpc(|' "$index" > "$tmp/index-admin-rpc.ts"
 expect_fail service-role-approval "$tmp/index-admin-rpc.ts" source
+sed -e '0,/admin.rpc(/s||admin.rpc(\n    "some_other_admin_rpc",\n    admin.rpc(|' "$index" > "$tmp/index-extra-admin-rpc.ts"
+expect_fail extra-service-role-rpc "$tmp/index-extra-admin-rpc.ts" source
 sed -e 's|approve_catalogue_media_with_promotion_v1|approve_catalogue_media_submission|g' "$index" > "$tmp/index-plain-approve.ts"
 expect_fail unguarded-approval "$tmp/index-plain-approve.ts" source
 

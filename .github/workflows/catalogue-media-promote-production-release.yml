@@ -146,6 +146,22 @@ jobs:
           curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/artifacts?per_page=100" -o db-artifacts.json
           jq -e --arg n "production-migration-deployment-$db_sha" '.artifacts | any(.name == $n and .expired == false)' db-artifacts.json >/dev/null
           printf 'Database prerequisite: run %s at %s\n' "$DB_PREREQ_RUN_ID" "$db_sha" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the Studio origin secret name exists (names only)
+        shell: bash
+        env:
+          PRODUCTION_PROJECT_REF: ${{ env.PROJECT_REF }}
+        run: |
+          set -euo pipefail
+          python3 scripts/list-production-secret-names.py | LC_ALL=C sort -u > production-secret-names.txt
+          if grep -Fxq 'AI_STUDIO_MEDIA_ALLOWED_ORIGIN' production-secret-names.txt; then
+            echo "AI_STUDIO_MEDIA_ALLOWED_ORIGIN is present (value not read)." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$DEPLOY_REQUESTED" == true ]]; then
+            # Without it every browser request is refused with origin_not_allowed, so a deploy would be unusable by AI Studio.
+            echo "::error::Set the Production secret AI_STUDIO_MEDIA_ALLOWED_ORIGIN to the exact AI Studio origin before deploying."
+            exit 1
+          else
+            echo "::notice::AI_STUDIO_MEDIA_ALLOWED_ORIGIN is not set yet; required before deploy=true."
+          fi
       - name: Pin the live baseline
         shell: bash
         run: |

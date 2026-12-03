@@ -78,8 +78,27 @@ require_contains "$source_index" 'catalogue_media_promotion_claim_v1' "claim RPC
 require_contains "$source_index" 'approve_catalogue_media_with_promotion_v1' "claim-gated approval RPC"
 require_contains "$source_index" 'catalogue_media_promotion_release_v1' "release RPC"
 forbid_contains "$source_index" 'rpc("approve_catalogue_media_submission"' "unguarded approval RPC"
-forbid_contains "$source_index" 'admin.rpc(' "service-role RPC call"
+# Service-role RPCs are limited to the two server-only acknowledgements (both granted to service_role alone in the migration).
+awk '
+  /admin\.rpc\(/ { pending=1; next }
+  pending && /[A-Za-z]/ {
+    if ($0 !~ /"catalogue_media_promotion_(copy_confirmed|cleanup_done)_v1"/) bad=1
+    pending=0
+  }
+  END { exit(bad ? 1 : 0) }
+' "$source_index" || fail "service-role RPC call outside the server-only acknowledgement allowlist in $source_index"
+for fn in catalogue_media_promotion_copy_confirmed_v1 catalogue_media_promotion_cleanup_done_v1; do
+  grep -Fq "REVOKE ALL ON FUNCTION public.$fn(uuid, uuid) FROM PUBLIC, anon, authenticated;" supabase/migrations/20261202092000_catalogue_media_promotion_claim_v1.sql \
+    || fail "$fn is not revoked from authenticated"
+  grep -Fq "GRANT EXECUTE ON FUNCTION public.$fn(uuid, uuid) TO service_role;" supabase/migrations/20261202092000_catalogue_media_promotion_claim_v1.sql \
+    || fail "$fn is not granted to service_role"
+done
 require_contains "$source_index" 'asUser.rpc(' "caller-scoped RPC calls"
+
+# The browser origin gate needs its secret name checked at release time (names only, never values).
+require_contains "$release" 'AI_STUDIO_MEDIA_ALLOWED_ORIGIN' "Studio origin secret check"
+require_contains "$release" 'scripts/list-production-secret-names.py' "secret-name listing helper"
+forbid_contains "$release" 'secrets list --output' "secret value listing"
 
 # Config cap: new production functions are not declared in config.toml, and the platform default verifies JWTs.
 if grep -Fq '[functions.catalogue-media-promote]' "$config"; then
