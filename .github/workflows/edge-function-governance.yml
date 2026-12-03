@@ -77,6 +77,12 @@ jobs:
       - name: Validate governed admin-provision-user production first-deploy lane
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/check-admin-provision-user-production-first-deploy.sh
+      - name: Validate governed catalogue media promote production release lane
+        if: needs.path-scope.outputs.edge_static == 'true'
+        run: bash scripts/check-catalogue-media-promote-production-release.sh
+      - name: Test catalogue media promote release governance regression
+        if: needs.path-scope.outputs.edge_static == 'true'
+        run: bash scripts/tests/verify-check-catalogue-media-promote-production-release.sh
       - name: Test deterministic Edge source manifest
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/tests/verify-edge-function-source-manifest.sh
