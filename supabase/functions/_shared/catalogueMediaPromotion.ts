@@ -122,3 +122,8 @@ export async function confirmStorageCopy(
     return false;
   }
 }
+
+/** Match the hosted project origin accepted by the SQL approval URL binding. */
+export function isCanonicalSupabaseOrigin(url: string): boolean {
+  return /^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url);
+}
