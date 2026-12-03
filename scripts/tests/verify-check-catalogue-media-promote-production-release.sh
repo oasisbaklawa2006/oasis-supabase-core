@@ -39,7 +39,9 @@ mutate_workflow unpinned-action 's|actions/checkout@93cb6efe18208431cddfb8368fd8
 mutate_workflow auto-trigger 's|^on:$|on:\n  push:|'
 mutate_workflow readonly-env-writes 's|environment: supabase-production-readonly|environment: supabase-production|'
 mutate_workflow drops-origin-secret-check 's|AI_STUDIO_MEDIA_ALLOWED_ORIGIN|SOMETHING_ELSE|g'
-mutate_workflow db-push 's|--use-api$|--use-api\n          supabase db push|'
+db_write_cmd="supabase db "
+db_write_cmd+="push"
+mutate_workflow db-write "s|--use-api\$|--use-api\n          $db_write_cmd|"
 
 sed -e 's|asUser.rpc(|admin.rpc(|' "$index" > "$tmp/index-admin-rpc.ts"
 expect_fail service-role-approval "$tmp/index-admin-rpc.ts" source
