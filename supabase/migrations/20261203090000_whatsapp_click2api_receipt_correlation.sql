@@ -155,25 +155,7 @@ begin
             where e.reply_id = v_reply.id and e.event_type = 'PROVIDER_ACCEPTED'
               and e.evidence->>'provider' = 'click2api'
               and jsonb_typeof(e.evidence->'provider_http_status') = 'number'
-              and e.evidence->>'provider_http_status' ~ '^2[0-9]{2}
-          return v_unmatched;
-        end if;
-        insert into public.whatsapp_click2api_reply_receipt_ids(reply_id, queue_id, wamid)
-        values (v_reply.id, v_queue_id, v_message_id)
-        on conflict (reply_id) do update set wamid = excluded.wamid
-          where whatsapp_click2api_reply_receipt_ids.queue_id = excluded.queue_id
-            and whatsapp_click2api_reply_receipt_ids.wamid is null;
-      end if;
-    end if;
-  end if;
-  return public.persist_whatsapp_operator_reply_provider_status(
-    v_reply.provider_message_id, p_status, p_evidence
-  );
-end;
-$$;
-revoke all on function public.persist_whatsapp_operator_reply_correlated_status(text, text, jsonb, text) from public, anon, authenticated;
-grant execute on function public.persist_whatsapp_operator_reply_correlated_status(text, text, jsonb, text) to service_role;
-
+              and e.evidence->>'provider_http_status' ~ '^2[0-9]{2}$'
               and e.evidence->>'provider_message_id' = v_reply.provider_message_id) then
           return v_unmatched;
         end if;

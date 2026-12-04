@@ -165,7 +165,11 @@ export async function dispatchClaimedOperatorReply(
       }),
       true,
     );
-    return { provider_message_id: "", status: "ACCEPTANCE_UNKNOWN", stopBatch: true };
+    return {
+      provider_message_id: "",
+      status: "ACCEPTANCE_UNKNOWN",
+      stopBatch: true,
+    };
   }
 
   // Never parse or persist a redirect response body: it cannot establish
