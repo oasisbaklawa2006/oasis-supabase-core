@@ -21,7 +21,7 @@ export type GenieOrderLine = {
 function isCanonicalQaBuyerId(value: unknown): boolean {
   if (typeof value !== "string" || value.length !== 36) return false;
   for (let index = 0; index < value.length; index += 1) {
-    const character = value[index];
+    const character = value.charAt(index);
     if (index === 8 || index === 13 || index === 18 || index === 23) {
       if (character !== "-") return false;
     } else if (!"0123456789abcdef".includes(character)) {
