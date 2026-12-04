@@ -270,7 +270,8 @@ export async function dispatchClaimedOperatorReply(
       : acceptanceUnknown
       ? "ACCEPTANCE_UNKNOWN"
       : "FAILED_RETRYABLE",
-    stopBatch: providerResponse.status === 401 || redirectBlocked,
+    // Any acceptance-unknown outcome (2xx without a usable ID, conflicting queue IDs, blocked redirect) ends the tick.
+    stopBatch: providerResponse.status === 401 || acceptanceUnknown,
   };
 }
 

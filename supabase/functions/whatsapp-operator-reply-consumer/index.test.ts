@@ -534,3 +534,68 @@ Deno.test("2xx completion conflict is acceptance-unknown and stops the tick", as
     else Deno.env.set("CLICK2API_API_KEY", previousKey);
   }
 });
+
+Deno.test("2xx without a usable provider ID or with conflicting queue IDs quarantines once and stops the tick", async () => {
+  const originalFetch = globalThis.fetch;
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  Deno.env.set("CLICK2API_API_KEY", "synthetic-key");
+  try {
+    for (
+      const body of [
+        { ok: true },
+        {
+          id: "wamid.synthetic-conflict",
+          queue_id: "11111111-1111-4111-8111-111111111111",
+          message: { queue_id: "22222222-2222-4222-8222-222222222222" },
+        },
+      ]
+    ) {
+      let claims = 0;
+      let sends = 0;
+      let quarantines = 0;
+      globalThis.fetch = (() => {
+        sends += 1;
+        return Promise.resolve(
+          new Response(JSON.stringify(body), { status: 202 }),
+        );
+      }) as typeof fetch;
+      const admin = {
+        rpc: (name: string, args: Record<string, unknown>) => {
+          if (name === "claim_whatsapp_operator_reply") {
+            claims += 1;
+            return {
+              data: {
+                id: "00000000-0000-4000-8000-000000000070",
+                lease_token: "00000000-0000-4000-8000-000000000071",
+                message_type: "TEXT",
+                recipient_phone_e164: "+15555550123",
+                message_body: "Synthetic fixture",
+                message_origin: "STAFF",
+                status: "SENDING",
+              },
+              error: null,
+            };
+          }
+          if (name === "fail_whatsapp_operator_reply") {
+            quarantines += 1;
+            assertEquals(args.p_acceptance_unknown, true, "no retry");
+            return { data: { status: "QUARANTINED" }, error: null };
+          }
+          throw new Error(`unexpected RPC ${name}`);
+        },
+      };
+      await consumeAvailableReplies(admin as never, "fixture", 5);
+      assertEquals(
+        claims,
+        1,
+        "no further recipient is claimed after unconfirmed acceptance",
+      );
+      assertEquals(sends, 1, "no repeat HTTP request");
+      assertEquals(quarantines, 1, "quarantined exactly once");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
+  }
+});
