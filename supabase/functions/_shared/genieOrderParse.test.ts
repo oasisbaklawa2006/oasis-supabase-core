@@ -653,3 +653,35 @@ Deno.test("QA access rejects normalized impossible UTC calendar dates", () => {
     )
   ) throw new Error("valid leap day denied");
 });
+
+Deno.test("QA access rejects malformed buyer IDs with bounded UUID validation", () => {
+  const qa = "https://skhpmltfjgqitntkmclb.supabase.co";
+  const a = "abcdef01-abcd-4000-8000-abcdef012345";
+  const b = "00000000-0000-4000-8000-000000000002";
+  const now = Date.parse("2026-01-01T12:00:00Z");
+  const expires_at = "2026-01-01T12:30:00Z";
+  const policy = (users: unknown[]) => JSON.stringify({ users, expires_at });
+  if (!genieParserTargetAllowsBuyer(qa, a, policy([a, b]), now)) {
+    throw new Error("canonical lowercase UUID denied");
+  }
+  for (
+    const invalid of [
+      a.toUpperCase(),
+      a.slice(0, -1),
+      a + "0",
+      a + "\n",
+      a.replace("-", "_"),
+      a.replace("a", "g"),
+      "a".repeat(10000),
+      123,
+      null,
+    ]
+  ) {
+    if (
+      genieParserTargetAllowsBuyer(qa, a, policy([a, invalid]), now) ||
+      genieParserTargetAllowsBuyer(qa, a, policy([invalid, a]), now)
+    ) {
+      throw new Error("malformed allowlist identity accepted");
+    }
+  }
+});
