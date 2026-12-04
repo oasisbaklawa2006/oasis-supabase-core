@@ -87,6 +87,41 @@ class TransportTests(unittest.TestCase):
             t.verify_held_parser("sb_publishable_test")
             request.assert_not_called()
 
+    def test_disposable_held_mode_explicit_and_no_fallback(self):
+        pin = "12345678-1234-1234-1234-123456789abc:1:" + "a" * 64
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(t.disposable_held_parser())
+        with patch.dict(os.environ, {"QA_AUTHORIZATION": t.STANDARD_AUTHORIZATION,
+                                     "QA_APPROVED_PARSER_BUNDLE": pin}, clear=True):
+            self.assertFalse(t.disposable_held_parser())
+        with patch.dict(os.environ, {"QA_AUTHORIZATION": t.DISPOSABLE_HELD_AUTHORIZATION}, clear=True):
+            with self.assertRaisesRegex(t.Denied, "QA_PARSER_PIN_REQUIRED"):
+                t.disposable_held_parser()
+        with patch.dict(os.environ, {"QA_AUTHORIZATION": t.DISPOSABLE_HELD_AUTHORIZATION,
+                                     "QA_APPROVED_PARSER_BUNDLE": pin}, clear=True):
+            self.assertTrue(t.disposable_held_parser())
+            with patch.dict(os.environ, {"QA_HELD_BUYER_JWT": "synthetic.token"}):
+                with self.assertRaisesRegex(t.Denied, "QA_HELD_BUYER_MODE_AMBIGUOUS"):
+                    t.disposable_held_parser()
+
+    def test_disposable_held_template_bound_to_same_session_and_fixed_path(self):
+        original = t.stage_probe("b"*24, "a"*64, 123456789)["index.ts"]
+        alternate = t.stage_probe("b"*24, "a"*64, 123456789, held_parser=True)["index.ts"]
+        self.assertIn("const HELD_PARSER_PROBE = false;", original)
+        self.assertEqual(alternate, original.replace("const HELD_PARSER_PROBE = false;",
+                                                     "const HELD_PARSER_PROBE = true;"))
+        self.assertIn('Deno.env.get("GENIE_QA_PARSER_ACCESS") === undefined', alternate)
+        self.assertIn('if (HELD_PARSER_PROBE) fixedPaths.push("/functions/v1/ai-order-parse");', alternate)
+        self.assertIn('method: "POST", headers, body: JSON.stringify({mode: "text"})', alternate)
+        self.assertIn('held.status === 401', alternate)
+        self.assertIn('Object.keys(denied).length === 2', alternate)
+        self.assertIn('denied.ok === false && denied.error === "unauthorized"', alternate)
+        self.assertLess(alternate.index('"buyer_authority");'), alternate.index('const held = await'))
+        self.assertLess(alternate.index('const held = await'), alternate.index('const res = await boundedFetch'))
+        self.assertIn('if (uid) await cleanup(uid, accessToken);', alternate)
+        with self.assertRaisesRegex(t.Denied, "PROBE_LITERAL_INVALID"):
+            t.stage_probe("b"*24, "a"*64, 123456789, held_parser="true")
+
     def test_fixture_denial_not_classification(self):
         self.assertTrue(t.classify_denial({"ok": True, "state": "ambiguous", "allowOtp": False}))
         for body in ({"ok": True, "state": "approved", "allowOtp": True},

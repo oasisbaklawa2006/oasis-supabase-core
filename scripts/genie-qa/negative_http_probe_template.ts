@@ -7,6 +7,7 @@ const QA_URL = "https://skhpmltfjgqitntkmclb.supabase.co";
 const PROOF_SHA = "__PROOF_SHA__";
 const RUN = "__RUN_ID__";
 const EXPIRY = __EXPIRES_MS__;
+const HELD_PARSER_PROBE = __HELD_PARSER_PROBE__;
 const CLEANUP_EXPIRY = EXPIRY + 8 * 60 * 1000;
 const EMAIL = "genie-qa-transport-" + RUN + "@example.invalid";
 const COMPANY = "a6150000-0000-4000-8000-000000000001";
@@ -19,7 +20,8 @@ function isolated() {
   return projectOnly() &&
     Deno.env.get("QA_MSG91_PROVIDER_ENABLED") === undefined &&
     Deno.env.get("OPENAI_API_KEY") === undefined &&
-    Deno.env.get("MSG91_AUTH_KEY") === undefined;
+    Deno.env.get("MSG91_AUTH_KEY") === undefined &&
+    Deno.env.get("GENIE_QA_PARSER_ACCESS") === undefined;
 }
 // The SDK may pass strings or URL objects. Refuse opaque Request objects
 // instead of forwarding their inherited headers, body or redirect policy.
@@ -34,6 +36,7 @@ const boundedFetch: typeof fetch = (input, init) => {
     "/rest/v1/products", "/rest/v1/rpc/customer_buyer_eligible_company_id",
     "/rest/v1/rpc/update_customer_order_draft_line_genie_if_quantity_v1",
   ];
+  if (HELD_PARSER_PROBE) fixedPaths.push("/functions/v1/ai-order-parse");
   const adminUser = /^\/auth\/v1\/admin\/users\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(path);
   if (candidate.origin !== QA_URL || candidate.username || candidate.password || candidate.hash)
     throw Error("QA_HTTP_TARGET_DENIED");
@@ -136,6 +139,17 @@ async function cartProbe(publicKey: string) {
     const headers = {"apikey": publicKey, "Authorization": "Bearer " + accessToken, "Content-Type": "application/json"};
     const authority = await boundedFetch(QA_URL + "/rest/v1/rpc/customer_buyer_eligible_company_id", {method:"POST", headers, body:"{}"});
     check(authority.status === 200 && await authority.json() === COMPANY, "buyer_authority");
+    if (HELD_PARSER_PROBE) {
+      check(isolated() && Date.now() < EXPIRY);
+      // The same genuinely authenticated, eligible, disposable buyer used for
+      // PT409 supplies this request. Missing text cannot initiate a Gemini call.
+      const held = await boundedFetch(QA_URL + "/functions/v1/ai-order-parse", {
+        method: "POST", headers, body: JSON.stringify({mode: "text"})});
+      const denied = await held.json();
+      check(held.status === 401 && denied && typeof denied === "object" &&
+        !Array.isArray(denied) && Object.keys(denied).length === 2 &&
+        denied.ok === false && denied.error === "unauthorized", "held_parser_denial");
+    }
     check(isolated() && Date.now() < EXPIRY);
     // Actual PostgREST HTTP status, not a simulated SQL exception or Edge mapping.
     // Nonexistent product UUID cannot equal the FK-backed line's product.
@@ -147,7 +161,8 @@ async function cartProbe(publicKey: string) {
   } finally {
     if (uid) await cleanup(uid, accessToken);
   }
-  return output(409, {ok:false, code:"PT409", upstream_status:409, synthetic_session:true, cleanup_complete:true});
+  return output(409, {ok:false, code:"PT409", upstream_status:409, synthetic_session:true, cleanup_complete:true,
+    ...(HELD_PARSER_PROBE ? {held_parser_http_status:401} : {})});
 }
 async function providerProbe() {
   const key = Deno.env.get("QA_MSG91_PROVIDER_AUTH_KEY") || "";
