@@ -1,0 +1,19 @@
+name: Genie QA parser budget offline SQL
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/genie-qa/parser_budget_candidate.sql'
+      - 'scripts/genie-qa/test_parser_budget_candidate.sh'
+      - '.github/workflows/genie-qa-parser-budget-offline.yml'
+permissions:
+  contents: read
+jobs:
+  sql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - run: bash scripts/genie-qa/test_parser_budget_candidate.sh
