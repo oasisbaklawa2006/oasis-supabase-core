@@ -83,13 +83,17 @@ def media_request(name, mode, mime, data):
             "content_base64": base64.b64encode(data).decode("ascii"), "locale": "en-IN"}
 
 
-def verified_media(directory):
+def verified_media(directory, approved_manifest_digest):
     directory = directory.resolve(strict=True)
     manifest_path = directory / "manifest.json"
     require(manifest_path.is_file() and not manifest_path.is_symlink(), "FIXTURE_MANIFEST_INVALID")
     with manifest_path.open("rb") as handle:
         manifest_bytes = handle.read(4097)
     require(len(manifest_bytes) <= 4096, "FIXTURE_MANIFEST_TOO_LARGE")
+    require(re.fullmatch(r"[0-9a-f]{64}", approved_manifest_digest) is not None,
+            "APPROVED_MANIFEST_DIGEST_INVALID")
+    require(hashlib.sha256(manifest_bytes).hexdigest() == approved_manifest_digest,
+            "UNREVIEWED_FIXTURE_MANIFEST")
     manifest = json.loads(manifest_bytes)
     require(isinstance(manifest, dict) and set(manifest) == {row[0] for row in MEDIA},
             "FIXTURE_MANIFEST_INVALID")
@@ -123,7 +127,8 @@ def main():
     require(re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key) is not None, "PUBLIC_KEY_REQUIRED")
     tokens = tuple(os.environ[name] for name in ("QA_BUYER_A_JWT", "QA_BUYER_B_JWT", "QA_INELIGIBLE_JWT"))
     a, b, denied = tokens
-    cases = verified_media(Path(os.environ["QA_SYNTHETIC_FIXTURE_DIR"]))
+    cases = verified_media(Path(os.environ["QA_SYNTHETIC_FIXTURE_DIR"]),
+                           os.environ["QA_APPROVED_MANIFEST_SHA256"])
     verify_identities(key, tokens)
     negative_probes(key, a, denied)
     # Six positive calls total; up to 18 upstream attempts. No retry here.

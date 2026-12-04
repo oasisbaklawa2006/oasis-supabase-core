@@ -245,7 +245,23 @@ def function_inventory():
     return {row["slug"]: row for row in rows}
 
 def exact_function_set():
-    require(set(function_inventory()) == set(BUNDLES), "UNEXPECTED_QA_FUNCTION")
+    rows = function_inventory()
+    # Default remains the original three-function inventory. A fourth is
+    # admitted only after separate owner review of its deployment evidence,
+    # with protected environment variables pinning the exact live identity.
+    pin = os.environ.get("QA_APPROVED_PARSER_BUNDLE", "")
+    if not pin:
+        require(set(rows) == set(BUNDLES), "UNEXPECTED_QA_FUNCTION")
+        return
+    require(re.fullmatch(r"[0-9a-f-]{36}:1:[0-9a-f]{64}", pin) is not None,
+            "QA_PARSER_PIN_INVALID")
+    require(set(rows) == set(BUNDLES) | {"ai-order-parse"}, "UNEXPECTED_QA_FUNCTION")
+    parser = rows["ai-order-parse"]
+    identity, _, digest = pin.split(":")
+    require(parser.get("id") == identity and type(parser.get("version")) is int
+            and parser["version"] == 1 and parser.get("ezbr_sha256") == digest
+            and parser.get("verify_jwt") is True and parser.get("status") == "ACTIVE",
+            "QA_APPROVED_PARSER_DRIFT")
 
 def management_mutation(method, path, raw=None, content_type="application/json"):
     # Only this scratch function deployment/deletion lane has write authority.

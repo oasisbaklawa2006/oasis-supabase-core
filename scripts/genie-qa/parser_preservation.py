@@ -33,8 +33,23 @@ def main():
         )""", env)
         require(json.loads(state) == {"eligible_rpc": True, "pt409": True, "unsafe": 0, "cron": False},
                 "QA_AUTHORITY_DRIFT")
+        rpc_state = db("""SELECT jsonb_object_agg(p.oid::regprocedure::text,
+            jsonb_build_object(
+                'definition_sha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
+                'owner',pg_get_userbyid(p.proowner),
+                'acl',coalesce(p.proacl,acldefault('f',p.proowner))::text,
+                'anon',has_function_privilege('anon',p.oid,'EXECUTE'),
+                'authenticated',has_function_privilege('authenticated',p.oid,'EXECUTE'),
+                'service_role',has_function_privilege('service_role',p.oid,'EXECUTE')
+            )) FROM pg_proc p WHERE p.oid IN (
+                'public.customer_buyer_eligible_company_id()'::regprocedure,
+                'public.update_customer_order_draft_line_genie_if_quantity_v1(uuid,uuid,numeric,numeric)'::regprocedure
+            )""", env)
+        rpc_fingerprints = json.loads(rpc_state)
+        require(isinstance(rpc_fingerprints, dict) and len(rpc_fingerprints) == 2,
+                "QA_RPC_FINGERPRINT_INVALID")
         output = {"ledger_count": len(live), "latest_version": live[-1],
-                  "protected_state_sha256": snapshot(env)}
+                  "protected_state_sha256": snapshot(env), "rpc_fingerprints": rpc_fingerprints}
     Path(sys.argv[1]).write_text(json.dumps(output, sort_keys=True) + "\n", encoding="utf-8")
     print("QA_PARSER_PRESERVATION_CENSUS_PASS")
 

@@ -1,3 +1,4 @@
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -21,7 +22,11 @@ class ParserReleaseTests(unittest.TestCase):
         rows = {slug: {"slug": slug, "version": version, "ezbr_sha256": digest,
                        "status": "ACTIVE", "verify_jwt": False}
                 for slug, (version, digest) in inv.BUNDLES.items()}
-        with patch.object(inv, "management", return_value=[{"name": "GEMINI_API_KEY"}]), patch.object(inv, "function_inventory", return_value=rows):
+        reference = "Core#495:QA-PARSER-APPROVED:123"
+        digest = "b" * 64
+        env = {"QA_GEMINI_APPROVAL_REFERENCE": reference, "APPROVAL_REFERENCE": reference,
+               "QA_GEMINI_APPROVED_DIGEST": digest}
+        with patch.dict(os.environ, env), patch.object(inv, "management", return_value=[{"name": "GEMINI_API_KEY", "digest": digest}]), patch.object(inv, "function_inventory", return_value=rows):
             self.assertEqual(len(inv.snapshot("before")["functions"]), 3)
             rows["ai-order-parse"] = {"slug": "ai-order-parse", "version": 1,
                                       "status": "ACTIVE", "verify_jwt": True,
@@ -32,6 +37,23 @@ class ParserReleaseTests(unittest.TestCase):
             rows["ai-order-parse"]["verify_jwt"] = False
             with self.assertRaises(Denied):
                 inv.snapshot("after")
+
+    def test_credential_binding_rejects_rotation(self):
+        reference = "Core#495:QA-PARSER-APPROVED:123"
+        env = {"QA_GEMINI_APPROVAL_REFERENCE": reference, "APPROVAL_REFERENCE": reference,
+               "QA_GEMINI_APPROVED_DIGEST": "a" * 64}
+        with patch.dict(os.environ, env):
+            with self.assertRaises(Denied):
+                inv.approved_credential([{"name": "GEMINI_API_KEY", "digest": "b" * 64}])
+
+    def test_observe_retains_failed_parser_metadata(self):
+        with patch.object(inv, "function_inventory", return_value={"ai-order-parse": {
+            "id": "a" * 36, "slug": "ai-order-parse", "status": "INACTIVE",
+            "version": 1, "verify_jwt": False, "ezbr_sha256": "b" * 64
+        }}):
+            observed = inv.observed_parser()
+            self.assertTrue(observed["parser_present"])
+            self.assertFalse(observed["parser"]["verify_jwt"])
 
     def test_response_rejects_invalid_and_invented_lines(self):
         line = {"productName": "Synthetic Genie Cashew", "quantity": 9, "uom": "kg"}

@@ -15,6 +15,11 @@ on:
         description: Core#495:QA-PARSER-APPROVED:<reviewed-comment-id> (provider policy and budget included)
         required: true
         type: string
+      exclusive_window_reference:
+        description: Core#495 comment ID attesting exclusive QA writer window (deploy only)
+        required: false
+        type: string
+        default: ""
       approved_preflight_run_id:
         description: Successful exact-head preflight run (required for deploy)
         required: false
@@ -70,7 +75,7 @@ jobs:
           deno check supabase/functions/ai-order-parse/index.ts
           grep -A1 -Fx '[functions.ai-order-parse]' supabase/config.toml | grep -Fxq 'verify_jwt = true'
           python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/parser-manifest.json"
-          jq -e '.function=="ai-order-parse" and .fileCount>=6' "$RUNNER_TEMP/parser-manifest.json" >/dev/null
+          jq -e '.function=="ai-order-parse" and .fileCount==6 and ([.files[].path]|sort)==["_shared/catalogueAiCopy.ts","_shared/geminiProvider.ts","_shared/genieOrderParse.ts","_shared/genieSpreadsheetText.ts","_shared/integrationRetryContract.ts","ai-order-parse/index.ts"]' "$RUNNER_TEMP/parser-manifest.json" >/dev/null
   qa-release:
     needs: contract
     runs-on: ubuntu-24.04
@@ -78,6 +83,7 @@ jobs:
     environment: genie-qa-bootstrap
     env:
       DEPLOY_REQUESTED: ${{ inputs.deploy }}
+      WINDOW_REFERENCE: ${{ inputs.exclusive_window_reference }}
       PRIOR_RUN: ${{ inputs.approved_preflight_run_id }}
       PRIOR_ARTIFACT: ${{ inputs.approved_preflight_artifact_id }}
     steps:
@@ -92,8 +98,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-psycopg2
-      - name: Exact target, reviewed reference, provider name and immutable baseline
+      - name: Exact target, reviewed reference, provider identity and immutable baseline
         env:
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -111,11 +119,15 @@ jobs:
           if [[ "$DEPLOY_REQUESTED" == true ]]; then
             [[ "$PRIOR_RUN" =~ ^[1-9][0-9]*$ ]]
             [[ "$PRIOR_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR_RUN" | jq -e --arg sha "$RELEASE_SHA" '.head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and .conclusion=="success" and .name=="Genie QA ai-order-parse protected release"' >/dev/null
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PRIOR_ARTIFACT" | jq -e --argjson run "$PRIOR_RUN" --arg sha "$RELEASE_SHA" '.expired==false and .workflow_run.id==$run and (.name|startswith("genie-qa-parser-preflight-"+$sha+"-"))' >/dev/null
+            workflow_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/genie-qa-parser-release.yml" --jq .id)"
+            attempt="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR_RUN" | jq -er --arg sha "$RELEASE_SHA" --argjson workflow "$workflow_id" 'select(.head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and .conclusion=="success" and .status=="completed" and .workflow_id==$workflow)|.run_attempt')"
+            [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PRIOR_ARTIFACT" | jq -e --argjson run "$PRIOR_RUN" --arg name "genie-qa-parser-preflight-$RELEASE_SHA-$attempt" '.expired==false and .workflow_run.id==$run and .name==$name' >/dev/null
+            [[ "$WINDOW_REFERENCE" =~ ^[1-9][0-9]*$ ]]
           else
             test -z "$PRIOR_RUN"
             test -z "$PRIOR_ARTIFACT"
+            test -z "$WINDOW_REFERENCE"
           fi
           python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-baseline.json"
           python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/parser-manifest.json"
@@ -141,8 +153,12 @@ jobs:
             cmp "reviewed-preflight/$file" "$RUNNER_TEMP/$file"
           done
       - name: Deploy only the named QA parser
+        id: deploy_parser
         if: inputs.deploy == true
         env:
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -150,15 +166,27 @@ jobs:
           test "$QA_REF" = skhpmltfjgqitntkmclb
           test "$GITHUB_SHA" = "$RELEASE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+          # An independent protected reviewer verifies external writer exclusion.
+          # GitHub concurrency alone is not a lock on the Supabase dashboard/API.
+          test -n "$QA_WINDOW_APPROVER"
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py
           python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-immediate.json"
           cmp "$RUNNER_TEMP/qa-baseline.json" "$RUNNER_TEMP/qa-immediate.json"
+          touch "$RUNNER_TEMP/qa-deploy-attempted"
           supabase functions deploy ai-order-parse --project-ref "$QA_REF" --use-api
       - name: Verify deployed closure and preserved functions
-        if: inputs.deploy == true
+        if: always() && inputs.deploy == true && steps.deploy_parser.outcome != 'skipped'
         env:
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+          GH_TOKEN: ${{ github.token }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
         run: |
           set -euo pipefail
+          test -f "$RUNNER_TEMP/qa-deploy-attempted"
+          python3 scripts/genie-qa/parser_release_inventory.py observe "$RUNNER_TEMP/qa-observed.json"
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py
           python3 scripts/genie-qa/parser_release_inventory.py after "$RUNNER_TEMP/qa-after.json"
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
@@ -194,6 +222,7 @@ jobs:
           path: |
             ${{ runner.temp }}/qa-baseline.json
             ${{ runner.temp }}/parser-manifest.json
+            ${{ runner.temp }}/qa-observed.json
             ${{ runner.temp }}/qa-after.json
             ${{ runner.temp }}/parser-deployed.json
             ${{ runner.temp }}/qa-state-before.json

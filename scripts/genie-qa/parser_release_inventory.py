@@ -1,5 +1,7 @@
 """QA-only named parser release inventory; never emit secret values or digests."""
+import hmac
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -18,6 +20,20 @@ def validate_secret_names(rows):
     require(len(names) == len(rows), "SECRET_INVENTORY_DUPLICATE")
     require("GEMINI_API_KEY" in names, "QA_GEMINI_SECRET_ABSENT")
     require(not names.intersection(PROHIBITED), "PROHIBITED_SECRET_PRESENT")
+
+
+def approved_credential(rows):
+    validate_secret_names(rows)
+    approval = os.environ.get("QA_GEMINI_APPROVAL_REFERENCE", "")
+    require(re.fullmatch(r"Core#495:QA-PARSER-APPROVED:[1-9][0-9]*", approval) is not None,
+            "QA_GEMINI_APPROVAL_INVALID")
+    require(approval == os.environ.get("APPROVAL_REFERENCE"), "QA_GEMINI_APPROVAL_MISMATCH")
+    expected = os.environ.get("QA_GEMINI_APPROVED_DIGEST", "")
+    require(re.fullmatch(r"[0-9a-f]{64}", expected) is not None, "QA_GEMINI_DIGEST_MISSING")
+    actual = next(row.get("digest") for row in rows if row["name"] == "GEMINI_API_KEY")
+    require(isinstance(actual, str) and hmac.compare_digest(actual, expected),
+            "QA_GEMINI_CREDENTIAL_DRIFT")
+    return approval
 
 
 def validate_existing(slug, row, version, digest):
@@ -40,7 +56,7 @@ def validate_parser(row):
 def snapshot(phase):
     require(REF == "skhpmltfjgqitntkmclb", "WRONG_QA_TARGET")
     require(phase in ("before", "after"), "INVALID_PHASE")
-    validate_secret_names(management("secrets"))
+    approval = approved_credential(management("secrets"))
     rows = function_inventory()
     expected = set(BUNDLES)
     if phase == "after":
@@ -50,15 +66,31 @@ def snapshot(phase):
         validate_existing(slug, rows[slug], version, digest)
     if phase == "after":
         validate_parser(rows["ai-order-parse"])
-    return {"project_ref": REF, "gemini_secret_name_present": True,
+    return {"project_ref": REF, "gemini_secret_name_present": True, "credential_approval": approval,
             "functions": [{key: rows[slug].get(key) for key in FIELDS}
                           for slug in sorted(expected)]}
+
+
+def observed_parser():
+    rows = function_inventory()
+    row = rows.get("ai-order-parse")
+    if row is None:
+        return {"project_ref": REF, "parser_present": False}
+    # Record only bounded function metadata, never secret inventory.
+    identity = {}
+    for field in ("id", "slug", "status", "version", "verify_jwt", "ezbr_sha256"):
+        value = row.get(field)
+        identity[field] = value if type(value) in (bool, int) or (
+            isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
+        ) else None
+    return {"project_ref": REF, "parser_present": True, "parser": identity}
 
 
 def main():
     require(len(sys.argv) == 3, "INVALID_ARGUMENT_COUNT")
     phase = sys.argv[1]
-    Path(sys.argv[2]).write_text(json.dumps(snapshot(phase), sort_keys=True) + "\n",
+    result = observed_parser() if phase == "observe" else snapshot(phase)
+    Path(sys.argv[2]).write_text(json.dumps(result, sort_keys=True) + "\n",
                                  encoding="utf-8")
     print("QA_PARSER_INVENTORY_PASS:" + phase)
 
