@@ -68,10 +68,10 @@ jobs:
       - name: Canonical parser source and fixture contracts
         run: |
           set -euo pipefail
-          files=(supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/_shared/genieSpreadsheetText.ts supabase/functions/_shared/genieSpreadsheetText.test.ts supabase/functions/_shared/genieSpreadsheetFixtures.test.ts supabase/functions/ai-order-parse/index.ts)
+          files=(supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/_shared/genieSpreadsheetText.ts supabase/functions/_shared/genieSpreadsheetText.test.ts supabase/functions/_shared/genieSpreadsheetFixtures.test.ts supabase/functions/ai-order-parse/index.ts supabase/functions/ai-order-parse/index.test.ts)
           deno fmt --check "${files[@]}"
           deno lint "${files[@]}"
-          deno test --allow-read=supabase/functions/_shared/fixtures supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/_shared/genieSpreadsheetText.test.ts supabase/functions/_shared/genieSpreadsheetFixtures.test.ts
+          deno test --allow-read=supabase/functions/_shared/fixtures supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/_shared/genieSpreadsheetText.test.ts supabase/functions/_shared/genieSpreadsheetFixtures.test.ts supabase/functions/ai-order-parse/index.test.ts
           deno check supabase/functions/ai-order-parse/index.ts
           grep -A1 -Fx '[functions.ai-order-parse]' supabase/config.toml | grep -Fxq 'verify_jwt = true'
           python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/parser-manifest.json"

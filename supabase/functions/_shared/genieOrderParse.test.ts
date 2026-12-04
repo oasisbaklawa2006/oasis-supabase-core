@@ -619,3 +619,37 @@ Deno.test("QA parser hold defaults closed and only authorizes two expiring appro
     !genieParserTargetAllowsBuyer(production, a, undefined, now)
   ) throw new Error("approved path was incorrectly denied");
 });
+
+Deno.test("QA access rejects normalized impossible UTC calendar dates", () => {
+  const qa = "https://skhpmltfjgqitntkmclb.supabase.co";
+  const a = "00000000-0000-4000-8000-000000000001";
+  const b = "00000000-0000-4000-8000-000000000002";
+  for (
+    const [expires_at, now] of [
+      ["2026-02-30T12:30:00Z", "2026-03-02T12:00:00Z"],
+      ["2026-02-29T12:30:00Z", "2026-03-01T12:00:00Z"],
+      ["2026-04-31T12:30:00Z", "2026-05-01T12:00:00Z"],
+      ["2026-01-01T24:00:00Z", "2026-01-01T23:30:00Z"],
+    ]
+  ) {
+    if (
+      genieParserTargetAllowsBuyer(
+        qa,
+        a,
+        JSON.stringify({ users: [a, b], expires_at }),
+        Date.parse(now),
+      )
+    ) throw new Error("impossible calendar date accepted");
+  }
+  if (
+    !genieParserTargetAllowsBuyer(
+      qa,
+      a,
+      JSON.stringify({
+        users: [a, b],
+        expires_at: "2028-02-29T12:30:00Z",
+      }),
+      Date.parse("2028-02-29T12:00:00Z"),
+    )
+  ) throw new Error("valid leap day denied");
+});

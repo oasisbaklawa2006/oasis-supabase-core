@@ -44,7 +44,9 @@ export function genieParserTargetAllowsBuyer(
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(policy.expires_at)
     ) return false;
     const expires = Date.parse(policy.expires_at);
-    return Number.isFinite(expires) && expires > now &&
+    return Number.isFinite(expires) &&
+      new Date(expires).toISOString() ===
+        policy.expires_at.replace(/Z$/, ".000Z") && expires > now &&
       expires - now <= 3600000 && policy.users.includes(buyerId);
   } catch {
     return false;

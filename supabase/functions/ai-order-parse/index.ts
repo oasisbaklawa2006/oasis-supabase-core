@@ -35,16 +35,21 @@ function json(body: unknown, status: number) {
   });
 }
 
-async function requireEligibleBuyer(req: Request): Promise<boolean> {
+async function requireEligibleBuyer(
+  req: Request,
+  getEnv: (name: string) => string | undefined,
+  fetchImpl: typeof fetch,
+): Promise<boolean> {
   const authorization = req.headers.get("Authorization");
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const publicKey = resolveSupabasePublicKey((name) => Deno.env.get(name));
+  const supabaseUrl = getEnv("SUPABASE_URL");
+  const publicKey = resolveSupabasePublicKey(getEnv);
   if (!authorization?.startsWith("Bearer ") || !supabaseUrl || !publicKey) {
     return false;
   }
 
   const client = createClient(supabaseUrl, publicKey, {
-    global: { headers: { Authorization: authorization } },
+    global: { headers: { Authorization: authorization }, fetch: fetchImpl },
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
   const token = authorization.slice(7);
   const { data: userData, error: userError } = await client.auth.getUser(token);
@@ -53,7 +58,7 @@ async function requireEligibleBuyer(req: Request): Promise<boolean> {
     !genieParserTargetAllowsBuyer(
       supabaseUrl,
       userData.user.id,
-      Deno.env.get("GENIE_QA_PARSER_ACCESS"),
+      getEnv("GENIE_QA_PARSER_ACCESS"),
     )
   ) return false;
 
@@ -96,11 +101,15 @@ async function buildProviderParts(
   return parts;
 }
 
-Deno.serve(async (req) => {
+export async function handleGenieOrderRequest(
+  req: Request,
+  getEnv: (name: string) => string | undefined = (name) => Deno.env.get(name),
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
   if (req.method !== "POST") {
     return json({ ok: false, error: "method not allowed" }, 405);
   }
-  if (!(await requireEligibleBuyer(req))) {
+  if (!(await requireEligibleBuyer(req, getEnv, fetchImpl))) {
     return json({ ok: false, error: "unauthorized" }, 401);
   }
 
@@ -117,7 +126,7 @@ Deno.serve(async (req) => {
     );
   }
 
-  const apiKey = Deno.env.get("GEMINI_API_KEY")?.trim();
+  const apiKey = getEnv("GEMINI_API_KEY")?.trim();
   if (!apiKey) {
     return json({ ok: false, error: "AI service is not configured" }, 503);
   }
@@ -141,6 +150,7 @@ Deno.serve(async (req) => {
     const raw = await callGeminiGenerateContent(
       apiKey,
       buildGeminiRequest(parts),
+      fetchImpl,
     );
     const lines = validateGenieOrderLines(JSON.parse(raw));
     return json(
@@ -157,4 +167,8 @@ Deno.serve(async (req) => {
     console.error("ai-order-parse provider failure (redacted)");
     return json({ ok: false, error: "AI provider response was invalid" }, 502);
   }
-});
+}
+
+if (import.meta.main) {
+  Deno.serve((req) => handleGenieOrderRequest(req));
+}

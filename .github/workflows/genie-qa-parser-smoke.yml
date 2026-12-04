@@ -82,7 +82,8 @@ jobs:
           GENIE_QA_SYNTHETIC_SMOKE_APPROVED: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
         run: |
           set -euo pipefail
-          test -z "${SUPABASE_ACCESS_TOKEN:-}" && test -z "${GH_TOKEN:-}"
+          test -z "${SUPABASE_ACCESS_TOKEN:-}"
+          test -z "${GH_TOKEN:-}"
           timeout --kill-after=10s 1100s python3 -u scripts/genie-qa/parser_authenticated_smoke.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
       - name: Verify same live bundle after probes, even on failure
         if: always() && steps.probes.outcome != 'skipped'

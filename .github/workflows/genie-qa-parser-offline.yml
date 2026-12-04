@@ -30,7 +30,7 @@ jobs:
         with:
           deno-version: v2.x
       - run: |
-          deno fmt --check supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts
-          deno lint supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts
-          deno test supabase/functions/_shared/genieOrderParse.test.ts
+          deno fmt --check supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
+          deno lint supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
+          deno test supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
           deno check supabase/functions/ai-order-parse/index.ts

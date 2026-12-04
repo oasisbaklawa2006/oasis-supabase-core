@@ -569,6 +569,38 @@ def full_probes(env, key):
             require(slug not in function_inventory(), "SCRATCH_FUNCTION_REMAINS")
         exact_function_set()
 
+def verify_held_parser(key):
+    # This lane is optional only before the fourth function is approved.
+    # With a reviewed parser pin, absence of a valid existing buyer session
+    # is a hard stop. Never create or refresh a session here.
+    if not os.environ.get("QA_APPROVED_PARSER_BUNDLE"):
+        return
+    exact_function_set()
+    inventory()
+    token = os.environ.get("QA_HELD_BUYER_JWT", "")
+    require(bool(token), "QA_HELD_BUYER_SESSION_REQUIRED")
+    headers = {"apikey": key, "Authorization": "Bearer " + token}
+    status, body = http(BASE + "/auth/v1/user", headers)
+    require(status == 200 and isinstance(body, dict)
+            and isinstance(body.get("id"), str)
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", body["id"]),
+            "QA_HELD_BUYER_AUTH_FAILED")
+    status, company = http(BASE + "/rest/v1/rpc/customer_buyer_eligible_company_id",
+                           headers, {}, method="POST")
+    require(status == 200 and isinstance(company, str)
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", company),
+            "QA_HELD_BUYER_INELIGIBLE")
+    # Deliberately omit required text. A broken hold returns 400, never
+    # a chargeable Gemini call. A gateway-only rejection is not proof.
+    status, body = http(BASE + "/functions/v1/ai-order-parse",
+                        headers, {"mode": "text"}, method="POST")
+    require(status == 401 and body == {"ok": False, "error": "unauthorized"},
+            "QA_LIVE_PARSER_HOLD_NOT_PROVEN")
+    inventory()
+    exact_function_set()
+    print("QA_AUTHENTICATED_LIVE_PARSER_HOLD: HTTP 401 PASS", flush=True)
+
+
 def probes(env, key):
     headers = {"apikey": key}
     checks = {}
@@ -594,6 +626,7 @@ def probes(env, key):
         expect(label + "_disabled_gateway_denial", "/functions/v1/buyer-login-gateway", 200,
                classify_denial, {"mode": "preflight", "channel": "mobile", "identifier": sentinel})
     require(all(checks.values()), "HTTP_ASSERTION_FAILED")
+    verify_held_parser(key)
     full_probes(env, key)
     print("ALL_TEN_NEGATIVE_HTTP_ASSERTIONS_PASSED", flush=True)
 
