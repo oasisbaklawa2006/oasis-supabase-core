@@ -72,7 +72,7 @@ Deno.test("Click2API queue callback is classified as status", async () => {
   const body = encoder.encode(JSON.stringify({
     messaging_channel: "whatsapp",
     message: { queue_id: "68899eb7-3780-4a65-b340-6494b22f826b", message_status: "sent" },
-    response: { messages: [{ id: "wamid-1" }] },
+    response: { messages: [{ id: "wamid.synthetic-one" }] },
   }));
   const result = await authenticateAndParseWebhook({
     rawBody: body,
@@ -81,7 +81,7 @@ Deno.test("Click2API queue callback is classified as status", async () => {
     verifyToken: "expected",
     appSecret: "unused",
   });
-  if (!result.ok || result.statusEvent?.status !== "sent" || result.statusEvent.providerMessageId !== "wamid-1") {
+  if (!result.ok || result.statusEvent?.status !== "sent" || result.statusEvent.providerMessageId !== "wamid.synthetic-one") {
     throw new Error("Click2API status callback was not classified correctly");
   }
 });
@@ -322,4 +322,46 @@ Deno.test("explicit malformed Click2API queue never falls back to wamid-only mat
       throw new Error("malformed queue was downgraded to a wamid match");
     }
   }
+});
+
+Deno.test("Click2API explicit queue rejects ambiguous and noncanonical message identities", async () => {
+  const queueId = "68899eb7-3780-4a65-b340-6494b22f826b";
+  for (const messages of [
+    [{ id: "wamid.existing" }, { id: "wamid.other" }],
+    [{ id: "opaque-existing" }],
+    [{ id: " wamid.existing " }],
+    [{ id: null }],
+    [null],
+    { id: "wamid.existing" },
+  ]) {
+    const result = await authenticateAndParseWebhook({
+      rawBody: encoder.encode(JSON.stringify({
+        message: { queue_id: queueId, message_status: "read" },
+        response: { messages },
+      })),
+      requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+      headerToken: "synthetic-token",
+      signatureHeader: null,
+      verifyToken: "synthetic-token",
+      appSecret: undefined,
+    });
+    if (result.ok || result.status !== 400) {
+      throw new Error("ambiguous explicit queue was allowed to downgrade");
+    }
+  }
+});
+
+Deno.test("Click2API rejects mixed nested and dedicated explicit-queue callbacks", async () => {
+  const result = await authenticateAndParseWebhook({
+    rawBody: encoder.encode(JSON.stringify({
+      entry: [{ changes: [{ value: { statuses: [{ id: "wamid.existing", status: "read" }] } }] }],
+      message: { queue_id: "68899eb7-3780-4a65-b340-6494b22f826b", message_status: "read" },
+    })),
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  });
+  if (result.ok || result.status !== 400) throw new Error("mixed receipt shapes accepted");
 });

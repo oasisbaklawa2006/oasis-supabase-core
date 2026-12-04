@@ -158,46 +158,42 @@ export async function authenticateAndParseWebhook(args: {
     return { ok: false, status: 400, code: "invalid_json" };
   }
   const { events: statusEvents, quarantined: statusQuarantined } = detectWebhookStatusEventsWithQuarantine(payload);
-  if (source === "click2api" && !Array.isArray(payload?.entry)) {
-    // The queued send's Channel Webhook is a separate identity bridge.
-    // It may contain both identifiers without a delivery status.
+  if (source === "click2api") {
     const queueId = payload?.message?.queue_id;
-    // An explicit malformed queue is not an absent queue. Never downgrade
-    // a conflicting/invalid correlation request to a direct wamid match.
-    if (queueId !== undefined &&
-        (typeof queueId !== "string" ||
-          !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId))) {
-      return { ok: false, status: 400, code: "invalid_click2api_queue_id" };
-    }
-    const messages = payload?.response?.messages;
-    const messageId = Array.isArray(messages) && messages.length === 1
-      ? messages[0]?.id
-      : null;
-    if (typeof queueId === "string" &&
-        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId) &&
-        typeof messageId === "string" && /^wamid\.[A-Za-z0-9+/=_-]{1,122}$/.test(messageId)) {
+    // An explicit queue must never be dropped in favor of a standalone ID.
+    if (queueId !== undefined) {
+      if (typeof queueId !== "string" ||
+          !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId)) {
+        return { ok: false, status: 400, code: "invalid_click2api_queue_id" };
+      }
+      if (Array.isArray(payload?.entry)) {
+        return { ok: false, status: 400, code: "ambiguous_click2api_receipt" };
+      }
+      const messages = payload?.response?.messages;
+      if (messages !== undefined &&
+          (!Array.isArray(messages) || messages.length > 1)) {
+        return { ok: false, status: 400, code: "ambiguous_click2api_receipt" };
+      }
+      const hasMessage = Array.isArray(messages) && messages.length === 1;
+      const messageId = hasMessage ? messages[0]?.id : null;
+      if (hasMessage && (typeof messageId !== "string" ||
+          !/^wamid\.[A-Za-z0-9+/=_-]{1,122}$/.test(messageId))) {
+        return { ok: false, status: 400, code: "invalid_click2api_message_id" };
+      }
       const event = statusEvents[0];
-      const status = event?.status.trim().toLowerCase();
-      if (event && ["sent", "accepted", "delivered", "read", "failed", "undelivered"].includes(status ?? "")) {
-        event.click2apiQueueId = queueId.toLowerCase();
-      } else {
-        // ACCEPTED is a mapping-only no-op for an already accepted reply.
-        // Never infer DELIVERED/READ from the presence of a Meta message ID.
-        statusEvents.splice(0, statusEvents.length, {
+      const normalizedQueue = queueId.toLowerCase();
+      if (event) {
+        // Every emitted dedicated receipt carries the explicit validated queue.
+        event.providerMessageId = hasMessage ? messageId : normalizedQueue;
+        event.click2apiQueueId = normalizedQueue;
+      } else if (hasMessage) {
+        // Statusless identity bridge, never infer a delivery receipt.
+        statusEvents.push({
           status: "accepted",
           providerMessageId: messageId,
-          click2apiQueueId: queueId.toLowerCase(),
+          click2apiQueueId: normalizedQueue,
         });
       }
-    } else if (
-      typeof queueId === "string" &&
-      /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId) &&
-      statusEvents.length === 1 &&
-      (messages === undefined || (Array.isArray(messages) && messages.length === 0)) &&
-      statusEvents[0].providerMessageId === null
-    ) {
-      statusEvents[0].providerMessageId = queueId.toLowerCase();
-      statusEvents[0].click2apiQueueId = queueId.toLowerCase();
     }
   }
   return { ok: true, payload, statusEvent: statusEvents[0] ?? null, statusEvents, statusQuarantined };
