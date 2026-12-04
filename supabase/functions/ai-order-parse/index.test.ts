@@ -15,15 +15,24 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   let authCalls = 0;
   let companyCalls = 0;
   let providerCalls = 0;
+  let reservations = 0;
+  let reserve = true;
+  let providerStatus = 200;
+  let revokeDuringProvider = false;
+  let accessActive = true;
   const getEnv = (name: string): string | undefined => {
     if (name === "SUPABASE_URL") return qa;
     if (name === "SUPABASE_ANON_KEY") return "synthetic-publishable-fixture";
     if (name === "GENIE_QA_PARSER_ACCESS") {
-      return JSON.stringify({ users: approved, expires_at: expiry });
+      return accessActive
+        ? JSON.stringify({ users: approved, expires_at: expiry })
+        : undefined;
     }
     if (name === "GEMINI_API_KEY") return "synthetic-provider-fixture";
+    if (name === "SUPABASE_SERVICE_ROLE_KEY") return "synthetic-service-fixture";
+    if (name === "GENIE_QA_SMOKE_RUN_ID") return company;
   };
-  const fakeFetch: typeof fetch = (input) => {
+  const fakeFetch: typeof fetch = (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url === qa + "/auth/v1/user") {
       authCalls += 1;
@@ -40,8 +49,23 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
       companyCalls += 1;
       return Promise.resolve(Response.json(eligibleCompany));
     }
+    if (url === qa + "/rest/v1/rpc/genie_qa_reserve_parser_request_v1") {
+      reservations += 1;
+      const payload = JSON.parse(String(init?.body));
+      if (
+        payload.p_user_id !== eligible || payload.p_company_id !== company ||
+        payload.p_run_id !== company || payload.p_expires_at !== expiry ||
+        !/^[0-9a-f]{64}$/.test(payload.p_request_sha256) ||
+        init?.redirect !== "error"
+      ) throw new Error("wrong reservation binding");
+      return Promise.resolve(Response.json(reserve));
+    }
     if (url.startsWith("https://generativelanguage.googleapis.com/")) {
       providerCalls += 1;
+      if (revokeDuringProvider) accessActive = false;
+      if (providerStatus !== 200) {
+        return Promise.resolve(new Response(null, { status: providerStatus }));
+      }
       return Promise.resolve(Response.json({
         candidates: [{
           content: {
@@ -91,6 +115,29 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   if (
     allowed.status !== 200 || result.ok !== true ||
     Number(authCalls) !== 3 || Number(companyCalls) !== 2 ||
-    Number(providerCalls) !== 1
+    Number(providerCalls) !== 1 || Number(reservations) !== 1
   ) throw new Error("eligible positive control did not reach provider");
+
+  reserve = false;
+  const exhausted = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+  if (exhausted.status !== 429 || Number(providerCalls) !== 1) {
+    throw new Error("unreserved request reached provider");
+  }
+  const malformed = new Request(qa + "/functions/v1/ai-order-parse", {
+    method: "POST",
+    headers: { Authorization: "Bearer synthetic.session.fixture" },
+    body: JSON.stringify({ mode: "text" }),
+  });
+  const before = reservations;
+  const bad = await handleGenieOrderRequest(malformed, getEnv, fakeFetch);
+  if (bad.status !== 400 || reservations !== before) {
+    throw new Error("invalid payload consumed a reservation");
+  }
+  reserve = true;
+  providerStatus = 503;
+  revokeDuringProvider = true;
+  const interrupted = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+  if (interrupted.status !== 502 || Number(providerCalls) !== 2) {
+    throw new Error("revoked window allowed a provider retry");
+  }
 });

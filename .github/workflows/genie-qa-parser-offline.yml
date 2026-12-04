@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/genie-qa/parser_*.py'
+      - 'scripts/genie-qa/parser_budget_candidate.sql'
+      - 'scripts/genie-qa/test_parser_budget_local.sh'
       - 'supabase/functions/ai-order-parse/**'
       - 'supabase/functions/_shared/genieOrderParse*.ts'
       - 'supabase/functions/_shared/genieSpreadsheet*.ts'
@@ -34,3 +36,18 @@ jobs:
           deno lint supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
           deno test supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
           deno check supabase/functions/ai-order-parse/index.ts
+  budget-local:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Start disposable local PostgreSQL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+          sudo systemctl start postgresql
+      - name: Verify atomic budget and role boundary on local PostgreSQL
+        run: bash scripts/genie-qa/test_parser_budget_local.sh

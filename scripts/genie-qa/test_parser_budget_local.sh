@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Ephemeral GitHub runner PostgreSQL only. No hosted DB, credentials or CLI.
+set -euo pipefail
+test "${GITHUB_ACTIONS:-}" = true
+test "${GITHUB_REPOSITORY:-}" = oasisbaklawa2006/oasis-supabase-core
+test "${GITHUB_EVENT_NAME:-}" = pull_request
+unset PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS
+db=genie_qa_budget_offline
+pg() { sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d "$db" "$@"; }
+sudo -u postgres createdb "$db"
+trap 'sudo -u postgres dropdb "$db"' EXIT
+pg <<'SQL'
+CREATE ROLE anon NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+CREATE ROLE service_role NOLOGIN;
+SQL
+pg < scripts/genie-qa/parser_budget_candidate.sql
+pg <<'SQL'
+INSERT INTO genie_qa_parser_budget.window
+(run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)
+VALUES ('00000000-0000-4000-8000-000000000001',clock_timestamp()-interval '1 minute',
+date_trunc('second',clock_timestamp())+interval '30 minutes',
+'00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003',
+'00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000005',
+repeat('a',64),repeat('b',64),repeat('c',64),repeat('d',64),repeat('e',64));
+DO $$
+BEGIN
+  IF has_schema_privilege('anon','genie_qa_parser_budget','USAGE')
+    OR has_schema_privilege('authenticated','genie_qa_parser_budget','USAGE')
+    OR has_function_privilege('anon','public.genie_qa_reserve_parser_request_v1(uuid,uuid,uuid,text,timestamptz)','EXECUTE')
+    OR has_function_privilege('authenticated','public.genie_qa_reserve_parser_request_v1(uuid,uuid,uuid,text,timestamptz)','EXECUTE')
+    OR has_table_privilege('service_role','genie_qa_parser_budget.window','INSERT,DELETE,TRUNCATE')
+    OR has_column_privilege('service_role','genie_qa_parser_budget.window','expires_at','UPDATE')
+  THEN RAISE EXCEPTION 'unexpected role grants'; END IF;
+END $$;
+SQL
+# Both clients attempt identical slot; row lock guarantees exactly one winner.
+probe() {
+  pg -Atq -c "SET ROLE service_role; SELECT public.genie_qa_reserve_parser_request_v1(
+    '00000000-0000-4000-8000-000000000001',
+    '00000000-0000-4000-8000-00000000000$1',
+    '00000000-0000-4000-8000-00000000000$2',
+    repeat('$3',64),(SELECT expires_at FROM genie_qa_parser_budget.window));"
+}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"; sudo -u postgres dropdb "$db"' EXIT
+probe 2 4 a > "$tmp/a" & p1=$!
+probe 2 4 a > "$tmp/b" & p2=$!
+wait "$p1"; wait "$p2"
+test "$(cat "$tmp/a" "$tmp/b" | sort | tr -d '\n')" = ft
+test "$(probe 2 5 b)" = f
+test "$(probe 3 5 b)" = f
+test "$(probe 2 4 f)" = f
+test "$(probe 3 5 a)" = t
+for digest in b c d e; do test "$(probe 2 4 "$digest")" = t; done
+for digest in a b c d e; do test "$(probe 2 4 "$digest")" = f; done
+test "$(probe 3 5 a)" = f
+test "$(pg -Atq -c 'SELECT reserved_mask FROM genie_qa_parser_budget.window')" = 63
+# Do not reset the mask. Expiry also denies a fresh (previously unused) slot
+# in a separate offline fixture, by replacing the row as its test owner.
+pg -q <<'SQL'
+UPDATE genie_qa_parser_budget.window SET issued_at=clock_timestamp()-interval '2 minutes',
+  expires_at=clock_timestamp()-interval '1 minute', reserved_mask=0;
+SQL
+test "$(probe 2 4 a)" = f
+echo QA_ATOMIC_RESERVATION_LOCAL_PASS
