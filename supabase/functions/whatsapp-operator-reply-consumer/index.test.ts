@@ -653,7 +653,9 @@ Deno.test("a missing or uncertain durable send fence prevents any provider reque
             "only fence RPC is permitted",
           );
           if (mode === "transport") {
-            return Promise.reject(new Error("synthetic fence acknowledgement lost"));
+            return Promise.reject(
+              new Error("synthetic fence acknowledgement lost"),
+            );
           }
           return mode === "false"
             ? { data: false, error: null }
