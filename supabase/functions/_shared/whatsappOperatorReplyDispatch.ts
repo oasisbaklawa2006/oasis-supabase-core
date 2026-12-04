@@ -138,6 +138,20 @@ export async function dispatchClaimedOperatorReply(
     throw new OperatorReplyDispatchError("PROVIDER_NOT_CONFIGURED");
   }
 
+  // The fence is durable before the external side effect. An uncertain
+  // acknowledgement is also a refusal to send, not permission to retry.
+  const fenced = await rpcOrThrow(
+    "SEND_FENCE_FAILED",
+    admin.rpc("begin_click2api_whatsapp_operator_reply_send", {
+      p_reply_id: row.id,
+      p_lease_token: row.lease_token,
+    }),
+    true,
+  );
+  if (fenced !== true) {
+    throw new OperatorReplyDispatchError("SEND_FENCE_FAILED", undefined, true);
+  }
+
   let providerResponse: Response;
   try {
     providerResponse = await fetch(CLICK2API_ENDPOINT, {

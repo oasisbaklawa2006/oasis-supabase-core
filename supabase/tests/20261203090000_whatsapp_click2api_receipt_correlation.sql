@@ -1,6 +1,6 @@
 -- Contract for 20261203090000_whatsapp_click2api_receipt_correlation.sql.
 begin;
-select plan(25);
+select plan(35);
 
 insert into auth.users(id, email)
 values ('97600000-0000-0000-0000-000000000001', 'wa-receipt@example.test');
@@ -126,5 +126,47 @@ select throws_ok($$
 $$, 'P0001', 'WA5_PROVIDER_ID_CONFLICT', 'conflicting queue cannot be accepted by another reply');
 select is((select status from public.whatsapp_operator_reply_outbox
   where id = '97600000-0000-0000-0000-000000000035'), 'SENDING', 'conflict rolls back acceptance');
+-- Queued bridge is a mapping-only ACCEPTED event after boundary normalization.
+select ok(exists(select 1 from public.whatsapp_click2api_reply_receipt_ids
+  where reply_id = '97600000-0000-0000-0000-000000000031'
+    and queue_id = '97600000-0000-0000-0000-000000000051'
+    and wamid = 'wamid.synthetic-legacy'), 'mapping-only bridge records the alias');
+-- Both completion and quarantine can be unavailable after provider send.
+-- The durable pre-send fence must independently prevent another claim.
+select is(public.begin_click2api_whatsapp_operator_reply_send(id,lease_token), true,
+  'active lease durably fences the provider send') from wa_dual_claims
+  where id = '97600000-0000-0000-0000-000000000035';
+select throws_ok($$
+  select public.begin_click2api_whatsapp_operator_reply_send(id,lease_token)
+  from wa_dual_claims where id = '97600000-0000-0000-0000-000000000035'
+$$, 'P0001', 'WA5_SEND_FENCE_REJECTED', 'same lease cannot send twice');
+update public.whatsapp_operator_reply_outbox
+set lease_expires_at = statement_timestamp() - interval '1 second'
+where id = '97600000-0000-0000-0000-000000000035';
+select is((select public.claim_whatsapp_operator_reply('second-worker',
+  '97600000-0000-0000-0000-000000000035',60)), null::public.whatsapp_operator_reply_outbox,
+  'expired started lease cannot be reclaimed even without either post-send write');
+select ok(not has_function_privilege('authenticated',
+  'public.begin_click2api_whatsapp_operator_reply_send(uuid,uuid)','EXECUTE'),
+  'client cannot authorize send fence');
+select is((select count(*)::integer from public.whatsapp_operator_reply_events
+  where reply_id = '97600000-0000-0000-0000-000000000035' and event_type = 'PROVIDER_SEND_STARTED'),
+  1,'exactly one durable start audit');
+select set_config('request.jwt.claims','{"role":"authenticated","sub":"97600000-0000-0000-0000-000000000001"}',true);
+select throws_ok($$
+  insert into public.debug_webhooks(id,direction,wamid,raw_payload,processed,operator_receipt_verified)
+  values ('97600000-0000-0000-0000-000000000080','provider_status_unmatched','wamid.forged','{"receipt_correlation_v2":true}',false,true)
+$$,'42501','WA_STATUS_RECEIPT_SERVER_ONLY','staff cannot forge replay authority');
+select set_config('request.jwt.claims','{"role":"service_role"}',true);
+insert into public.debug_webhooks(id,direction,wamid,raw_payload,processed)
+values ('97600000-0000-0000-0000-000000000081','provider_status_unmatched','wamid.trusted','{"provider_status":"read"}',false);
+select is((select operator_receipt_verified from public.debug_webhooks
+  where id = '97600000-0000-0000-0000-000000000081'),true,'server receipt marked by database');
+select throws_ok($$
+  update public.debug_webhooks set raw_payload = '{"provider_status":"delivered"}'
+  where id = '97600000-0000-0000-0000-000000000081'
+$$,'42501','WA_STATUS_RECEIPT_SERVER_ONLY','verified receipt identity/payload immutable');
+select is((select count(*)::integer from public.debug_webhooks
+  where id = '97600000-0000-0000-0000-000000000080'),0,'forged row absent');
 select * from finish();
 rollback;

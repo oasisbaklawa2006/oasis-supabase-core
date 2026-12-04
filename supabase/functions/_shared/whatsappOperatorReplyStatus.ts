@@ -141,6 +141,7 @@ export async function reconcileUnmatchedOperatorReplyStatuses(
     let query = admin.from("debug_webhooks")
       .select("id,wamid,raw_payload")
       .eq("direction", "provider_status_unmatched")
+      .eq("operator_receipt_verified", true)
       .eq("processed", false);
     if (afterId) query = query.gt("id", afterId);
     return query.order("id", { ascending: true }).limit(limit) as PromiseLike<
@@ -174,7 +175,7 @@ export async function reconcileUnmatchedOperatorReplyStatuses(
         status,
         providerErrorCode: typeof raw.provider_error_code === "string" ? raw.provider_error_code : null,
         click2apiQueueId: typeof raw.click2api_queue_id === "string" ? raw.click2api_queue_id : undefined,
-      }, raw.receipt_correlation_v2 === true);
+      }, true);
       if (!result.matched) { pending++; continue; }
       const update = await admin.from("debug_webhooks")
         .update({ processed: true, discard_reason: "operator_reply_outbox_reconciled" })
@@ -213,8 +214,9 @@ export async function quarantineUnmatchedOperatorReplyStatus(
   if (!normalized || !providerMessageId) {
     throw new Error("WA_STATUS_QUARANTINE_INVALID");
   }
+  const auditId = await unmatchedStatusAuditUuid(providerMessageId, normalized, event.providerErrorCode, event.click2apiQueueId);
   const insertResult = await admin.from("debug_webhooks").insert({
-    id: await unmatchedStatusAuditUuid(providerMessageId, normalized, event.providerErrorCode, event.click2apiQueueId),
+    id: auditId,
     direction: "provider_status_unmatched",
     wamid: providerMessageId,
     processed: false,
@@ -232,7 +234,11 @@ export async function quarantineUnmatchedOperatorReplyStatus(
   }) as { error: { code?: string; message: string } | null };
   // The primary key is derived from provider ID + bounded status, making repeated
   // provider callbacks idempotent even when requests race.
-  if (insertResult.error && insertResult.error.code !== "23505") {
+  if (insertResult.error?.code === "23505") {
+    const existing = await admin.from("debug_webhooks").select("id")
+      .eq("id", auditId).eq("operator_receipt_verified", true).maybeSingle() as QueryResult<Record<string, unknown>>;
+    if (existing.error || !existing.data) throw new Error("WA_STATUS_UNVERIFIED_DUPLICATE");
+  } else if (insertResult.error) {
     throw new Error(`WA_STATUS_QUARANTINE_FAILED:${insertResult.error.message.slice(0, 160)}`);
   }
 }

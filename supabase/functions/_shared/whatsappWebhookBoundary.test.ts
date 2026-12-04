@@ -366,3 +366,24 @@ Deno.test("Click2API rejects mixed nested and dedicated explicit-queue callbacks
   });
   if (result.ok || result.status !== 400) throw new Error("mixed receipt shapes accepted");
 });
+
+Deno.test("queued Click2API bridge preserves both identities as mapping-only acceptance", async () => {
+  const queueId = "68899eb7-3780-4a65-b340-6494b22f826b";
+  const result = await authenticateAndParseWebhook({
+    rawBody: encoder.encode(JSON.stringify({
+      message: { queue_id: queueId, message_status: "queued" },
+      response: { messages: [{ id: "wamid.queued-bridge" }] },
+    })),
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  });
+  if (!result.ok || result.statusEvents.length !== 1 ||
+    result.statusEvent?.status !== "accepted" ||
+    result.statusEvent?.providerMessageId !== "wamid.queued-bridge" ||
+    result.statusEvent?.click2apiQueueId !== queueId) {
+    throw new Error("queued identity bridge lost");
+  }
+});

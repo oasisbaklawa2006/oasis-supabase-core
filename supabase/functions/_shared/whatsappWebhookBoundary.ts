@@ -184,6 +184,11 @@ export async function authenticateAndParseWebhook(args: {
         // Every emitted dedicated receipt carries the explicit validated queue.
         event.providerMessageId = hasMessage ? messageId : normalizedQueue;
         event.click2apiQueueId = normalizedQueue;
+        if (hasMessage && event.status.trim().toLowerCase() === "queued") {
+          // A queued bridge is identity evidence only. The correlated RPC
+          // can bind an already accepted reply without advancing delivery.
+          event.status = "accepted";
+        }
       } else if (hasMessage) {
         // Statusless identity bridge, never infer a delivery receipt.
         statusEvents.push({

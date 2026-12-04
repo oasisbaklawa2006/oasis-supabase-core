@@ -96,6 +96,9 @@ Deno.test("HTTP_401 terminates the current consumer tick after one terminal fail
   };
   const fakeAdmin = {
     rpc(name: string, args: Record<string, unknown>) {
+      if (name === "begin_click2api_whatsapp_operator_reply_send") {
+        return { data: true, error: null };
+      }
       if (name === "claim_whatsapp_operator_reply") {
         claims += 1;
         return {
@@ -202,6 +205,9 @@ Deno.test("Click2API redirect does not forward credentials, retry, or claim anot
 
   const fakeAdmin = {
     rpc(name: string, args: Record<string, unknown>) {
+      if (name === "begin_click2api_whatsapp_operator_reply_send") {
+        return { data: true, error: null };
+      }
       if (name === "claim_whatsapp_operator_reply") {
         claims += 1;
         return {
@@ -293,6 +299,9 @@ Deno.test("a failing redirect quarantine RPC stops the tick and preserves FAIL_P
 
       const fakeAdmin = {
         rpc(name: string, args: Record<string, unknown>) {
+          if (name === "begin_click2api_whatsapp_operator_reply_send") {
+            return { data: true, error: null };
+          }
           if (name === "claim_whatsapp_operator_reply") {
             claims += 1;
             // Any second claim signals the fail-closed regression.
@@ -406,6 +415,9 @@ Deno.test("Click2API acceptance stores the callback message ID and real HTTP sta
       let completions = 0;
       const fakeAdmin = {
         rpc(name: string, args: Record<string, unknown>) {
+          if (name === "begin_click2api_whatsapp_operator_reply_send") {
+            return { data: true, error: null };
+          }
           assertEquals(
             name,
             "complete_click2api_whatsapp_operator_reply",
@@ -462,6 +474,9 @@ Deno.test("2xx completion conflict is acceptance-unknown and stops the tick", as
       };
       const admin = {
         rpc(name: string, args: Record<string, unknown>) {
+          if (name === "begin_click2api_whatsapp_operator_reply_send") {
+            return { data: true, error: null };
+          }
           if (name === "claim_whatsapp_operator_reply") {
             claims += 1;
             if (claims > 1) throw new Error("second claim");
@@ -567,6 +582,9 @@ Deno.test("all ambiguous acceptance outcomes stop the batch after one claim", as
       };
       const admin = {
         rpc(name: string, args: Record<string, unknown>) {
+          if (name === "begin_click2api_whatsapp_operator_reply_send") {
+            return { data: true, error: null };
+          }
           if (name === "claim_whatsapp_operator_reply") {
             claims += 1;
             return {
@@ -606,6 +624,61 @@ Deno.test("all ambiguous acceptance outcomes stop the batch after one claim", as
       assertEquals(claims, 1, "no subsequent claim");
       assertEquals(sends, 1, "no subsequent request");
       assertEquals(quarantines, 1, "one quarantine attempt");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
+  }
+});
+
+Deno.test("a missing or uncertain durable send fence prevents any provider request", async () => {
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set("CLICK2API_API_KEY", "SYNTHETIC_FENCE_FIXTURE");
+  let sends = 0;
+  globalThis.fetch = () => {
+    sends += 1;
+    return Promise.resolve(Response.json({}));
+  };
+  try {
+    for (const mode of ["false", "rpc-error", "transport"] as const) {
+      let calls = 0;
+      const admin = {
+        rpc(name: string) {
+          calls += 1;
+          assertEquals(
+            name,
+            "begin_click2api_whatsapp_operator_reply_send",
+            "only fence RPC is permitted",
+          );
+          if (mode === "transport") {
+            return Promise.reject(new Error("synthetic fence acknowledgement lost"));
+          }
+          return mode === "false"
+            ? { data: false, error: null }
+            : { data: null, error: { message: "fence denied" } };
+        },
+      };
+      let denied = false;
+      try {
+        await dispatchClaimedOperatorReply(admin as never, {
+          id: "fixture",
+          lease_token: "fixture-lease",
+          message_type: "TEXT",
+          recipient_phone_e164: "+15555550123",
+          message_body: "Synthetic fixture",
+          template_name: null,
+          template_language: null,
+          message_origin: "STAFF",
+          status: "SENDING",
+        });
+      } catch {
+        denied = true;
+      }
+      assertEquals(denied, true, "fence failure aborts dispatch");
+      assertEquals(calls, 1, "fence attempted once");
+      assertEquals(sends, 0, "no external request");
     }
   } finally {
     globalThis.fetch = originalFetch;
