@@ -1,0 +1,111 @@
+name: Genie QA authenticated parser smoke (protected manual)
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact reviewed current Core main SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: genie-qa-msg91-edge-commission
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: genie-qa-bootstrap
+    env:
+      RELEASE_SHA: ${{ inputs.release_sha }}
+      APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+    steps:
+      - name: Verify exact main and reviewed fixture artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXTURE_RUN: ${{ vars.GENIE_QA_SMOKE_FIXTURE_RUN_ID }}
+          FIXTURE_ARTIFACT: ${{ vars.GENIE_QA_SMOKE_FIXTURE_ARTIFACT_ID }}
+          MANIFEST_HASH: ${{ vars.GENIE_QA_SMOKE_MANIFEST_SHA256 }}
+          SMOKE_APPROVAL: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = oasisbaklawa2006/oasis-supabase-core
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+          test "$SMOKE_APPROVAL" = true
+          [[ "$FIXTURE_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$FIXTURE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$MANIFEST_HASH" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$FIXTURE_ARTIFACT" | jq -e --argjson run "$FIXTURE_RUN" '.expired==false and .workflow_run.id==$run and .name=="genie-qa-reviewed-synthetic-fixtures" and .size_in_bytes<=5242880' >/dev/null
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retrieve independently approved synthetic fixtures (data only)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ vars.GENIE_QA_SMOKE_FIXTURE_ARTIFACT_ID }}
+          run-id: ${{ vars.GENIE_QA_SMOKE_FIXTURE_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/reviewed-synthetic-fixtures
+          merge-multiple: true
+      - name: Verify approved live bundle before provider calls
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_APPROVED_ACCESS_DIGEST: ${{ secrets.GENIE_QA_APPROVED_ACCESS_DIGEST }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+        run: python3 scripts/genie-qa/parser_release_inventory.py smoke "$RUNNER_TEMP/parser-smoke-before.json"
+      - name: Refresh current main before receiving session credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+      - name: Execute bounded authenticated synthetic probes
+        id: probes
+        env:
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_BUYER_A_JWT: ${{ secrets.GENIE_QA_SMOKE_BUYER_A_JWT }}
+          QA_BUYER_B_JWT: ${{ secrets.GENIE_QA_SMOKE_BUYER_B_JWT }}
+          QA_INELIGIBLE_JWT: ${{ secrets.GENIE_QA_SMOKE_INELIGIBLE_JWT }}
+          QA_APPROVED_MANIFEST_SHA256: ${{ vars.GENIE_QA_SMOKE_MANIFEST_SHA256 }}
+          QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
+          GENIE_QA_SYNTHETIC_SMOKE_APPROVED: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
+        run: |
+          set -euo pipefail
+          test -z "${SUPABASE_ACCESS_TOKEN:-}"
+          test -z "${GH_TOKEN:-}"
+          timeout --kill-after=10s 1100s python3 -u scripts/genie-qa/parser_authenticated_smoke.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
+      - name: Verify same live bundle after probes, even on failure
+        if: always() && steps.probes.outcome != 'skipped'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_APPROVED_ACCESS_DIGEST: ${{ secrets.GENIE_QA_APPROVED_ACCESS_DIGEST }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+        run: |
+          set -euo pipefail
+          python3 scripts/genie-qa/parser_release_inventory.py smoke "$RUNNER_TEMP/parser-smoke-after.json"
+          cmp "$RUNNER_TEMP/parser-smoke-before.json" "$RUNNER_TEMP/parser-smoke-after.json"
+      - name: Preserve sanitized smoke evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-parser-smoke-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/parser-smoke-before.json
+            ${{ runner.temp }}/parser-smoke-after.json
+            ${{ runner.temp }}/parser-smoke-result.txt
+          if-no-files-found: error

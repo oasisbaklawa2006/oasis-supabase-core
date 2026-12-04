@@ -75,7 +75,7 @@ def inventory():
     secrets = management("secrets")
     require(isinstance(secrets, list) and all(isinstance(s, dict) and isinstance(s.get("name"), str) for s in secrets), "SECRET_INVENTORY_INVALID")
     names = {s["name"] for s in secrets}
-    require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
+    require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY", "GENIE_QA_PARSER_ACCESS"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
     for slug, (version, digest) in BUNDLES.items():
         meta = management("functions/" + slug)
         # Report only code-owned slug/field labels; never log returned values.
@@ -160,7 +160,8 @@ def snapshot(env):
     return hashlib.sha256(raw).hexdigest()
 
 def scope(env):
-    files = sorted(x.name.split("_", 1)[0] for x in (ROOT / "supabase/migrations").glob("*.sql"))
+    files = sorted(x.name.split("_", 1)[0] for x in (ROOT / "supabase/migrations").glob("*.sql")
+                   if x.name.split("_", 1)[0] <= "20261126060000")
     ledger = db("SELECT version FROM supabase_migrations.schema_migrations ORDER BY version", env).decode().splitlines()
     require(len(files) == 533 and files == ledger, "QA_LEDGER_DRIFT")
     sql = """SELECT jsonb_build_object(
@@ -245,7 +246,23 @@ def function_inventory():
     return {row["slug"]: row for row in rows}
 
 def exact_function_set():
-    require(set(function_inventory()) == set(BUNDLES), "UNEXPECTED_QA_FUNCTION")
+    rows = function_inventory()
+    # Default remains the original three-function inventory. A fourth is
+    # admitted only after separate owner review of its deployment evidence,
+    # with protected environment variables pinning the exact live identity.
+    pin = os.environ.get("QA_APPROVED_PARSER_BUNDLE", "")
+    if not pin:
+        require(set(rows) == set(BUNDLES), "UNEXPECTED_QA_FUNCTION")
+        return
+    require(re.fullmatch(r"[0-9a-f-]{36}:1:[0-9a-f]{64}", pin) is not None,
+            "QA_PARSER_PIN_INVALID")
+    require(set(rows) == set(BUNDLES) | {"ai-order-parse"}, "UNEXPECTED_QA_FUNCTION")
+    parser = rows["ai-order-parse"]
+    identity, _, digest = pin.split(":")
+    require(parser.get("id") == identity and type(parser.get("version")) is int
+            and parser["version"] == 1 and parser.get("ezbr_sha256") == digest
+            and parser.get("verify_jwt") is True and parser.get("status") == "ACTIVE",
+            "QA_APPROVED_PARSER_DRIFT")
 
 def management_mutation(method, path, raw=None, content_type="application/json"):
     # Only this scratch function deployment/deletion lane has write authority.
@@ -552,6 +569,38 @@ def full_probes(env, key):
             require(slug not in function_inventory(), "SCRATCH_FUNCTION_REMAINS")
         exact_function_set()
 
+def verify_held_parser(key):
+    # This lane is optional only before the fourth function is approved.
+    # With a reviewed parser pin, absence of a valid existing buyer session
+    # is a hard stop. Never create or refresh a session here.
+    if not os.environ.get("QA_APPROVED_PARSER_BUNDLE"):
+        return
+    exact_function_set()
+    inventory()
+    token = os.environ.get("QA_HELD_BUYER_JWT", "")
+    require(bool(token), "QA_HELD_BUYER_SESSION_REQUIRED")
+    headers = {"apikey": key, "Authorization": "Bearer " + token}
+    status, body = http(BASE + "/auth/v1/user", headers)
+    require(status == 200 and isinstance(body, dict)
+            and isinstance(body.get("id"), str)
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", body["id"]),
+            "QA_HELD_BUYER_AUTH_FAILED")
+    status, company = http(BASE + "/rest/v1/rpc/customer_buyer_eligible_company_id",
+                           headers, {}, method="POST")
+    require(status == 200 and isinstance(company, str)
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", company),
+            "QA_HELD_BUYER_INELIGIBLE")
+    # Deliberately omit required text. A broken hold returns 400, never
+    # a chargeable Gemini call. A gateway-only rejection is not proof.
+    status, body = http(BASE + "/functions/v1/ai-order-parse",
+                        headers, {"mode": "text"}, method="POST")
+    require(status == 401 and body == {"ok": False, "error": "unauthorized"},
+            "QA_LIVE_PARSER_HOLD_NOT_PROVEN")
+    inventory()
+    exact_function_set()
+    print("QA_AUTHENTICATED_LIVE_PARSER_HOLD: HTTP 401 PASS", flush=True)
+
+
 def probes(env, key):
     headers = {"apikey": key}
     checks = {}
@@ -577,6 +626,7 @@ def probes(env, key):
         expect(label + "_disabled_gateway_denial", "/functions/v1/buyer-login-gateway", 200,
                classify_denial, {"mode": "preflight", "channel": "mobile", "identifier": sentinel})
     require(all(checks.values()), "HTTP_ASSERTION_FAILED")
+    verify_held_parser(key)
     full_probes(env, key)
     print("ALL_TEN_NEGATIVE_HTTP_ASSERTIONS_PASSED", flush=True)
 

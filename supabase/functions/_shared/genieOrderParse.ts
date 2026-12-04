@@ -17,6 +17,54 @@ export type GenieOrderLine = {
   uom: string;
 };
 
+// Validate the exact lowercase UUID shape with bounded work and no regex.
+function isCanonicalQaBuyerId(value: unknown): boolean {
+  if (typeof value !== "string" || value.length !== 36) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value.charAt(index);
+    if (index === 8 || index === 13 || index === 18 || index === 23) {
+      if (character !== "-") return false;
+    } else if (!"0123456789abcdef".includes(character)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The isolated QA target starts held, regardless of client-side feature flags.
+// Production retains its existing eligible-buyer gate; unknown targets deny.
+export function genieParserTargetAllowsBuyer(
+  url: string,
+  buyerId: string,
+  access: string | undefined,
+  now = Date.now(),
+): boolean {
+  if (url === "https://tcxvcatsqqertcnycuop.supabase.co") return true;
+  if (url !== "https://skhpmltfjgqitntkmclb.supabase.co" || !access) {
+    return false;
+  }
+  try {
+    const policy = JSON.parse(access);
+    if (
+      !policy || typeof policy !== "object" ||
+      Object.keys(policy).sort().join(",") !== "expires_at,users" ||
+      !Array.isArray(policy.users) || policy.users.length !== 2 ||
+      new Set(policy.users).size !== 2 ||
+      !policy.users.every(isCanonicalQaBuyerId) ||
+      typeof policy.expires_at !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(policy.expires_at)
+    ) return false;
+    const expires = Date.parse(policy.expires_at);
+    return Number.isFinite(expires) &&
+      new Date(expires).toISOString() ===
+        policy.expires_at.replace(/Z$/, ".000Z") &&
+      expires > now &&
+      expires - now <= 3600000 && policy.users.includes(buyerId);
+  } catch {
+    return false;
+  }
+}
+
 const MAX_TEXT = 12000;
 const MAX_FILE_BASE64 = 14 * 1024 * 1024;
 

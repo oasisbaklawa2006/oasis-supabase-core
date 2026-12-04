@@ -59,6 +59,34 @@ class TransportTests(unittest.TestCase):
                             metadata[slug][field] = original
             t.inventory()
 
+    def test_held_parser_requires_authenticated_eligible_handler_denial(self):
+        buyer = "12345678-1234-1234-1234-123456789abc"
+        company = "12345678-1234-1234-1234-123456789def"
+        env = {"QA_APPROVED_PARSER_BUNDLE": buyer + ":1:" + "a" * 64,
+               "QA_HELD_BUYER_JWT": "synthetic.session.fixture"}
+        good = [(200, {"id": buyer}), (200, company), (401, {"ok": False, "error": "unauthorized"})]
+        for result, label in ((good, None),
+                              ([(401, {}), *good[1:]], "QA_HELD_BUYER_AUTH_FAILED"),
+                              ([good[0], (200, None), good[2]], "QA_HELD_BUYER_INELIGIBLE"),
+                              ([*good[:2], (401, {"message": "Invalid JWT"})], "QA_LIVE_PARSER_HOLD_NOT_PROVEN"),
+                              ([*good[:2], (400, {"ok": False, "error": "text is required"})], "QA_LIVE_PARSER_HOLD_NOT_PROVEN")):
+            with patch.dict(os.environ, env, clear=True), patch.object(t, "inventory"), patch.object(t, "exact_function_set"), patch.object(t, "http", side_effect=result) as request:
+                if label:
+                    with self.assertRaisesRegex(t.Denied, label):
+                        t.verify_held_parser("sb_publishable_test")
+                else:
+                    t.verify_held_parser("sb_publishable_test")
+                    self.assertEqual(request.call_count, 3)
+                    self.assertEqual(request.call_args.args[0], t.BASE + "/functions/v1/ai-order-parse")
+                    self.assertEqual(request.call_args.args[2], {"mode": "text"})
+        with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": env["QA_APPROVED_PARSER_BUNDLE"]}, clear=True), patch.object(t, "inventory"), patch.object(t, "exact_function_set"), patch.object(t, "http") as request:
+            with self.assertRaisesRegex(t.Denied, "QA_HELD_BUYER_SESSION_REQUIRED"):
+                t.verify_held_parser("sb_publishable_test")
+            request.assert_not_called()
+        with patch.dict(os.environ, {}, clear=True), patch.object(t, "http") as request:
+            t.verify_held_parser("sb_publishable_test")
+            request.assert_not_called()
+
     def test_fixture_denial_not_classification(self):
         self.assertTrue(t.classify_denial({"ok": True, "state": "ambiguous", "allowOtp": False}))
         for body in ({"ok": True, "state": "approved", "allowOtp": True},
