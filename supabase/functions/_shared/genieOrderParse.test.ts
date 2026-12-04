@@ -605,7 +605,12 @@ Deno.test("QA parser hold defaults closed and only authorizes two expiring appro
     genieParserTargetAllowsBuyer(qa, a, undefined, now) ||
     genieParserTargetAllowsBuyer(qa, c, policy, now) ||
     genieParserTargetAllowsBuyer(qa, a, policy, now + 3600000) ||
-    genieParserTargetAllowsBuyer("https://unknown.supabase.co", a, policy, now) ||
+    genieParserTargetAllowsBuyer(
+      "https://unknown.supabase.co",
+      a,
+      policy,
+      now,
+    ) ||
     genieParserTargetAllowsBuyer(qa, a, "invalid", now)
   ) throw new Error("unapproved QA access was allowed");
   if (
