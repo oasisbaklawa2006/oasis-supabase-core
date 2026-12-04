@@ -180,13 +180,16 @@ export async function authenticateAndParseWebhook(args: {
       }
       const event = statusEvents[0];
       const normalizedQueue = queueId.toLowerCase();
-      if (event) {
+      const persistedStatus = ["sent", "accepted", "delivered", "read", "failed", "undelivered"]
+        .includes(event?.status.trim().toLowerCase() ?? "");
+      if (event && persistedStatus) {
         // Every emitted dedicated receipt carries the explicit validated queue.
         event.providerMessageId = hasMessage ? messageId : normalizedQueue;
         event.click2apiQueueId = normalizedQueue;
       } else if (hasMessage) {
-        // Statusless identity bridge, never infer a delivery receipt.
-        statusEvents.push({
+        // Statusless or non-persisted status (e.g. "queued") identity bridge: record the queue/wamid mapping
+        // as a mapping-only ACCEPTED no-op and never infer a delivery receipt from the presence of a wamid.
+        statusEvents.splice(0, statusEvents.length, {
           status: "accepted",
           providerMessageId: messageId,
           click2apiQueueId: normalizedQueue,

@@ -551,6 +551,7 @@ Deno.test("all ambiguous acceptance outcomes stop the batch after one claim", as
       let claims = 0;
       let sends = 0;
       let quarantines = 0;
+      let completions = 0;
       globalThis.fetch = () => {
         sends += 1;
         if (mode.startsWith("network")) {
@@ -592,6 +593,9 @@ Deno.test("all ambiguous acceptance outcomes stop the batch after one claim", as
               }
               : { data: { status: "ACCEPTANCE_UNKNOWN" }, error: null };
           }
+          if (name === "complete_click2api_whatsapp_operator_reply") {
+            completions += 1;
+          }
           throw new Error("unexpected acceptance RPC");
         },
       };
@@ -606,6 +610,11 @@ Deno.test("all ambiguous acceptance outcomes stop the batch after one claim", as
       assertEquals(claims, 1, "no subsequent claim");
       assertEquals(sends, 1, "no subsequent request");
       assertEquals(quarantines, 1, "one quarantine attempt");
+      assertEquals(
+        completions,
+        0,
+        "ambiguous acceptance never reaches the completion RPC",
+      );
     }
   } finally {
     globalThis.fetch = originalFetch;
