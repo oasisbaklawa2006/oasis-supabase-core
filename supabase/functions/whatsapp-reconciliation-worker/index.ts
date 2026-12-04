@@ -72,3 +72,5 @@ Deno.serve((req) =>
     return respond({ success: false, error: code.slice(0, 240) }, 502);
   }),
 );
+
+// cert-only marker for an isolated preview replay check; not for merge.
