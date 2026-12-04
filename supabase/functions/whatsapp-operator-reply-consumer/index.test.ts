@@ -534,3 +534,60 @@ Deno.test("2xx completion conflict is acceptance-unknown and stops the tick", as
     else Deno.env.set("CLICK2API_API_KEY", previousKey);
   }
 });
+
+Deno.test("all ambiguous acceptance outcomes stop the batch after one claim", async () => {
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set("CLICK2API_API_KEY", "SYNTHETIC_AMBIGUITY_KEY");
+  try {
+    for (const mode of ["conflicting-queues", "missing-id", "network", "network-rpc-fails"] as const) {
+      let claims = 0;
+      let sends = 0;
+      let quarantines = 0;
+      globalThis.fetch = () => {
+        sends += 1;
+        if (mode.startsWith("network")) return Promise.reject(new Error("synthetic network timeout"));
+        return Promise.resolve(Response.json(mode === "missing-id" ? {} : {
+          queue_id: "00000000-0000-4000-8000-000000000062",
+          message: { queue_id: "00000000-0000-4000-8000-000000000063" },
+          response: { messages: [{ id: "wamid.synthetic-conflict" }] },
+        }, { status: 202 }));
+      };
+      const admin = {
+        rpc(name: string, args: Record<string, unknown>) {
+          if (name === "claim_whatsapp_operator_reply") {
+            claims += 1;
+            return { data: {
+              id: "00000000-0000-4000-8000-000000000060",
+              lease_token: "00000000-0000-4000-8000-000000000061",
+              recipient_phone_e164: "+15555550123",
+              message_body: "Synthetic fixture",
+              message_type: "TEXT",
+              message_origin: "STAFF",
+              status: "SENDING",
+            }, error: null };
+          }
+          if (name === "fail_whatsapp_operator_reply") {
+            quarantines += 1;
+            assertEquals(args.p_acceptance_unknown, true, "uncertain send");
+            return mode === "network-rpc-fails"
+              ? { data: null, error: { message: "synthetic quarantine failure" } }
+              : { data: { status: "ACCEPTANCE_UNKNOWN" }, error: null };
+          }
+          throw new Error("unexpected acceptance RPC");
+        },
+      };
+      const result = await consumeAvailableReplies(admin as never, "fixture", 5);
+      assertEquals(result.success, false, "ambiguous acceptance is a failure");
+      assertEquals(result.processed, 0, "no certified send");
+      assertEquals(result.failed, 1, "one failure");
+      assertEquals(claims, 1, "no subsequent claim");
+      assertEquals(sends, 1, "no subsequent request");
+      assertEquals(quarantines, 1, "one quarantine attempt");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
+  }
+});

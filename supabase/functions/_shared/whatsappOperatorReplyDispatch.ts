@@ -163,8 +163,9 @@ export async function dispatchClaimedOperatorReply(
         p_error_detail: error instanceof Error ? error.message : String(error),
         p_acceptance_unknown: true,
       }),
+      true,
     );
-    return { provider_message_id: "", status: "ACCEPTANCE_UNKNOWN" };
+    return { provider_message_id: "", status: "ACCEPTANCE_UNKNOWN", stopBatch: true };
   }
 
   // Never parse or persist a redirect response body: it cannot establish
@@ -270,7 +271,7 @@ export async function dispatchClaimedOperatorReply(
       : acceptanceUnknown
       ? "ACCEPTANCE_UNKNOWN"
       : "FAILED_RETRYABLE",
-    stopBatch: providerResponse.status === 401 || redirectBlocked,
+    stopBatch: providerResponse.status === 401 || acceptanceUnknown,
   };
 }
 
@@ -330,8 +331,8 @@ export async function consumeAvailableReplies(
       } else {
         processed += 1;
       }
-      // Do not claim another recipient in the same tick after a provider
-      // credential rejection. Never replay the rejected terminal row.
+      // Stop after a credential rejection or any unconfirmed acceptance.
+      // Never replay the rejected or uncertain row.
       if (outcome.stopBatch === true) break;
     } catch (error) {
       const code = error instanceof OperatorReplyDispatchError

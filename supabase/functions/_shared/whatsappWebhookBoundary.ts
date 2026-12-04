@@ -162,6 +162,13 @@ export async function authenticateAndParseWebhook(args: {
     // The queued send's Channel Webhook is a separate identity bridge.
     // It may contain both identifiers without a delivery status.
     const queueId = payload?.message?.queue_id;
+    // An explicit malformed queue is not an absent queue. Never downgrade
+    // a conflicting/invalid correlation request to a direct wamid match.
+    if (queueId !== undefined &&
+        (typeof queueId !== "string" ||
+          !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId))) {
+      return { ok: false, status: 400, code: "invalid_click2api_queue_id" };
+    }
     const messages = payload?.response?.messages;
     const messageId = Array.isArray(messages) && messages.length === 1
       ? messages[0]?.id

@@ -71,7 +71,7 @@ Deno.test("authenticated malformed JSON is rejected without payload processing",
 Deno.test("Click2API queue callback is classified as status", async () => {
   const body = encoder.encode(JSON.stringify({
     messaging_channel: "whatsapp",
-    message: { queue_id: "q-1", message_status: "sent" },
+    message: { queue_id: "68899eb7-3780-4a65-b340-6494b22f826b", message_status: "sent" },
     response: { messages: [{ id: "wamid-1" }] },
   }));
   const result = await authenticateAndParseWebhook({
@@ -302,5 +302,24 @@ Deno.test("authenticated Click2API queue-only receipt preserves UUID correlation
       result.statusEvent.click2apiQueueId !== queueId ||
       result.statusEvent.status !== "delivered") {
     throw new Error("queue-only callback lost its authenticated identifier");
+  }
+});
+
+Deno.test("explicit malformed Click2API queue never falls back to wamid-only matching", async () => {
+  for (const queueId of ["not-a-uuid", "", null, 123]) {
+    const result = await authenticateAndParseWebhook({
+      rawBody: encoder.encode(JSON.stringify({
+        message: { queue_id: queueId, message_status: "read" },
+        response: { messages: [{ id: "wamid.synthetic-existing" }] },
+      })),
+      requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+      headerToken: "synthetic-token",
+      signatureHeader: null,
+      verifyToken: "synthetic-token",
+      appSecret: undefined,
+    });
+    if (result.ok || result.status !== 400 || result.code !== "invalid_click2api_queue_id") {
+      throw new Error("malformed queue was downgraded to a wamid match");
+    }
   }
 });
