@@ -29,6 +29,15 @@ BUNDLES = {
     "msg91-session-bridge": (18, "47c64fb7996548e59301cff7bfe2886a9e06a3bb41b0ff168676abfd8c0d5ee3"),
 }
 FIXTURES = ("910000000001", "910000000002")
+STANDARD_AUTHORIZATION = "AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP"
+DISPOSABLE_HELD_AUTHORIZATION = "AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP-WITH-HELD-PARSER"
+
+def disposable_held_parser():
+    selected = os.environ.get("QA_AUTHORIZATION") == DISPOSABLE_HELD_AUTHORIZATION
+    if selected:
+        require(bool(os.environ.get("QA_APPROVED_PARSER_BUNDLE")), "QA_PARSER_PIN_REQUIRED")
+        require(not os.environ.get("QA_HELD_BUYER_JWT"), "QA_HELD_BUYER_MODE_AMBIGUOUS")
+    return selected
 
 class Denied(Exception):
     pass
@@ -207,7 +216,8 @@ def pinned_source(relative, digest):
     require(hashlib.sha256(data).hexdigest() == digest, "CANONICAL_PROBE_SOURCE_DRIFT")
     return data.decode("utf-8")
 
-def stage_probe(run_id, proof, expiry):
+def stage_probe(run_id, proof, expiry, held_parser=False):
+    require(type(held_parser) is bool, "PROBE_LITERAL_INVALID")
     require(re.fullmatch(r"[0-9a-f]{24}", run_id) is not None and
             re.fullmatch(r"[0-9a-f]{64}", proof) is not None and type(expiry) is int, "PROBE_LITERAL_INVALID")
     snapshot_source = pinned_source("scripts/genie-qa/central-buyer-login-gateway.snapshot.txt",
@@ -232,6 +242,7 @@ def stage_probe(run_id, proof, expiry):
     template = (ROOT / "scripts/genie-qa/negative_http_probe_template.ts").read_text()
     for marker, value in (("__PROOF_SHA__", hashlib.sha256(proof.encode()).hexdigest()),
                           ("__RUN_ID__", run_id), ("__EXPIRES_MS__", str(expiry)),
+                          ("__HELD_PARSER_PROBE__", "true" if held_parser else "false"),
                           ("// __CANONICAL_CLASSIFIER__", classifier)):
         require(template.count(marker) == 1, "PROBE_TEMPLATE_DRIFT")
         template = template.replace(marker, value)
@@ -463,7 +474,7 @@ def recover_fixture(env, call, run_id):
 def report_probe_failure(action, status, body):
     stages = {"scope", "cart_line", "cart_draft", "cart_sentinel", "auth_create",
               "profile_insert", "auth_signin", "session_expiry", "buyer_authority",
-              "cart_conflict", "identity_cleanup", "provider_denial", "classification", "transport"}
+              "cart_conflict", "identity_cleanup", "provider_denial", "classification", "transport", "held_parser_denial"}
     stage = body.get("stage") if isinstance(body, dict) else None
     if not isinstance(stage, str) or stage not in stages:
         stage = "unclassified"
@@ -479,7 +490,8 @@ def full_probes(env, key):
     exact_function_set()
     run_id, proof = secrets.token_hex(12), secrets.token_hex(32)
     slug = "genie-qa-negative-" + run_id
-    files = stage_probe(run_id, proof, int(time.time() * 1000) + 12 * 60 * 1000)
+    held_parser = disposable_held_parser()
+    files = stage_probe(run_id, proof, int(time.time() * 1000) + 12 * 60 * 1000, held_parser=held_parser)
     raw, content_type = multipart(slug, files)
     deployed_id = None
     deployment_attempted = False
@@ -538,6 +550,8 @@ def full_probes(env, key):
         status, body = call({"action":"pt409"})
         expected_conflict = {"ok":False,"code":"PT409","upstream_status":409,
                              "synthetic_session":True,"cleanup_complete":True}
+        if held_parser:
+            expected_conflict["held_parser_http_status"] = 401
         if status != 409 or body != expected_conflict:
             report_probe_failure("pt409", status, body)
             raise Denied("REAL_PT409_NOT_PROVEN")
@@ -545,6 +559,8 @@ def full_probes(env, key):
         # Only the exact success contract establishes the handler completed.
         pt409_in_flight = False
         print("stale_cart_pt409: HTTP 409 / PT409 PASS", flush=True)
+        if held_parser:
+            print("QA_AUTHENTICATED_DISPOSABLE_PARSER_HOLD: HTTP 401 PASS", flush=True)
     finally:
         if deployment_attempted:
             # Retain the exact scratch endpoint whenever absence is uncertain.
@@ -626,7 +642,11 @@ def probes(env, key):
         expect(label + "_disabled_gateway_denial", "/functions/v1/buyer-login-gateway", 200,
                classify_denial, {"mode": "preflight", "channel": "mobile", "identifier": sentinel})
     require(all(checks.values()), "HTTP_ASSERTION_FAILED")
-    verify_held_parser(key)
+    if disposable_held_parser():
+        inventory()
+        exact_function_set()
+    else:
+        verify_held_parser(key)
     full_probes(env, key)
     print("ALL_TEN_NEGATIVE_HTTP_ASSERTIONS_PASSED", flush=True)
 
@@ -647,8 +667,9 @@ def main():
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and re.fullmatch(r"[0-9a-f]{40}", os.environ.get("EXPECTED_SHA", "")) is not None
             and os.environ.get("GITHUB_SHA") == os.environ.get("EXPECTED_SHA")
-            and os.environ.get("QA_AUTHORIZATION") == "AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP",
+            and os.environ.get("QA_AUTHORIZATION") in (STANDARD_AUTHORIZATION, DISPOSABLE_HELD_AUTHORIZATION),
             "WORKFLOW_SCOPE_DENIED")
+    disposable_held_parser()
     assert_exact_main()
     try:
         validate_target(os.environ.get("QA_DATABASE_URL", ""), mode="apply")
