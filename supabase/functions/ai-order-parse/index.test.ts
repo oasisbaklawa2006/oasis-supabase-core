@@ -45,7 +45,8 @@ Deno.test("actual parser handler denies an authenticated eligible unlisted buyer
         candidates: [{
           content: {
             parts: [{
-              text: '{"lines":[{"productName":"Synthetic","quantity":1,"uom":"kg"}]}',
+              text:
+                '{"lines":[{"productName":"Synthetic","quantity":1,"uom":"kg"}]}',
             }],
           },
         }],

@@ -49,7 +49,11 @@ async function requireEligibleBuyer(
 
   const client = createClient(supabaseUrl, publicKey, {
     global: { headers: { Authorization: authorization }, fetch: fetchImpl },
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
   });
   const token = authorization.slice(7);
   const { data: userData, error: userError } = await client.auth.getUser(token);
