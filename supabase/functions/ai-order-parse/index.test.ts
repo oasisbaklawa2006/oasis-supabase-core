@@ -72,7 +72,11 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   // Listing the same authenticated buyer must not bypass company eligibility.
   approved = [a, eligible];
   eligibleCompany = null;
-  const ineligible = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+  const ineligible = await handleGenieOrderRequest(
+    request(),
+    getEnv,
+    fakeFetch,
+  );
   const ineligibleResult = await ineligible.json();
   if (
     ineligible.status !== 401 || ineligibleResult.ok !== false ||
