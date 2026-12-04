@@ -193,6 +193,7 @@ jobs:
           python3 scripts/genie-qa/parser_release_inventory.py observe "$RUNNER_TEMP/qa-observed.json"
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-window-deadline"
           python3 scripts/genie-qa/parser_release_inventory.py after "$RUNNER_TEMP/qa-after.json"
+          jq -e --slurpfile before "$RUNNER_TEMP/qa-baseline.json" '.credential_approval==$before[0].credential_approval and .credential_tag==$before[0].credential_tag' "$RUNNER_TEMP/qa-after.json" >/dev/null
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
           (cd "$dir" && timeout --kill-after=10s 180s supabase --workdir "$dir" functions download ai-order-parse --project-ref "$QA_REF" --use-api)

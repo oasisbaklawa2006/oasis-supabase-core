@@ -140,6 +140,21 @@ class ParserReleaseTests(unittest.TestCase):
             with self.assertRaises(Denied):
                 smoke.verified_media(directory, hashlib.sha256(data).hexdigest())
 
+    def test_smoke_bundle_requires_exact_reviewed_pin(self):
+        identity = "12345678-1234-1234-1234-123456789abc"
+        digest = "a" * 64
+        parser = {"id": identity, "slug": "ai-order-parse", "version": 1,
+                  "status": "ACTIVE", "verify_jwt": True, "ezbr_sha256": digest}
+        inventory = {"functions": [{key: parser[key] for key in inv.FIELDS}]}
+        with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": identity + ":1:" + digest}), patch.object(inv, "snapshot", return_value=inventory), patch.object(inv, "observed_parser", return_value={"parser_present": True, "parser": parser}):
+            self.assertEqual(inv.smoke_snapshot()["parser"], parser)
+            for field, value in (("id", "wrong"), ("ezbr_sha256", "b" * 64), ("verify_jwt", False)):
+                original = parser[field]
+                parser[field] = value
+                with self.assertRaises(Denied):
+                    inv.smoke_snapshot()
+                parser[field] = original
+
     def test_observe_retains_failed_parser_metadata(self):
         with patch.object(inv, "function_inventory", return_value={"ai-order-parse": {
             "id": "a" * 36, "slug": "ai-order-parse", "status": "INACTIVE",

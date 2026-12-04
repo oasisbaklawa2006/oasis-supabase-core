@@ -90,10 +90,33 @@ def observed_parser():
     return {"project_ref": REF, "parser_present": True, "parser": identity}
 
 
+def smoke_snapshot():
+    require(REF == "skhpmltfjgqitntkmclb", "WRONG_QA_TARGET")
+    pin = os.environ.get("QA_APPROVED_PARSER_BUNDLE", "")
+    require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:1:[0-9a-f]{64}", pin) is not None,
+            "QA_PARSER_PIN_INVALID")
+    evidence = snapshot("after")
+    observed = observed_parser()
+    require(observed.get("parser_present") is True, "QA_PARSER_ABSENT")
+    parser = observed["parser"]
+    identity, _, digest = pin.split(":")
+    require(parser == {"id": identity, "slug": "ai-order-parse", "status": "ACTIVE",
+                       "version": 1, "verify_jwt": True, "ezbr_sha256": digest},
+            "QA_APPROVED_PARSER_DRIFT")
+    require(any(row == {key: parser[key] for key in FIELDS} for row in evidence["functions"]),
+            "QA_PARSER_INVENTORY_RACE")
+    return {"inventory": evidence, "parser": parser}
+
+
 def main():
     require(len(sys.argv) == 3, "INVALID_ARGUMENT_COUNT")
     phase = sys.argv[1]
-    result = observed_parser() if phase == "observe" else snapshot(phase)
+    if phase == "observe":
+        result = observed_parser()
+    elif phase == "smoke":
+        result = smoke_snapshot()
+    else:
+        result = snapshot(phase)
     Path(sys.argv[2]).write_text(json.dumps(result, sort_keys=True) + "\n",
                                  encoding="utf-8")
     print("QA_PARSER_INVENTORY_PASS:" + phase)
