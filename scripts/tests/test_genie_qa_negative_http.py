@@ -30,9 +30,9 @@ class TransportTests(unittest.TestCase):
                     t.inventory()
 
     def test_inventory_exact_repin_and_field_denials(self):
-        expected = {"msg91-otp": (19, "47b2b980f89ec5a813dc72e5c4de29128dfb1b4a457ee56d57a3eed3cd5c034f"),
-                    "buyer-login-gateway": (11, "ebb2a2615f9045e2a71b9a9a0c9e1cba7e503523da1812643e7791e1b3dc0398"),
-                    "msg91-session-bridge": (17, "47c64fb7996548e59301cff7bfe2886a9e06a3bb41b0ff168676abfd8c0d5ee3")}
+        expected = {"msg91-otp": (20, "47b2b980f89ec5a813dc72e5c4de29128dfb1b4a457ee56d57a3eed3cd5c034f"),
+                    "buyer-login-gateway": (12, "ebb2a2615f9045e2a71b9a9a0c9e1cba7e503523da1812643e7791e1b3dc0398"),
+                    "msg91-session-bridge": (18, "47c64fb7996548e59301cff7bfe2886a9e06a3bb41b0ff168676abfd8c0d5ee3")}
         self.assertEqual(t.BUNDLES, expected)
         metadata = {slug: {"slug": slug, "version": version, "ezbr_sha256": digest,
                           "status": "ACTIVE", "verify_jwt": False}

@@ -24,9 +24,9 @@ ROOT = Path(__file__).resolve().parents[2]
 BASELINE = "5a0094bb85895a2f1f510b9adbc99fa152ccf0cb887f5e46790ddff194c662f5"
 CAS_HASH = "81991606ba607a1e41553988e288c32e56112859c9127d2e9bcdf9463d5b1d25"
 BUNDLES = {
-    "msg91-otp": (19, "47b2b980f89ec5a813dc72e5c4de29128dfb1b4a457ee56d57a3eed3cd5c034f"),
-    "buyer-login-gateway": (11, "ebb2a2615f9045e2a71b9a9a0c9e1cba7e503523da1812643e7791e1b3dc0398"),
-    "msg91-session-bridge": (17, "47c64fb7996548e59301cff7bfe2886a9e06a3bb41b0ff168676abfd8c0d5ee3"),
+    "msg91-otp": (20, "47b2b980f89ec5a813dc72e5c4de29128dfb1b4a457ee56d57a3eed3cd5c034f"),
+    "buyer-login-gateway": (12, "ebb2a2615f9045e2a71b9a9a0c9e1cba7e503523da1812643e7791e1b3dc0398"),
+    "msg91-session-bridge": (18, "47c64fb7996548e59301cff7bfe2886a9e06a3bb41b0ff168676abfd8c0d5ee3"),
 }
 FIXTURES = ("910000000001", "910000000002")
 
