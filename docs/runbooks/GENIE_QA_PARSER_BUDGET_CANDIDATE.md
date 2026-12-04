@@ -1,0 +1,9 @@
+# Genie QA atomic smoke budget — source candidate
+
+Frozen main f9f097bda5a46e68b327c24c61ab7c56aca912c2; Core #495 design approval 7424954480. Do not merge or deploy before separately reviewed QA v2 upgrade, rollback, session lifecycle and provisioning. Existing v1 remains deployed and held. This is not live authorization.
+
+* Private singleton run binds two distinct synthetic buyers/companies, exact expiry and six one-shot caller/payload slots. Slot 2 is buyer B; other five buyer A. SHA-256 covers exact UTF-8 JSON transmitted by the smoke script (including whitespace); provisioning must use the identical serializer.
+* Only service_role may execute the narrow reservation RPC, with no direct schema or table access. An atomic update reserves one slot across workers. Three possible provider attempts are burned before any provider call, without refund on failure or timeout. Six slots mean at most 18 attempts through this parser while reviewed ledger and key custody are intact, not an exact rupee guarantee.
+* QA authenticates and authorizes before parsing; invalid evidence spends nothing. Missing/mismatched/expired/replayed/unavailable reservations fail closed. Every upstream attempt rechecks expiry, exact destination, count and denies redirects. Production path remains unchanged. Unknown targets deny.
+* SQL intentionally outside canonical migrations. Local CI exercises ACL, concurrency, exhaustion and expiry. No live credentials or hosted SQL.
+* Remaining: exact v1 backup/readback, protected QA v2 upgrade and rollback workflow, reviewed noncanonical schema delta, updated bundle pin and re-certification, genuine disposable three-session lifecycle and fixture digest provisioning, exact cleanup, independent fixture/key custody and spending review. Never use v1 first-deployment or v1 smoke lanes to upgrade this candidate. No production access, original phone session mutation, Gemini request, deployment, or provider activation authorized.
