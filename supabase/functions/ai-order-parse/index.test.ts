@@ -20,6 +20,7 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   let providerStatus = 200;
   let revokeDuringProvider = false;
   let accessActive = true;
+  let reservationBindingValid = false;
   const getEnv = (name: string): string | undefined => {
     if (name === "SUPABASE_URL") return qa;
     if (name === "SUPABASE_ANON_KEY") return "synthetic-publishable-fixture";
@@ -54,12 +55,12 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     if (url === qa + "/rest/v1/rpc/genie_qa_reserve_parser_request_v1") {
       reservations += 1;
       const payload = JSON.parse(String(init?.body));
-      if (
-        payload.p_user_id !== eligible || payload.p_company_id !== company ||
-        payload.p_run_id !== company || payload.p_expires_at !== expiry ||
-        !/^[0-9a-f]{64}$/.test(payload.p_request_sha256) ||
-        init?.redirect !== "error"
-      ) throw new Error("wrong reservation binding");
+      reservationBindingValid = payload.p_user_id === eligible &&
+        payload.p_company_id === company && payload.p_run_id === company &&
+        payload.p_expires_at === expiry &&
+        /^[0-9a-f]{64}$/.test(payload.p_request_sha256) &&
+        init?.redirect === "error";
+      if (!reservationBindingValid) throw new Error("wrong reservation binding");
       return Promise.resolve(Response.json(reserve));
     }
     if (url.startsWith("https://generativelanguage.googleapis.com/")) {
@@ -118,7 +119,18 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     allowed.status !== 200 || result.ok !== true ||
     Number(authCalls) !== 3 || Number(companyCalls) !== 2 ||
     Number(providerCalls) !== 1 || Number(reservations) !== 1
-  ) throw new Error("eligible positive control did not reach provider");
+  ) {
+    throw new Error(
+      "eligible positive control failed: " + JSON.stringify({
+        status: allowed.status,
+        authCalls,
+        companyCalls,
+        providerCalls,
+        reservations,
+        reservationBindingValid,
+      }),
+    );
+  }
 
   reserve = false;
   const exhausted = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
