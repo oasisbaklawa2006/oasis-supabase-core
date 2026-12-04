@@ -66,7 +66,7 @@ def snapshot(phase):
         validate_existing(slug, rows[slug], version, digest)
     if phase == "after":
         validate_parser(rows["ai-order-parse"])
-    return {"project_ref": REF, "gemini_secret_name_present": True, "credential_approval": approval,
+    return {"project_ref": REF, "credential_approval": approval,
             "functions": [{key: rows[slug].get(key) for key in FIELDS}
                           for slug in sorted(expected)]}
 

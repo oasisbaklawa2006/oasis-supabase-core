@@ -27,7 +27,11 @@ class ParserReleaseTests(unittest.TestCase):
         env = {"QA_GEMINI_APPROVAL_REFERENCE": reference, "APPROVAL_REFERENCE": reference,
                "QA_GEMINI_APPROVED_DIGEST": digest}
         with patch.dict(os.environ, env), patch.object(inv, "management", return_value=[{"name": "GEMINI_API_KEY", "digest": digest}]), patch.object(inv, "function_inventory", return_value=rows):
-            self.assertEqual(len(inv.snapshot("before")["functions"]), 3)
+            evidence = inv.snapshot("before")
+            self.assertEqual(len(evidence["functions"]), 3)
+            self.assertEqual(set(evidence), {"project_ref", "credential_approval", "functions"})
+            self.assertEqual(evidence["credential_approval"], reference)
+            self.assertNotIn(digest, str(evidence))
             rows["ai-order-parse"] = {"slug": "ai-order-parse", "version": 1,
                                       "status": "ACTIVE", "verify_jwt": True,
                                       "ezbr_sha256": "a" * 64}
