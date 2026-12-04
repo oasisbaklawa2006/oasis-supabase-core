@@ -15,8 +15,8 @@ import {
 import { resolveSupabasePublicKey } from "../_shared/catalogueAiCopy.ts";
 import {
   buildGeminiRequest,
-  GEMINI_GENERATE_CONTENT_URL,
   callGeminiGenerateContent,
+  GEMINI_GENERATE_CONTENT_URL,
   type GeminiPart,
   inlineMediaPart,
   textPart,
@@ -192,7 +192,9 @@ export async function handleGenieOrderRequest(
         throw new Error("QA request exceeds approved size");
       }
       input = parseGenieOrderRequest(
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawEvidence)),
+        JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(rawEvidence),
+        ),
       );
     } else {
       input = parseGenieOrderRequest(await req.json());

@@ -29,7 +29,9 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
         : undefined;
     }
     if (name === "GEMINI_API_KEY") return "synthetic-provider-fixture";
-    if (name === "SUPABASE_SERVICE_ROLE_KEY") return "synthetic-service-fixture";
+    if (name === "SUPABASE_SERVICE_ROLE_KEY") {
+      return "synthetic-service-fixture";
+    }
     if (name === "GENIE_QA_SMOKE_RUN_ID") return company;
   };
   const fakeFetch: typeof fetch = (input, init) => {
@@ -136,7 +138,11 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   reserve = true;
   providerStatus = 503;
   revokeDuringProvider = true;
-  const interrupted = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+  const interrupted = await handleGenieOrderRequest(
+    request(),
+    getEnv,
+    fakeFetch,
+  );
   if (interrupted.status !== 502 || Number(providerCalls) !== 2) {
     throw new Error("revoked window allowed a provider retry");
   }

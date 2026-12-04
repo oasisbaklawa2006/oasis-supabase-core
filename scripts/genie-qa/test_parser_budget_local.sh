@@ -16,7 +16,7 @@ CREATE ROLE service_role NOLOGIN;
 SQL
 pg < scripts/genie-qa/parser_budget_candidate.sql
 pg <<'SQL'
-INSERT INTO genie_qa_parser_budget.window
+INSERT INTO genie_qa_parser_budget.run_window
 (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)
 VALUES ('00000000-0000-4000-8000-000000000001',clock_timestamp()-interval '1 minute',
 date_trunc('second',clock_timestamp())+interval '30 minutes',
@@ -29,8 +29,8 @@ BEGIN
     OR has_schema_privilege('authenticated','genie_qa_parser_budget','USAGE')
     OR has_function_privilege('anon','public.genie_qa_reserve_parser_request_v1(uuid,uuid,uuid,text,timestamptz)','EXECUTE')
     OR has_function_privilege('authenticated','public.genie_qa_reserve_parser_request_v1(uuid,uuid,uuid,text,timestamptz)','EXECUTE')
-    OR has_table_privilege('service_role','genie_qa_parser_budget.window','INSERT,DELETE,TRUNCATE')
-    OR has_column_privilege('service_role','genie_qa_parser_budget.window','expires_at','UPDATE')
+    OR has_table_privilege('service_role','genie_qa_parser_budget.run_window','INSERT,DELETE,TRUNCATE')
+    OR has_column_privilege('service_role','genie_qa_parser_budget.run_window','expires_at','UPDATE')
   THEN RAISE EXCEPTION 'unexpected role grants'; END IF;
 END $$;
 SQL
@@ -40,7 +40,7 @@ probe() {
     '00000000-0000-4000-8000-000000000001',
     '00000000-0000-4000-8000-00000000000$1',
     '00000000-0000-4000-8000-00000000000$2',
-    repeat('$3',64),(SELECT expires_at FROM genie_qa_parser_budget.window));"
+    repeat('$3',64),(SELECT expires_at FROM genie_qa_parser_budget.run_window));"
 }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"; sudo -u postgres dropdb "$db"' EXIT
@@ -55,11 +55,11 @@ test "$(probe 3 5 a)" = t
 for digest in b c d e; do test "$(probe 2 4 "$digest")" = t; done
 for digest in a b c d e; do test "$(probe 2 4 "$digest")" = f; done
 test "$(probe 3 5 a)" = f
-test "$(pg -Atq -c 'SELECT reserved_mask FROM genie_qa_parser_budget.window')" = 63
-# Do not reset the mask. Expiry also denies a fresh (previously unused) slot
-# in a separate offline fixture, by replacing the row as its test owner.
+test "$(pg -Atq -c 'SELECT reserved_mask FROM genie_qa_parser_budget.run_window')" = 63
+# In this disposable local database only, replace the window state to test
+# expiry with a previously unused slot. Runtime service role cannot seed rows.
 pg -q <<'SQL'
-UPDATE genie_qa_parser_budget.window SET issued_at=clock_timestamp()-interval '2 minutes',
+UPDATE genie_qa_parser_budget.run_window SET issued_at=clock_timestamp()-interval '2 minutes',
   expires_at=clock_timestamp()-interval '1 minute', reserved_mask=0;
 SQL
 test "$(probe 2 4 a)" = f

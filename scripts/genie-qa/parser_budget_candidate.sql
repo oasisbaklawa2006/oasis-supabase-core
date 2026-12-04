@@ -7,7 +7,7 @@ GRANT USAGE ON SCHEMA genie_qa_parser_budget TO service_role;
 
 -- One immutable run, five distinct raw-body digests, six user-bound slots.
 -- Only the mask can be changed by the server role; no insert/delete/refund RPC.
-CREATE TABLE genie_qa_parser_budget.window (
+CREATE TABLE genie_qa_parser_budget.run_window (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   run_id uuid NOT NULL UNIQUE,
   issued_at timestamptz NOT NULL,
@@ -28,10 +28,10 @@ CREATE TABLE genie_qa_parser_budget.window (
     AND png_sha NOT IN (pdf_sha,wav_sha,xlsx_sha)
     AND pdf_sha NOT IN (wav_sha,xlsx_sha) AND wav_sha <> xlsx_sha)
 );
-ALTER TABLE genie_qa_parser_budget.window ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON genie_qa_parser_budget.window FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT, UPDATE (reserved_mask) ON genie_qa_parser_budget.window TO service_role;
-CREATE POLICY budget_server_only ON genie_qa_parser_budget.window
+ALTER TABLE genie_qa_parser_budget.run_window ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON genie_qa_parser_budget.run_window FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, UPDATE (reserved_mask) ON genie_qa_parser_budget.run_window TO service_role;
+CREATE POLICY budget_server_only ON genie_qa_parser_budget.run_window
   FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 CREATE FUNCTION public.genie_qa_reserve_parser_request_v1(
@@ -44,13 +44,13 @@ SET search_path = ''
 SET lock_timeout = '2s'
 AS $body$
 DECLARE
-  w genie_qa_parser_budget.window%ROWTYPE;
+  w genie_qa_parser_budget.run_window%ROWTYPE;
   slot integer;
 BEGIN
   IF current_user <> 'service_role' THEN RETURN false; END IF;
   IF p_run_id IS NULL OR p_user_id IS NULL OR p_company_id IS NULL
      OR p_request_sha256 IS NULL OR p_expires_at IS NULL THEN RETURN false; END IF;
-  SELECT * INTO w FROM genie_qa_parser_budget.window
+  SELECT * INTO w FROM genie_qa_parser_budget.run_window
     WHERE singleton = true AND run_id = p_run_id FOR UPDATE;
   IF NOT FOUND OR w.expires_at <> p_expires_at
      OR clock_timestamp() < w.issued_at
@@ -64,7 +64,7 @@ BEGIN
   ELSE RETURN false;
   END IF;
   IF slot = 0 OR (w.reserved_mask & slot) <> 0 THEN RETURN false; END IF;
-  UPDATE genie_qa_parser_budget.window SET reserved_mask = w.reserved_mask | slot
+  UPDATE genie_qa_parser_budget.run_window SET reserved_mask = w.reserved_mask | slot
     WHERE singleton = true AND run_id = p_run_id
       AND expires_at > clock_timestamp();
   RETURN FOUND;
