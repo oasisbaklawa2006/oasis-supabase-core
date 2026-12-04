@@ -307,4 +307,51 @@ cp "$loose_v175_rollback_fixture" "$loose_v179_rollback_fixture"
 expect_validator_failure "v179 rollback cannot tolerate older unsigned POST profile" \
   reject_regex "$loose_v179_rollback_fixture" 'app_secret_not_configured' "forbidden unsigned status profile"
 
+# Exercise the actual protected workflow, including extra bad steps alongside valid ones.
+validate_v179_rollback_guards "$rollback_v179_workflow"
+duplicate_diagnostics="$fixture_dir/duplicate-diagnostics.yml"
+cp "$rollback_v179_workflow" "$duplicate_diagnostics"
+cat >>"$duplicate_diagnostics" <<'YAML'
+
+      - name: Upload rollback failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: whatsapp-webhook-production-rollback-failure-extra
+          path: live-function-after-rollback.json
+YAML
+expect_validator_failure "additional ungated failure diagnostics upload" \
+  validate_v179_rollback_guards "$duplicate_diagnostics"
+
+ungated_diagnostics="$fixture_dir/ungated-diagnostics.yml"
+sed "s/if: failure() \&\& steps.failure_scan.outcome == 'success'/if: failure()/" \
+  "$rollback_v179_workflow" >"$ungated_diagnostics"
+expect_validator_failure "sole failure diagnostics upload without scan" \
+  validate_v179_rollback_guards "$ungated_diagnostics"
+
+# Insert the old multiline latest-run request without removing the valid attempt-specific request.
+legacy_attempt="$fixture_dir/legacy-attempt.yml"
+python3 - "$rollback_v179_workflow" "$legacy_attempt" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+anchor = '          jq -e             --arg expected_sha "$SOURCE_RELEASE_SHA"'
+assert source.count(anchor) == 1
+old = (
+    '          curl -fsS \\\n'
+    '            -H "Authorization: Bearer $GH_TOKEN" \\\n'
+    '            "$api" \\\n'
+    '            -o source-release-run.json\n\n'
+)
+Path(sys.argv[2]).write_text(source.replace(anchor, old + anchor))
+PY
+expect_validator_failure "latest-run request alongside requested-attempt request" \
+  validate_v179_rollback_guards "$legacy_attempt"
+
+latest_only="$fixture_dir/latest-only.yml"
+sed 's|"$api/attempts/$SOURCE_RUN_ATTEMPT"|"$api"|' "$rollback_v179_workflow" >"$latest_only"
+expect_validator_failure "latest-run request instead of requested-attempt request" \
+  validate_v179_rollback_guards "$latest_only"
+
 echo "WhatsApp webhook production release governance regression passed."

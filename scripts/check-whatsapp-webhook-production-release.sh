@@ -85,6 +85,56 @@ reject_regex() {
   fi
 }
 
+# Parse real YAML steps rather than matching unrelated lines across the workflow.
+validate_v179_rollback_guards() {
+  local file="$1"
+  ruby -ryaml -rshellwords - "$file" <<'RUBY' || fail "invalid v179 rollback fetch or diagnostics guard in $file"
+workflow = YAML.safe_load(File.read(ARGV.fetch(0)), aliases: false)
+jobs = workflow.fetch("jobs")
+rollback_steps = jobs.fetch("rollback").fetch("steps")
+all_steps = jobs.values.flat_map { |job| job.fetch("steps", []) }
+uploads = rollback_steps.select { |step| step.fetch("uses", "").start_with?("actions/upload-artifact@") }
+verified = uploads.select { |step| step.fetch("with").fetch("name").start_with?("whatsapp-webhook-production-rollback-result-") }
+diagnostics = uploads.select { |step| step.fetch("with").fetch("name").start_with?("whatsapp-webhook-production-rollback-failure-") }
+abort "unexpected rollback artifact upload" unless uploads.length == 2 && verified.length == 1 && diagnostics.length == 1
+abort "verified upload must remain success-only" if verified.first.key?("if")
+scan_steps = rollback_steps.select { |step| step["id"] == "failure_scan" }
+abort "missing or duplicate failure scan" unless scan_steps.length == 1 && scan_steps.first["if"] == "failure()"
+scan = scan_steps.first
+diagnostics.each do |step|
+  abort "diagnostics upload must depend on its preceding scan" unless step["if"] == "failure() && steps.failure_scan.outcome == 'success'" &&
+    rollback_steps.index(scan) < rollback_steps.index(step)
+end
+all_steps.each do |step|
+  next unless step.fetch("uses", "").start_with?("actions/upload-artifact@")
+  artifact = step.fetch("with").fetch("name")
+  if artifact.start_with?("whatsapp-webhook-production-rollback-failure-") || step.fetch("name", "").include?("Upload rollback failure diagnostics")
+    abort "unexpected diagnostics upload outside approved step" unless diagnostics.any? { |approved| approved.equal?(step) }
+  end
+end
+
+source_steps = jobs.fetch("preflight").fetch("steps").select { |step| step["id"] == "artifact" }
+abort "missing or duplicate source verification step" unless source_steps.length == 1
+source_step = source_steps.first
+source_fetches = all_steps.flat_map do |step|
+  step.fetch("run", "").gsub(/\\\r?\n/, " ").lines.filter_map do |line|
+    next if line.lstrip.start_with?("#")
+    next unless line.match?(/\bcurl\b/) && line.include?("source-release-run.json")
+    [step, Shellwords.split(line)]
+  end
+end
+expected = ["curl", "-fsS", "-H", "Authorization: Bearer $GH_TOKEN", "-H",
+            "Accept: application/vnd.github+json", "$api/attempts/$SOURCE_RUN_ATTEMPT",
+            "-o", "source-release-run.json"]
+abort "source run must be fetched exactly once for requested attempt" unless source_fetches.length == 1 &&
+  source_fetches.first.first.equal?(source_step) && source_fetches.first.last == expected
+run = source_step.fetch("run").gsub(/\\\r?\n/, " ")
+abort "source attempt binding missing" unless run.include?('api="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID"') &&
+  run.include?('--argjson expected_attempt "$SOURCE_RUN_ATTEMPT"') &&
+  run.match?(/\.run_attempt\s*==\s*\$expected_attempt'\s+source-release-run\.json\s*>\/dev\/null/)
+RUBY
+}
+
 validate_workflow_on_triggers() {
   local file="$1"
   awk '
@@ -707,8 +757,7 @@ require_contains "$rollback_v179" '"$api/attempts/$SOURCE_RUN_ATTEMPT"' "v179 re
 require_contains "$rollback_v179" '.conclusion == "cancelled"' "v179 recovery from a cancelled source run"
 require_contains "$rollback_v179" 'id: failure_scan' "v179 failure diagnostics credential scan step"
 require_contains "$rollback_v179" "if: failure() && steps.failure_scan.outcome == 'success'" "v179 failure upload gated on a clean credential scan"
-reject_regex "$rollback_v179" 'Upload rollback failure diagnostics[[:space:]]*\n[[:space:]]*if: failure\(\)[[:space:]]*\n' "v179 ungated failure diagnostics upload"
-reject_regex "$rollback_v179" 'run_attempt == \$expected_attempt.*source-release-run\.json.*actions/runs/\$SOURCE_RUN_ID"[[:space:]]+-o' "v179 latest-attempt-only source validation"
+validate_v179_rollback_guards "$rollback_v179"
 require_contains "$rollback_v179" 'source_run_attempt:' "v179 source release attempt input"
 require_contains "$rollback_v179" 'source_release_sha:' "v179 source release SHA input"
 require_contains "$rollback_v179" '.path == ".github/workflows/whatsapp-webhook-production-release.yml"' "v179 forward workflow identity binding"
