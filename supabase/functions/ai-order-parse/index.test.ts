@@ -27,7 +27,9 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     }
     if (name === "GEMINI_API_KEY") return "synthetic-provider-fixture";
     if (name === "GENIE_QA_PARSER_BUDGET_RUN") return budgetRun;
-    if (name === "SUPABASE_SERVICE_ROLE_KEY") return "synthetic-service-fixture";
+    if (name === "SUPABASE_SERVICE_ROLE_KEY") {
+      return "synthetic-service-fixture";
+    }
   };
   const fakeFetch: typeof fetch = (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
