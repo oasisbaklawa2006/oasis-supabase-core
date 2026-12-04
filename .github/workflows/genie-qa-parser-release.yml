@@ -77,8 +77,6 @@ jobs:
     timeout-minutes: 30
     environment: genie-qa-bootstrap
     env:
-      SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
-      GH_TOKEN: ${{ github.token }}
       DEPLOY_REQUESTED: ${{ inputs.deploy }}
       PRIOR_RUN: ${{ inputs.approved_preflight_run_id }}
       PRIOR_ARTIFACT: ${{ inputs.approved_preflight_artifact_id }}
@@ -95,6 +93,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-psycopg2
       - name: Exact target, reviewed reference, provider name and immutable baseline
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           umask 077
@@ -131,6 +132,7 @@ jobs:
           run-id: ${{ inputs.approved_preflight_run_id }}
           github-token: ${{ github.token }}
           path: reviewed-preflight
+          merge-multiple: true
       - name: Compare reviewed evidence with current source and state
         if: inputs.deploy == true
         run: |
@@ -140,6 +142,9 @@ jobs:
           done
       - name: Deploy only the named QA parser
         if: inputs.deploy == true
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$QA_REF" = skhpmltfjgqitntkmclb
@@ -150,6 +155,8 @@ jobs:
           supabase functions deploy ai-order-parse --project-ref "$QA_REF" --use-api
       - name: Verify deployed closure and preserved functions
         if: inputs.deploy == true
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
         run: |
           set -euo pipefail
           python3 scripts/genie-qa/parser_release_inventory.py after "$RUNNER_TEMP/qa-after.json"
@@ -180,7 +187,7 @@ jobs:
             ${{ runner.temp }}/qa-state-before.json
           if-no-files-found: error
       - name: Record sanitized deployment evidence
-        if: inputs.deploy == true
+        if: always() && inputs.deploy == true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: genie-qa-parser-${{ github.sha }}-${{ github.run_attempt }}

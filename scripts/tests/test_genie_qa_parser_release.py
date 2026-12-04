@@ -43,6 +43,15 @@ class ParserReleaseTests(unittest.TestCase):
         with self.assertRaises(Denied):
             smoke.verify_response(401, {"ok": True, "lines": [line]}, 401, None, "deny")
 
+    def test_release_artifact_and_shared_dependency_guards(self):
+        root = Path(__file__).resolve().parents[2]
+        release = (root / ".github/workflows/genie-qa-parser-release.yml").read_text(encoding="utf-8")
+        offline = (root / ".github/workflows/genie-qa-parser-offline.yml").read_text(encoding="utf-8")
+        self.assertIn("path: reviewed-preflight\n          merge-multiple: true", release)
+        self.assertIn("name: Record sanitized deployment evidence\n        if: always() && inputs.deploy == true", release)
+        for dependency in ("negative_http_transport.py", "verify_qa_target.py", "forward_preservation.sql"):
+            self.assertIn("scripts/genie-qa/" + dependency, offline)
+
     def test_distinct_company_scope(self):
         with patch.object(smoke, "identity", side_effect=[("a", "company"), ("b", "company"), ("c", None)]):
             with self.assertRaises(Denied):

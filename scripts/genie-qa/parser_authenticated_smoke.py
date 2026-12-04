@@ -84,7 +84,13 @@ def media_request(name, mode, mime, data):
 
 
 def verified_media(directory):
-    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    directory = directory.resolve(strict=True)
+    manifest_path = directory / "manifest.json"
+    require(manifest_path.is_file() and not manifest_path.is_symlink(), "FIXTURE_MANIFEST_INVALID")
+    with manifest_path.open("rb") as handle:
+        manifest_bytes = handle.read(4097)
+    require(len(manifest_bytes) <= 4096, "FIXTURE_MANIFEST_TOO_LARGE")
+    manifest = json.loads(manifest_bytes)
     require(isinstance(manifest, dict) and set(manifest) == {row[0] for row in MEDIA},
             "FIXTURE_MANIFEST_INVALID")
     cases = []
@@ -92,7 +98,9 @@ def verified_media(directory):
         path = directory / name
         require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 1048576,
                 "FIXTURE_INVALID:" + name)
-        data = path.read_bytes()
+        with path.open("rb") as handle:
+            data = handle.read(1048577)
+        require(0 < len(data) <= 1048576, "FIXTURE_INVALID:" + name)
         require(hashlib.sha256(data).hexdigest() == manifest[name],
                 "FIXTURE_DIGEST_MISMATCH:" + name)
         cases.append((name, media_request(name, mode, mime, data)))

@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'scripts/genie-qa/parser_*.py'
+      - 'scripts/genie-qa/negative_http_transport.py'
+      - 'scripts/genie-qa/verify_qa_target.py'
+      - 'scripts/genie-qa/forward_preservation.sql'
       - 'scripts/tests/test_genie_qa_parser_release.py'
       - '.github/workflows/genie-qa-parser*.yml'
   workflow_dispatch:
