@@ -77,6 +77,7 @@ jobs:
           python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/parser-manifest.json"
           jq -e '.function=="ai-order-parse" and .fileCount==6 and ([.files[].path]|sort)==["_shared/catalogueAiCopy.ts","_shared/geminiProvider.ts","_shared/genieOrderParse.ts","_shared/genieSpreadsheetText.ts","_shared/integrationRetryContract.ts","ai-order-parse/index.ts"]' "$RUNNER_TEMP/parser-manifest.json" >/dev/null
   qa-release:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -87,6 +88,8 @@ jobs:
       PRIOR_RUN: ${{ inputs.approved_preflight_run_id }}
       PRIOR_ARTIFACT: ${{ inputs.approved_preflight_artifact_id }}
     steps:
+      - name: Record release job start
+        run: date +%s > "$RUNNER_TEMP/qa-job-start"
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
@@ -153,6 +156,18 @@ jobs:
           for file in qa-baseline.json parser-manifest.json qa-state-before.json; do
             cmp "reviewed-preflight/$file" "$RUNNER_TEMP/$file"
           done
+      - name: Record possible deployment attempt before any write
+        if: inputs.deploy == true
+        run: |
+          set -euo pipefail
+          printf 'write_possible_after_final_guards\n' > "$RUNNER_TEMP/qa-deploy-intent"
+      - name: Preserve durable pre-write marker
+        if: inputs.deploy == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-parser-write-intent-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-deploy-intent
+          if-no-files-found: error
       - name: Deploy only the named QA parser
         id: deploy_parser
         if: inputs.deploy == true
@@ -174,8 +189,15 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py
           python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-immediate.json"
           cmp "$RUNNER_TEMP/qa-baseline.json" "$RUNNER_TEMP/qa-immediate.json"
+          # Fail closed if slow setup has consumed the job's readback reserve.
+          start="$(cat "$RUNNER_TEMP/qa-job-start")"
+          [[ "$start" =~ ^[0-9]+$ ]]
+          elapsed="$(( $(date +%s) - start ))"
+          test "$elapsed" -ge 0 && test "$elapsed" -le 600
+          test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
           # Reserve the full bounded deploy/readback budget immediately before the write.
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --min-seconds 900 --deadline-file "$RUNNER_TEMP/qa-window-deadline"
+          test "$(( $(date +%s) - start ))" -le 600
           printf 'deploy_attempted\n' > "$RUNNER_TEMP/qa-deploy-attempted"
           timeout --kill-after=10s 240s supabase functions deploy ai-order-parse --project-ref "$QA_REF" --use-api
       - name: Verify deployed closure and preserved functions
@@ -220,7 +242,8 @@ jobs:
           set -euo pipefail
           test -s "$RUNNER_TEMP/qa-window-deadline"
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-window-deadline"
-          echo "QA named function deployed; exact source closure, JWT, protected state and writer deadline verified. Runtime smoke remains separate." >> "$GITHUB_STEP_SUMMARY"
+          test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+          echo "QA named function deployed in server-held state; exact source closure, JWT, protected state and writer deadline verified. Runtime smoke remains separate." >> "$GITHUB_STEP_SUMMARY"
       - name: Record sanitized preflight evidence
         if: inputs.deploy == false
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -239,6 +262,7 @@ jobs:
           path: |
             ${{ runner.temp }}/qa-baseline.json
             ${{ runner.temp }}/parser-manifest.json
+            ${{ runner.temp }}/qa-deploy-intent
             ${{ runner.temp }}/qa-deploy-attempted
             ${{ runner.temp }}/qa-window-deadline
             ${{ runner.temp }}/qa-final-inventory.json

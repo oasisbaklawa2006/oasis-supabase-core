@@ -20,9 +20,11 @@ def validate(comment, env, now, min_seconds=0):
     body = comment.get("body")
     require(isinstance(body, str), "WINDOW_BODY_INVALID")
     lines = body.splitlines()
-    for line in ("QA-PARSER-EXCLUSIVE-WINDOW", "release_sha=" + env["RELEASE_SHA"],
-                 "preflight_run=" + env["PRIOR_RUN"]):
-        require(lines.count(line) == 1, "WINDOW_BINDING_INVALID")
+    require(lines.count("QA-PARSER-EXCLUSIVE-WINDOW") == 1, "WINDOW_BINDING_INVALID")
+    require(lines.count("MAIN-MERGE-FREEZE") == 1, "WINDOW_MERGE_FREEZE_REQUIRED")
+    for prefix, value in (("release_sha=", env["RELEASE_SHA"]), ("preflight_run=", env["PRIOR_RUN"])):
+        bindings = [line for line in lines if line.startswith(prefix)]
+        require(bindings == [prefix + value], "WINDOW_BINDING_INVALID")
     expiry = [line.removeprefix("expires_at=") for line in lines if line.startswith("expires_at=")]
     require(len(expiry) == 1 and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", expiry[0]) is not None,
             "WINDOW_EXPIRY_INVALID")

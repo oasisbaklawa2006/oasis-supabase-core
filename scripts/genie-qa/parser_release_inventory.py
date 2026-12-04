@@ -30,7 +30,8 @@ def approved_credential(rows):
     require(approval == os.environ.get("APPROVAL_REFERENCE"), "QA_GEMINI_APPROVAL_MISMATCH")
     expected = os.environ.get("QA_GEMINI_APPROVED_DIGEST", "")
     require(re.fullmatch(r"[0-9a-f]{64}", expected) is not None, "QA_GEMINI_DIGEST_MISSING")
-    actual = next(row.get("digest") for row in rows if row["name"] == "GEMINI_API_KEY")
+    # Management API v1 names its SHA-256 secret digest field `value`.
+    actual = next(row.get("value") for row in rows if row["name"] == "GEMINI_API_KEY")
     require(isinstance(actual, str) and hmac.compare_digest(actual, expected),
             "QA_GEMINI_CREDENTIAL_DRIFT")
     tag_key = os.environ.get("QA_CREDENTIAL_TAG_KEY", "")
@@ -49,6 +50,9 @@ def validate_existing(slug, row, version, digest):
 
 
 def validate_parser(row):
+    require(isinstance(row.get("id"), str) and
+            re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["id"]) is not None,
+            "PARSER_ID_INVALID")
     require(row.get("status") == "ACTIVE", "PARSER_STATUS_INVALID")
     require(row.get("verify_jwt") is True, "PARSER_JWT_INVALID")
     require(type(row.get("version")) is int and row["version"] == 1,
@@ -59,19 +63,32 @@ def validate_parser(row):
 
 def snapshot(phase):
     require(REF == "skhpmltfjgqitntkmclb", "WRONG_QA_TARGET")
-    require(phase in ("before", "after"), "INVALID_PHASE")
-    approval, credential_tag = approved_credential(management("secrets"))
+    require(phase in ("before", "after", "smoke"), "INVALID_PHASE")
+    entries = management("secrets")
+    approval, credential_tag = approved_credential(entries)
+    access = [row.get("value") for row in entries if row["name"] == "GENIE_QA_PARSER_ACCESS"]
+    if phase == "smoke":
+        approved_tag = os.environ.get("QA_APPROVED_CREDENTIAL_TAG", "")
+        require(re.fullmatch(r"[0-9a-f]{64}", approved_tag) is not None and
+                hmac.compare_digest(credential_tag, approved_tag), "QA_PREFLIGHT_TAG_DRIFT")
+        approved_access = os.environ.get("QA_APPROVED_ACCESS_DIGEST", "")
+        require(re.fullmatch(r"[0-9a-f]{64}", approved_access) is not None and
+                len(access) == 1 and isinstance(access[0], str) and
+                hmac.compare_digest(access[0], approved_access), "QA_PARSER_ACCESS_DRIFT")
+    else:
+        require(not access, "QA_PARSER_MUST_REMAIN_HELD")
     rows = function_inventory()
     expected = set(BUNDLES)
-    if phase == "after":
+    if phase in ("after", "smoke"):
         expected.add("ai-order-parse")
     require(set(rows) == expected, "QA_FUNCTION_INVENTORY_DRIFT")
     for slug, (version, digest) in BUNDLES.items():
         validate_existing(slug, rows[slug], version, digest)
-    if phase == "after":
+    if phase in ("after", "smoke"):
         validate_parser(rows["ai-order-parse"])
     return {"project_ref": REF, "credential_approval": approval, "credential_tag": credential_tag,
-            "functions": [{key: rows[slug].get(key) for key in FIELDS}
+            "functions": [{key: rows[slug].get(key) for key in
+                           (FIELDS + ("id",) if slug == "ai-order-parse" else FIELDS)}
                           for slug in sorted(expected)]}
 
 
@@ -95,16 +112,14 @@ def smoke_snapshot():
     pin = os.environ.get("QA_APPROVED_PARSER_BUNDLE", "")
     require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:1:[0-9a-f]{64}", pin) is not None,
             "QA_PARSER_PIN_INVALID")
-    evidence = snapshot("after")
-    observed = observed_parser()
-    require(observed.get("parser_present") is True, "QA_PARSER_ABSENT")
-    parser = observed["parser"]
+    evidence = snapshot("smoke")
+    parsers = [row for row in evidence["functions"] if row.get("slug") == "ai-order-parse"]
+    require(len(parsers) == 1, "QA_PARSER_ABSENT")
+    parser = parsers[0]
     identity, _, digest = pin.split(":")
     require(parser == {"id": identity, "slug": "ai-order-parse", "status": "ACTIVE",
                        "version": 1, "verify_jwt": True, "ezbr_sha256": digest},
             "QA_APPROVED_PARSER_DRIFT")
-    require(any(row == {key: parser[key] for key in FIELDS} for row in evidence["functions"]),
-            "QA_PARSER_INVENTORY_RACE")
     return {"inventory": evidence, "parser": parser}
 
 

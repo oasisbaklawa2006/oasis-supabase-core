@@ -75,11 +75,20 @@ def verify_response(status, body, expected_status, expected_lines, label):
                        and re.search(r"jwt|token|header|authoriz", message, re.I) is not None
                        and re.search(r"api[ _-]?key", json.dumps(body), re.I) is None)
             if label == "invalid_jwt":
-                require(gateway, "JWT_GATEWAY_REJECTION_NOT_PROVEN")
+                invalid = re.fullmatch(
+                    r"(?:invalid jwt|invalid token(?: or protected header formatting)?|jwt malformed|malformed jwt)\.?",
+                    message.strip(), re.I) if isinstance(message, str) else None
+                require(gateway and invalid is not None, "JWT_GATEWAY_REJECTION_NOT_PROVEN")
             elif label == "ineligible":
                 require(handler, "PARSER_UNAUTHORIZED_NOT_PROVEN")
             else:
                 require(handler or gateway, "MISSING_JWT_DENIAL_NOT_PROVEN")
+        validation_errors = {"missing_text": "text is required",
+                             "spoofed_png": "media content does not match declared mime_type",
+                             "unsupported_xls": "unsupported document mime_type"}
+        if label in validation_errors:
+            require(body.get("ok") is False and body.get("error") == validation_errors[label],
+                    "PARSER_VALIDATION_NOT_PROVEN:" + label)
     else:
         require(body.get("ok") is True, "INVALID_RESULT:" + label)
         require(canonical_lines(body.get("lines")) == sorted(expected_lines),

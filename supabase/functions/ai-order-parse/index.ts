@@ -3,6 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import {
   buildGenieTextPrompt,
   type GenieOrderParseRequest,
+  genieParserTargetAllowsBuyer,
   parseGenieOrderRequest,
   validateGenieOrderLines,
 } from "../_shared/genieOrderParse.ts";
@@ -48,6 +49,13 @@ async function requireEligibleBuyer(req: Request): Promise<boolean> {
   const token = authorization.slice(7);
   const { data: userData, error: userError } = await client.auth.getUser(token);
   if (userError || !userData.user?.id) return false;
+  if (
+    !genieParserTargetAllowsBuyer(
+      supabaseUrl,
+      userData.user.id,
+      Deno.env.get("GENIE_QA_PARSER_ACCESS"),
+    )
+  ) return false;
 
   const { data: companyId, error } = await client.rpc(
     "customer_buyer_eligible_company_id",

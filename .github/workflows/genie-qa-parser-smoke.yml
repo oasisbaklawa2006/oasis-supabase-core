@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   smoke:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: genie-qa-bootstrap
@@ -56,10 +57,19 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
           QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_APPROVED_ACCESS_DIGEST: ${{ secrets.GENIE_QA_APPROVED_ACCESS_DIGEST }}
           QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
           QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
           QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
         run: python3 scripts/genie-qa/parser_release_inventory.py smoke "$RUNNER_TEMP/parser-smoke-before.json"
+      - name: Refresh current main before receiving session credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
       - name: Execute bounded authenticated synthetic probes
         id: probes
         env:
@@ -72,13 +82,15 @@ jobs:
           GENIE_QA_SYNTHETIC_SMOKE_APPROVED: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
         run: |
           set -euo pipefail
-          test -z "${SUPABASE_ACCESS_TOKEN:-}"
-          timeout --kill-after=10s 1100s python3 scripts/genie-qa/parser_authenticated_smoke.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
+          test -z "${SUPABASE_ACCESS_TOKEN:-}" && test -z "${GH_TOKEN:-}"
+          timeout --kill-after=10s 1100s python3 -u scripts/genie-qa/parser_authenticated_smoke.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
       - name: Verify same live bundle after probes, even on failure
         if: always() && steps.probes.outcome != 'skipped'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
           QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_APPROVED_ACCESS_DIGEST: ${{ secrets.GENIE_QA_APPROVED_ACCESS_DIGEST }}
           QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
           QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
           QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}

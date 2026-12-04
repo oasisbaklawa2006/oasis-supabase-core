@@ -1,6 +1,7 @@
 import {
   buildGenieTextPrompt,
   extractResponsesText,
+  genieParserTargetAllowsBuyer,
   normalizeGenieMimeType,
   parseGenieOrderRequest,
   validateGenieOrderLines,
@@ -587,4 +588,29 @@ Deno.test("XLSX document is accepted only with a ZIP signature; legacy XLS stays
     }
     if (!threw) throw new Error("should reject " + bad.mime_type);
   }
+});
+
+Deno.test("QA parser hold defaults closed and only authorizes two expiring approved identities", () => {
+  const qa = "https://skhpmltfjgqitntkmclb.supabase.co";
+  const production = "https://tcxvcatsqqertcnycuop.supabase.co";
+  const a = "00000000-0000-4000-8000-000000000001";
+  const b = "00000000-0000-4000-8000-000000000002";
+  const c = "00000000-0000-4000-8000-000000000003";
+  const now = Date.parse("2026-01-01T12:00:00Z");
+  const policy = JSON.stringify({
+    users: [a, b],
+    expires_at: "2026-01-01T12:30:00Z",
+  });
+  if (
+    genieParserTargetAllowsBuyer(qa, a, undefined, now) ||
+    genieParserTargetAllowsBuyer(qa, c, policy, now) ||
+    genieParserTargetAllowsBuyer(qa, a, policy, now + 3600000) ||
+    genieParserTargetAllowsBuyer("https://unknown.supabase.co", a, policy, now) ||
+    genieParserTargetAllowsBuyer(qa, a, "invalid", now)
+  ) throw new Error("unapproved QA access was allowed");
+  if (
+    !genieParserTargetAllowsBuyer(qa, a, policy, now) ||
+    !genieParserTargetAllowsBuyer(qa, b, policy, now) ||
+    !genieParserTargetAllowsBuyer(production, a, undefined, now)
+  ) throw new Error("approved path was incorrectly denied");
 });

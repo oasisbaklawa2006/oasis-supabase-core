@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'scripts/genie-qa/parser_*.py'
+      - 'supabase/functions/ai-order-parse/**'
+      - 'supabase/functions/_shared/genieOrderParse*.ts'
+      - 'supabase/functions/_shared/genieSpreadsheet*.ts'
       - 'scripts/genie-qa/negative_http_transport.py'
       - 'scripts/genie-qa/verify_qa_target.py'
       - 'scripts/genie-qa/forward_preservation.sql'
@@ -23,3 +26,11 @@ jobs:
       - run: |
           python3 -m py_compile scripts/genie-qa/parser_release_inventory.py scripts/genie-qa/parser_authenticated_smoke.py scripts/genie-qa/parser_preservation.py scripts/genie-qa/parser_window.py
           python3 -m unittest discover -s scripts/tests -p test_genie_qa_parser_release.py -v
+      - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
+        with:
+          deno-version: v2.x
+      - run: |
+          deno fmt --check supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts
+          deno lint supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts
+          deno test supabase/functions/_shared/genieOrderParse.test.ts
+          deno check supabase/functions/ai-order-parse/index.ts

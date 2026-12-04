@@ -33,13 +33,14 @@ class ParserReleaseTests(unittest.TestCase):
         digest = "b" * 64
         env = {"QA_GEMINI_APPROVAL_REFERENCE": reference, "APPROVAL_REFERENCE": reference,
                "QA_GEMINI_APPROVED_DIGEST": digest, "QA_CREDENTIAL_TAG_KEY": "c" * 64}
-        with patch.dict(os.environ, env), patch.object(inv, "management", return_value=[{"name": "GEMINI_API_KEY", "digest": digest}]), patch.object(inv, "function_inventory", return_value=rows):
+        with patch.dict(os.environ, env), patch.object(inv, "management", return_value=[{"name": "GEMINI_API_KEY", "value": digest}]), patch.object(inv, "function_inventory", return_value=rows):
             evidence = inv.snapshot("before")
             self.assertEqual(len(evidence["functions"]), 3)
             self.assertEqual(set(evidence), {"project_ref", "credential_approval", "credential_tag", "functions"})
             self.assertEqual(evidence["credential_approval"], reference)
             self.assertNotIn(digest, str(evidence))
-            rows["ai-order-parse"] = {"slug": "ai-order-parse", "version": 1,
+            rows["ai-order-parse"] = {"id": "12345678-1234-1234-1234-123456789abc",
+                                      "slug": "ai-order-parse", "version": 1,
                                       "status": "ACTIVE", "verify_jwt": True,
                                       "ezbr_sha256": "a" * 64}
             self.assertEqual(len(inv.snapshot("after")["functions"]), 4)
@@ -55,7 +56,7 @@ class ParserReleaseTests(unittest.TestCase):
                "QA_GEMINI_APPROVED_DIGEST": "a" * 64, "QA_CREDENTIAL_TAG_KEY": "c" * 64}
         with patch.dict(os.environ, env):
             with self.assertRaises(Denied):
-                inv.approved_credential([{"name": "GEMINI_API_KEY", "digest": "b" * 64}])
+                inv.approved_credential([{"name": "GEMINI_API_KEY", "value": "b" * 64}])
 
     def test_credential_tag_changes_even_with_same_approval(self):
         reference = "Core#495:QA-PARSER-APPROVED:123"
@@ -64,7 +65,7 @@ class ParserReleaseTests(unittest.TestCase):
         tags = []
         for digest in ("a" * 64, "b" * 64):
             with patch.dict(os.environ, dict(env, QA_GEMINI_APPROVED_DIGEST=digest)):
-                approval, tag = inv.approved_credential([{"name": "GEMINI_API_KEY", "digest": digest}])
+                approval, tag = inv.approved_credential([{"name": "GEMINI_API_KEY", "value": digest}])
                 self.assertEqual(approval, reference)
                 self.assertNotEqual(tag, digest)
                 tags.append(tag)
@@ -76,9 +77,12 @@ class ParserReleaseTests(unittest.TestCase):
         comment = {"issue_url": "https://api.github.com/repos/oasisbaklawa2006/oasis-supabase-core/issues/495",
                    "user": {"login": "reviewer"}, "created_at": "2026-01-01T11:55:00Z",
                    "updated_at": "2026-01-01T11:55:00Z",
-                   "body": "QA-PARSER-EXCLUSIVE-WINDOW\nrelease_sha=" + "a" * 40 +
+                   "body": "QA-PARSER-EXCLUSIVE-WINDOW\nMAIN-MERGE-FREEZE\nrelease_sha=" + "a" * 40 +
                            "\npreflight_run=123\nexpires_at=2026-01-01T12:20:00Z"}
         self.assertEqual(window.validate(comment, env, now, 900), "2026-01-01T12:20:00Z")
+        for duplicate in ("release_sha=" + "b" * 40, "preflight_run=456"):
+            with self.assertRaises(Denied):
+                window.validate(dict(comment, body=comment["body"] + "\n" + duplicate), env, now)
         for minutes in (6, 20):
             with self.assertRaises(Denied):
                 window.validate(comment, env, now + dt.timedelta(minutes=minutes), 900)
@@ -123,9 +127,46 @@ class ParserReleaseTests(unittest.TestCase):
         smoke.verify_response(401, gateway, 401, None, "invalid_jwt")
         smoke.verify_response(401, handler, 401, None, "ineligible")
         for body, label in ((handler, "invalid_jwt"), (gateway, "ineligible"),
-                            ({"message": "Invalid API key"}, "invalid_jwt")):
+                            ({"message": "Invalid API key"}, "invalid_jwt"),
+                            ({"message": "Missing authorization header"}, "invalid_jwt")):
             with self.assertRaises(Denied):
                 smoke.verify_response(401, body, 401, None, label)
+
+    def test_validation_probes_reject_generic_gateway_errors(self):
+        errors = {"missing_text": "text is required", "spoofed_png": "media content does not match declared mime_type",
+                  "unsupported_xls": "unsupported document mime_type"}
+        for label, error in errors.items():
+            smoke.verify_response(400, {"ok": False, "error": error}, 400, None, label)
+            with self.assertRaises(Denied):
+                smoke.verify_response(400, {"message": error}, 400, None, label)
+
+    def test_release_hold_and_reviewed_credential_and_access_pins(self):
+        digest = "a" * 64
+        access = "b" * 64
+        reference = "Core#495:QA-PARSER-APPROVED:123"
+        entries = [{"name": "GEMINI_API_KEY", "value": digest},
+                   {"name": "GENIE_QA_PARSER_ACCESS", "value": access}]
+        env = {"QA_GEMINI_APPROVAL_REFERENCE": reference, "APPROVAL_REFERENCE": reference,
+               "QA_GEMINI_APPROVED_DIGEST": digest, "QA_CREDENTIAL_TAG_KEY": "c" * 64,
+               "QA_APPROVED_ACCESS_DIGEST": access}
+        rows = {slug: {"slug": slug, "version": version, "ezbr_sha256": checksum,
+                       "status": "ACTIVE", "verify_jwt": False}
+                for slug, (version, checksum) in inv.BUNDLES.items()}
+        rows["ai-order-parse"] = {"id": "12345678-1234-1234-1234-123456789abc",
+                                  "slug": "ai-order-parse", "version": 1, "status": "ACTIVE",
+                                  "verify_jwt": True, "ezbr_sha256": "d" * 64}
+        with patch.dict(os.environ, env), patch.object(inv, "management", return_value=entries), patch.object(inv, "function_inventory", return_value=rows):
+            for phase in ("before", "after", "smoke"):
+                with self.assertRaises(Denied):
+                    inv.snapshot(phase)
+            _, tag = inv.approved_credential(entries)
+            with patch.dict(os.environ, {"QA_APPROVED_CREDENTIAL_TAG": tag}):
+                result = inv.snapshot("smoke")
+                self.assertIn(rows["ai-order-parse"], result["functions"])
+                self.assertNotIn(access, str(result))
+                with patch.dict(os.environ, {"QA_APPROVED_ACCESS_DIGEST": "e" * 64}):
+                    with self.assertRaises(Denied):
+                        inv.snapshot("smoke")
 
     def test_xlsx_requires_approved_manifest_before_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -145,8 +186,8 @@ class ParserReleaseTests(unittest.TestCase):
         digest = "a" * 64
         parser = {"id": identity, "slug": "ai-order-parse", "version": 1,
                   "status": "ACTIVE", "verify_jwt": True, "ezbr_sha256": digest}
-        inventory = {"functions": [{key: parser[key] for key in inv.FIELDS}]}
-        with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": identity + ":1:" + digest}), patch.object(inv, "snapshot", return_value=inventory), patch.object(inv, "observed_parser", return_value={"parser_present": True, "parser": parser}):
+        inventory = {"functions": [parser]}
+        with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": identity + ":1:" + digest}), patch.object(inv, "snapshot", return_value=inventory):
             self.assertEqual(inv.smoke_snapshot()["parser"], parser)
             for field, value in (("id", "wrong"), ("ezbr_sha256", "b" * 64), ("verify_jwt", False)):
                 original = parser[field]

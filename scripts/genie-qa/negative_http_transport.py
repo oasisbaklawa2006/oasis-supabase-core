@@ -75,7 +75,7 @@ def inventory():
     secrets = management("secrets")
     require(isinstance(secrets, list) and all(isinstance(s, dict) and isinstance(s.get("name"), str) for s in secrets), "SECRET_INVENTORY_INVALID")
     names = {s["name"] for s in secrets}
-    require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
+    require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY", "GENIE_QA_PARSER_ACCESS"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
     for slug, (version, digest) in BUNDLES.items():
         meta = management("functions/" + slug)
         # Report only code-owned slug/field labels; never log returned values.
@@ -160,7 +160,8 @@ def snapshot(env):
     return hashlib.sha256(raw).hexdigest()
 
 def scope(env):
-    files = sorted(x.name.split("_", 1)[0] for x in (ROOT / "supabase/migrations").glob("*.sql"))
+    files = sorted(x.name.split("_", 1)[0] for x in (ROOT / "supabase/migrations").glob("*.sql")
+                   if x.name.split("_", 1)[0] <= "20261126060000")
     ledger = db("SELECT version FROM supabase_migrations.schema_migrations ORDER BY version", env).decode().splitlines()
     require(len(files) == 533 and files == ledger, "QA_LEDGER_DRIFT")
     sql = """SELECT jsonb_build_object(

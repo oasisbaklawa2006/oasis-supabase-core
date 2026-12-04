@@ -17,6 +17,40 @@ export type GenieOrderLine = {
   uom: string;
 };
 
+// The isolated QA target starts held, regardless of client-side feature flags.
+// Production retains its existing eligible-buyer gate; unknown targets deny.
+export function genieParserTargetAllowsBuyer(
+  url: string,
+  buyerId: string,
+  access: string | undefined,
+  now = Date.now(),
+): boolean {
+  if (url === "https://tcxvcatsqqertcnycuop.supabase.co") return true;
+  if (url !== "https://skhpmltfjgqitntkmclb.supabase.co" || !access) {
+    return false;
+  }
+  try {
+    const policy = JSON.parse(access);
+    const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+    if (
+      !policy || typeof policy !== "object" ||
+      Object.keys(policy).sort().join(",") !== "expires_at,users" ||
+      !Array.isArray(policy.users) || policy.users.length !== 2 ||
+      new Set(policy.users).size !== 2 ||
+      !policy.users.every((id: unknown) =>
+        typeof id === "string" && uuid.test(id)
+      ) ||
+      typeof policy.expires_at !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(policy.expires_at)
+    ) return false;
+    const expires = Date.parse(policy.expires_at);
+    return Number.isFinite(expires) && expires > now &&
+      expires - now <= 3600000 && policy.users.includes(buyerId);
+  } catch {
+    return false;
+  }
+}
+
 const MAX_TEXT = 12000;
 const MAX_FILE_BASE64 = 14 * 1024 * 1024;
 
