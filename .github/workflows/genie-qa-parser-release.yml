@@ -1,0 +1,124 @@
+name: Genie QA ai-order-parse protected release
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact current reviewed Core main SHA
+        required: true
+        type: string
+      deploy:
+        description: false read-only preflight; true protected named-function deployment
+        required: true
+        type: boolean
+        default: false
+      approval_reference:
+        description: Core#495:QA-PARSER-APPROVED:<reviewed-comment-id> (provider policy and budget included)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: genie-qa-ai-order-parse
+  cancel-in-progress: false
+env:
+  QA_REF: skhpmltfjgqitntkmclb
+  CLI_VERSION: 2.117.0
+  RELEASE_SHA: ${{ inputs.release_sha }}
+  APPROVAL_REFERENCE: ${{ inputs.approval_reference }}
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Bind exact current main before checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = oasisbaklawa2006/oasis-supabase-core
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+          [[ "$APPROVAL_REFERENCE" =~ ^Core#495:QA-PARSER-APPROVED:[1-9][0-9]*$ ]]
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
+        with:
+          deno-version: v2.x
+      - name: Canonical parser source and fixture contracts
+        run: |
+          set -euo pipefail
+          files=(supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/_shared/genieSpreadsheetText.ts supabase/functions/_shared/genieSpreadsheetText.test.ts supabase/functions/_shared/genieSpreadsheetFixtures.test.ts supabase/functions/ai-order-parse/index.ts)
+          deno fmt --check "${files[@]}"
+          deno lint "${files[@]}"
+          deno test --allow-read=supabase/functions/_shared/fixtures supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/_shared/genieSpreadsheetText.test.ts supabase/functions/_shared/genieSpreadsheetFixtures.test.ts
+          deno check supabase/functions/ai-order-parse/index.ts
+          grep -A1 -Fx '[functions.ai-order-parse]' supabase/config.toml | grep -Fxq 'verify_jwt = true'
+          python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/parser-manifest.json"
+          jq -e '.function=="ai-order-parse" and .fileCount>=6' "$RUNNER_TEMP/parser-manifest.json" >/dev/null
+  qa-release:
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: genie-qa-bootstrap
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      DEPLOY_REQUESTED: ${{ inputs.deploy }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: ${{ env.CLI_VERSION }}
+      - name: Exact target, reviewed reference, provider name and immutable baseline
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$QA_REF" = skhpmltfjgqitntkmclb
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+          [[ "$APPROVAL_REFERENCE" =~ ^Core#495:QA-PARSER-APPROVED:[1-9][0-9]*$ ]]
+          approval_id="${APPROVAL_REFERENCE##*:}"
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$approval_id" --jq .issue_url | grep -Fx "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/495" >/dev/null
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-baseline.json"
+          python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/parser-manifest.json"
+      - name: Deploy only the named QA parser
+        if: inputs.deploy == true
+        run: |
+          set -euo pipefail
+          test "$QA_REF" = skhpmltfjgqitntkmclb
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
+          python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-immediate.json"
+          cmp "$RUNNER_TEMP/qa-baseline.json" "$RUNNER_TEMP/qa-immediate.json"
+          supabase functions deploy ai-order-parse --project-ref "$QA_REF" --use-api
+      - name: Verify deployed closure and preserved functions
+        if: inputs.deploy == true
+        run: |
+          set -euo pipefail
+          python3 scripts/genie-qa/parser_release_inventory.py after "$RUNNER_TEMP/qa-after.json"
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          (cd "$dir" && supabase --workdir "$dir" functions download ai-order-parse --project-ref "$QA_REF" --use-api)
+          python3 scripts/edge-function-source-manifest.py "$dir/supabase/functions" ai-order-parse --output "$RUNNER_TEMP/parser-deployed.json"
+          cmp "$RUNNER_TEMP/parser-manifest.json" "$RUNNER_TEMP/parser-deployed.json"
+          echo "QA named function deployed; exact source closure and JWT verified. Authenticated runtime smoke remains separate." >> "$GITHUB_STEP_SUMMARY"
+      - name: Record sanitized evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-parser-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/qa-baseline.json
+            ${{ runner.temp }}/parser-manifest.json
+            ${{ runner.temp }}/qa-after.json
+            ${{ runner.temp }}/parser-deployed.json
+          if-no-files-found: error
