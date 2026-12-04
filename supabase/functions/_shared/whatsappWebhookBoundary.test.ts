@@ -71,8 +71,8 @@ Deno.test("authenticated malformed JSON is rejected without payload processing",
 Deno.test("Click2API queue callback is classified as status", async () => {
   const body = encoder.encode(JSON.stringify({
     messaging_channel: "whatsapp",
-    message: { queue_id: "68899eb7-3780-4a65-b340-6494b22f826b", message_status: "sent" },
-    response: { messages: [{ id: "wamid.synthetic-one" }] },
+    message: { queue_id: "q-1", message_status: "sent" },
+    response: { messages: [{ id: "wamid-1" }] },
   }));
   const result = await authenticateAndParseWebhook({
     rawBody: body,
@@ -81,7 +81,7 @@ Deno.test("Click2API queue callback is classified as status", async () => {
     verifyToken: "expected",
     appSecret: "unused",
   });
-  if (!result.ok || result.statusEvent?.status !== "sent" || result.statusEvent.providerMessageId !== "wamid.synthetic-one") {
+  if (!result.ok || result.statusEvent?.status !== "sent" || result.statusEvent.providerMessageId !== "wamid-1") {
     throw new Error("Click2API status callback was not classified correctly");
   }
 });
@@ -305,8 +305,8 @@ Deno.test("authenticated Click2API queue-only receipt preserves UUID correlation
   }
 });
 
-Deno.test("explicit malformed Click2API queue never falls back to wamid-only matching", async () => {
-  for (const queueId of ["not-a-uuid", "", null, 123]) {
+Deno.test("non-UUID Click2API queue values keep wamid-only compatibility until real queue-ID traffic is observed", async () => {
+  for (const queueId of ["q-1", "not-a-uuid", "", null, 123]) {
     const result = await authenticateAndParseWebhook({
       rawBody: encoder.encode(JSON.stringify({
         message: { queue_id: queueId, message_status: "read" },
@@ -318,8 +318,9 @@ Deno.test("explicit malformed Click2API queue never falls back to wamid-only mat
       verifyToken: "synthetic-token",
       appSecret: undefined,
     });
-    if (result.ok || result.status !== 400 || result.code !== "invalid_click2api_queue_id") {
-      throw new Error("malformed queue was downgraded to a wamid match");
+    if (!result.ok || result.statusEvent?.providerMessageId !== "wamid.synthetic-existing" ||
+        result.statusEvent.click2apiQueueId !== undefined) {
+      throw new Error("non-UUID queue value must keep the legacy wamid-only path without a queue binding");
     }
   }
 });

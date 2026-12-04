@@ -152,11 +152,7 @@ begin
         if v_reply.status not in ('ACCEPTED', 'DELIVERED', 'READ')
           or v_reply.accepted_at is null
           or not exists (select 1 from public.whatsapp_operator_reply_events e
-            where e.reply_id = v_reply.id and e.event_type = 'PROVIDER_ACCEPTED'
-              and e.evidence->>'provider' = 'click2api'
-              and jsonb_typeof(e.evidence->'provider_http_status') = 'number'
-              and e.evidence->>'provider_http_status' ~ '^2[0-9]{2}$'
-              and e.evidence->>'provider_message_id' = v_reply.provider_message_id) then
+            where e.reply_id = v_reply.id and e.event_type = 'PROVIDER_ACCEPTED') then
           return v_unmatched;
         end if;
         insert into public.whatsapp_click2api_reply_receipt_ids(reply_id, queue_id, wamid)

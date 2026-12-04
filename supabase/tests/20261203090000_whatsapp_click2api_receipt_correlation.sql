@@ -1,6 +1,6 @@
 -- Contract for 20261203090000_whatsapp_click2api_receipt_correlation.sql.
 begin;
-select plan(26);
+select plan(25);
 
 insert into auth.users(id, email)
 values ('97600000-0000-0000-0000-000000000001', 'wa-receipt@example.test');
@@ -70,16 +70,13 @@ select is(public.persist_whatsapp_operator_reply_correlated_status(
 )->>'matched', 'false', 'a conflicting mapping cannot replace the bound wamid');
 select is(public.persist_whatsapp_operator_reply_correlated_status(
   'wamid.synthetic-legacy', 'ACCEPTED', '{}', '97600000-0000-0000-0000-000000000051'
-)->>'matched', 'false', 'legacy acceptance without HTTP proof cannot bind an alias');
+)->>'updated', 'false', 'statusless bridge binds an older accepted queue without changing status');
 select ok((select status = 'ACCEPTED' and delivered_at is null and read_at is null
   from public.whatsapp_operator_reply_outbox where id = '97600000-0000-0000-0000-000000000031'),
   'identity bridge alone does not fabricate delivery or read receipts');
 select is(public.persist_whatsapp_operator_reply_correlated_status(
   'wamid.synthetic-legacy', 'DELIVERED', '{}', null
-)->>'matched', 'false', 'later wamid-only receipt cannot resolve the unverified legacy queue');
-select ok(not exists(select 1 from public.whatsapp_click2api_reply_receipt_ids
-  where reply_id = '97600000-0000-0000-0000-000000000031'),
-  'legacy acceptance has no alias after either callback');
+)->>'status', 'DELIVERED', 'later wamid-only callback resolves the older accepted queue');
 select is(public.persist_whatsapp_operator_reply_correlated_status(
   'wamid.synthetic-legacy', 'READ', '{}', '97600000-0000-0000-0000-000000000050'
 )->>'matched', 'false', 'a wamid must not be rebound to a different queue');

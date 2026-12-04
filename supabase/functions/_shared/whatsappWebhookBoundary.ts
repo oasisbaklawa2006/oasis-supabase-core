@@ -160,12 +160,10 @@ export async function authenticateAndParseWebhook(args: {
   const { events: statusEvents, quarantined: statusQuarantined } = detectWebhookStatusEventsWithQuarantine(payload);
   if (source === "click2api") {
     const queueId = payload?.message?.queue_id;
-    // An explicit queue must never be dropped in favor of a standalone ID.
-    if (queueId !== undefined) {
-      if (typeof queueId !== "string" ||
-          !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId)) {
-        return { ok: false, status: 400, code: "invalid_click2api_queue_id" };
-      }
+    // A valid UUID queue is an explicit identity and must never be dropped in favor of a standalone ID. Any other
+    // queue value (e.g. the legacy "q-1" shape) keeps the pre-existing wamid-only behaviour until real Click2API
+    // queue-ID traffic has been observed; owner decision, do not tighten without that evidence.
+    if (typeof queueId === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId)) {
       if (Array.isArray(payload?.entry)) {
         return { ok: false, status: 400, code: "ambiguous_click2api_receipt" };
       }
