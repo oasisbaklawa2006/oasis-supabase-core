@@ -24,7 +24,7 @@ concurrency:
 env:
   PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-operator-reply-consumer
-  EXPECTED_VERSION: '5'
+  EXPECTED_VERSION: '8'
   EXPECTED_BUNDLE: e67d10830738a3f75ba5c63703e6b1fa3e47a8917e0e0dd4d64b946193778f79
   SUPABASE_CLI_VERSION: 2.117.0
 
@@ -80,7 +80,7 @@ jobs:
       - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
         with:
           version: ${{ env.SUPABASE_CLI_VERSION }}
-      - name: Verify deployed v5 baseline and capture complete recovery source
+      - name: Verify deployed v8 baseline and capture complete recovery source
         run: |
           set -euo pipefail
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
@@ -95,8 +95,8 @@ jobs:
           test -s "recovery/supabase/functions/$FUNCTION_NAME/index.ts"
           test -s 'recovery/supabase/functions/_shared/whatsappOperatorReplyDispatch.ts'
           test -s 'recovery/supabase/functions/_shared/whatsappProviderAcceptance.ts'
-          tar -czf live-v5-function-recovery.tar.gz -C recovery supabase
-          sha256sum live-v5-function-recovery.tar.gz > recovery-hash.txt
+          tar -czf live-v8-function-recovery.tar.gz -C recovery supabase
+          sha256sum live-v8-function-recovery.tar.gz > recovery-hash.txt
           sha256sum supabase/functions/whatsapp-operator-reply-consumer/index.ts \
             supabase/functions/_shared/whatsappOperatorReplyDispatch.ts \
             supabase/functions/_shared/whatsappProviderAcceptance.ts \
@@ -107,7 +107,7 @@ jobs:
         with:
           name: wa100-consumer-preflight-${{ inputs.release_sha }}-${{ github.run_attempt }}
           path: |
-            live-v5-function-recovery.tar.gz
+            live-v8-function-recovery.tar.gz
             recovery-hash.txt
             reviewed-source-hashes.txt
             live-before-sanitized.json
