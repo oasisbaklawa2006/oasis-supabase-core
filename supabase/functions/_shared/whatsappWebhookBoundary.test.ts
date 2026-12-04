@@ -222,3 +222,168 @@ Deno.test("click2ApiHeaderToken reads X-Webhook-Token then Bearer", () => {
   if (click2ApiHeaderToken(h({ authorization: "Basic xyz" })) !== null) throw new Error("non-bearer");
   if (click2ApiHeaderToken(h({})) !== null) throw new Error("none");
 });
+
+Deno.test("only an authenticated Click2API callback can bind a queue ID to a WhatsApp message ID", async () => {
+  const queueId = "ABCDEF12-0000-0000-0000-000000000123";
+  const rawBody = encoder.encode(JSON.stringify({
+    message: { queue_id: queueId, message_status: "delivered" },
+    response: { messages: [{ id: "wamid.synthetic-test" }] },
+  }));
+  const click2api = await authenticateAndParseWebhook({
+    rawBody,
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  });
+  if (!click2api.ok || click2api.statusEvent?.click2apiQueueId !== queueId.toLowerCase()) {
+    throw new Error("missing authenticated queue-to-message mapping");
+  }
+  const meta = await authenticateAndParseWebhook({
+    rawBody,
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook",
+    signatureHeader: await sign(rawBody, "synthetic-secret"),
+    verifyToken: undefined,
+    appSecret: "synthetic-secret",
+  });
+  if (!meta.ok || meta.statusEvent?.click2apiQueueId !== undefined) {
+    throw new Error("a non-Click2API callback supplied a queue mapping");
+  }
+});
+
+Deno.test("authenticated Click2API Channel Webhook binds the confirmed queue/wamid pair without a status", async () => {
+  const queueId = "68899eb7-3780-4a65-b340-6494b22f826b";
+  const rawBody = encoder.encode(JSON.stringify({
+    message: { queue_id: queueId },
+    response: { messages: [{ id: "wamid.synthetic-bridge" }] },
+  }));
+  const args = {
+    rawBody,
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  };
+  const result = await authenticateAndParseWebhook(args);
+  if (!result.ok || result.statusEvents.length !== 1 ||
+      result.statusEvent?.status !== "accepted" ||
+      result.statusEvent.providerMessageId !== "wamid.synthetic-bridge" ||
+      result.statusEvent.click2apiQueueId !== queueId) {
+    throw new Error("statusless Channel Webhook bridge was not classified as mapping-only");
+  }
+  const unauthenticated = await authenticateAndParseWebhook({ ...args, headerToken: "wrong" });
+  if (unauthenticated.ok) throw new Error("unauthenticated bridge was accepted");
+  const meta = await authenticateAndParseWebhook({
+    ...args,
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook",
+    signatureHeader: await sign(rawBody, "synthetic-secret"),
+    appSecret: "synthetic-secret",
+  });
+  if (!meta.ok || meta.statusEvents.length !== 0) {
+    throw new Error("non-Click2API bridge was accepted");
+  }
+});
+
+Deno.test("authenticated Click2API queue-only receipt preserves UUID correlation", async () => {
+  const queueId = "68899eb7-3780-4a65-b340-6494b22f826b";
+  const result = await authenticateAndParseWebhook({
+    rawBody: encoder.encode(JSON.stringify({
+      message: { queue_id: queueId, message_status: "delivered" },
+    })),
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  });
+  if (!result.ok || result.statusEvent?.providerMessageId !== queueId ||
+      result.statusEvent.click2apiQueueId !== queueId ||
+      result.statusEvent.status !== "delivered") {
+    throw new Error("queue-only callback lost its authenticated identifier");
+  }
+});
+
+Deno.test("non-UUID Click2API queue values keep wamid-only compatibility until real queue-ID traffic is observed", async () => {
+  for (const queueId of ["q-1", "not-a-uuid", "", null, 123]) {
+    const result = await authenticateAndParseWebhook({
+      rawBody: encoder.encode(JSON.stringify({
+        message: { queue_id: queueId, message_status: "read" },
+        response: { messages: [{ id: "wamid.synthetic-existing" }] },
+      })),
+      requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+      headerToken: "synthetic-token",
+      signatureHeader: null,
+      verifyToken: "synthetic-token",
+      appSecret: undefined,
+    });
+    if (!result.ok || result.statusEvent?.providerMessageId !== "wamid.synthetic-existing" ||
+        result.statusEvent.click2apiQueueId !== undefined) {
+      throw new Error("non-UUID queue value must keep the legacy wamid-only path without a queue binding");
+    }
+  }
+});
+
+Deno.test("Click2API explicit queue rejects ambiguous and noncanonical message identities", async () => {
+  const queueId = "68899eb7-3780-4a65-b340-6494b22f826b";
+  for (const messages of [
+    [{ id: "wamid.existing" }, { id: "wamid.other" }],
+    [{ id: "opaque-existing" }],
+    [{ id: " wamid.existing " }],
+    [{ id: null }],
+    [null],
+    { id: "wamid.existing" },
+  ]) {
+    const result = await authenticateAndParseWebhook({
+      rawBody: encoder.encode(JSON.stringify({
+        message: { queue_id: queueId, message_status: "read" },
+        response: { messages },
+      })),
+      requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+      headerToken: "synthetic-token",
+      signatureHeader: null,
+      verifyToken: "synthetic-token",
+      appSecret: undefined,
+    });
+    if (result.ok || result.status !== 400) {
+      throw new Error("ambiguous explicit queue was allowed to downgrade");
+    }
+  }
+});
+
+Deno.test("Click2API rejects mixed nested and dedicated explicit-queue callbacks", async () => {
+  const result = await authenticateAndParseWebhook({
+    rawBody: encoder.encode(JSON.stringify({
+      entry: [{ changes: [{ value: { statuses: [{ id: "wamid.existing", status: "read" }] } }] }],
+      message: { queue_id: "68899eb7-3780-4a65-b340-6494b22f826b", message_status: "read" },
+    })),
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  });
+  if (result.ok || result.status !== 400) throw new Error("mixed receipt shapes accepted");
+});
+
+Deno.test("queued Click2API bridge preserves both identities as mapping-only acceptance", async () => {
+  const queueId = "68899eb7-3780-4a65-b340-6494b22f826b";
+  const result = await authenticateAndParseWebhook({
+    rawBody: encoder.encode(JSON.stringify({
+      message: { queue_id: queueId, message_status: "queued" },
+      response: { messages: [{ id: "wamid.queued-bridge" }] },
+    })),
+    requestUrl: "https://example.test/functions/v1/whatsapp-webhook?source=click2api",
+    headerToken: "synthetic-token",
+    signatureHeader: null,
+    verifyToken: "synthetic-token",
+    appSecret: undefined,
+  });
+  if (!result.ok || result.statusEvents.length !== 1 ||
+    result.statusEvent?.status !== "accepted" ||
+    result.statusEvent?.providerMessageId !== "wamid.queued-bridge" ||
+    result.statusEvent?.click2apiQueueId !== queueId) {
+    throw new Error("queued identity bridge lost");
+  }
+});

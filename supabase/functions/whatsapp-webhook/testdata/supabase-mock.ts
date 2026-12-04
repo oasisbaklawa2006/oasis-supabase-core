@@ -408,7 +408,8 @@ class MockAdminClient {
 
   async rpc(name: string, args: Record<string, unknown>) {
     if (this.cfg.latencyMs > 0) await new Promise((done) => setTimeout(done, this.cfg.latencyMs));
-    if (name === "persist_whatsapp_operator_reply_provider_status") {
+    if (name === "persist_whatsapp_operator_reply_provider_status" ||
+        name === "persist_whatsapp_operator_reply_correlated_status") {
       bumpStat("status_rpc_calls");
       if (this.cfg.failStatusRpc) {
         return { data: null, error: { message: "mock status rpc failure" } };

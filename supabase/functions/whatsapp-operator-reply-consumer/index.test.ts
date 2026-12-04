@@ -1,5 +1,8 @@
 import { boundedMaxReplies } from "./index.ts";
-import { consumeAvailableReplies } from "../_shared/whatsappOperatorReplyDispatch.ts";
+import {
+  consumeAvailableReplies,
+  dispatchClaimedOperatorReply,
+} from "../_shared/whatsappOperatorReplyDispatch.ts";
 
 function assertEquals(actual: unknown, expected: unknown, message: string) {
   if (actual !== expected) {
@@ -93,6 +96,9 @@ Deno.test("HTTP_401 terminates the current consumer tick after one terminal fail
   };
   const fakeAdmin = {
     rpc(name: string, args: Record<string, unknown>) {
+      if (name === "begin_click2api_whatsapp_operator_reply_send") {
+        return { data: true, error: null };
+      }
       if (name === "claim_whatsapp_operator_reply") {
         claims += 1;
         return {
@@ -199,6 +205,9 @@ Deno.test("Click2API redirect does not forward credentials, retry, or claim anot
 
   const fakeAdmin = {
     rpc(name: string, args: Record<string, unknown>) {
+      if (name === "begin_click2api_whatsapp_operator_reply_send") {
+        return { data: true, error: null };
+      }
       if (name === "claim_whatsapp_operator_reply") {
         claims += 1;
         return {
@@ -290,6 +299,9 @@ Deno.test("a failing redirect quarantine RPC stops the tick and preserves FAIL_P
 
       const fakeAdmin = {
         rpc(name: string, args: Record<string, unknown>) {
+          if (name === "begin_click2api_whatsapp_operator_reply_send") {
+            return { data: true, error: null };
+          }
           if (name === "claim_whatsapp_operator_reply") {
             claims += 1;
             // Any second claim signals the fail-closed regression.
@@ -357,5 +369,322 @@ Deno.test("a failing redirect quarantine RPC stops the tick and preserves FAIL_P
     else Deno.env.set("CLICK2API_API_KEY", previousKey);
     if (previousToken == null) Deno.env.delete("CLICK2API_ACCESS_TOKEN");
     else Deno.env.set("CLICK2API_ACCESS_TOKEN", previousToken);
+  }
+});
+
+Deno.test("Click2API acceptance stores the callback message ID and real HTTP status when a queue ID is also present", async () => {
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  const originalFetch = globalThis.fetch;
+  const queueId = "00000000-0000-4000-8000-000000000062";
+  const messageId = "opaque-provider-message";
+  const row = {
+    id: "00000000-0000-4000-8000-000000000060",
+    lease_token: "00000000-0000-4000-8000-000000000061",
+    message_type: "TEXT",
+    recipient_phone_e164: "+15555550123",
+    message_body: "Synthetic fixture",
+    template_name: null,
+    template_language: null,
+    message_origin: "STAFF",
+    status: "SENDING",
+  };
+  Deno.env.set("CLICK2API_API_KEY", "FIXTURE_NOT_A_LIVE_CREDENTIAL");
+  try {
+    const cases = [
+      {
+        body: {
+          response: { messages: [{ id: messageId }] },
+          queue_id: queueId,
+        },
+        expectedId: messageId,
+      },
+      {
+        body: {
+          message: { queue_id: queueId },
+          response: { messages: [{ id: "wamid.synthetic-dual" }] },
+        },
+        expectedId: "wamid.synthetic-dual",
+      },
+      { body: { queue_id: queueId }, expectedId: queueId },
+      // Exact queued send API response confirmed by Click2API support.
+      { body: { message: { queue_id: queueId } }, expectedId: queueId },
+    ];
+    for (const { body, expectedId } of cases) {
+      globalThis.fetch = () =>
+        Promise.resolve(Response.json(body, { status: 202 }));
+      let completions = 0;
+      const fakeAdmin = {
+        rpc(name: string, args: Record<string, unknown>) {
+          if (name === "begin_click2api_whatsapp_operator_reply_send") {
+            return { data: true, error: null };
+          }
+          assertEquals(
+            name,
+            "complete_click2api_whatsapp_operator_reply",
+            "acceptance RPC",
+          );
+          assertEquals(
+            args.p_provider_message_id,
+            expectedId,
+            "stored callback ID",
+          );
+          assertEquals(args.p_http_status, 202, "actual Click2API HTTP status");
+          assertEquals(
+            args.p_click2api_queue_id,
+            queueId,
+            "retained queue identity alongside selected provider ID",
+          );
+          completions += 1;
+          return { data: { status: "ACCEPTED" }, error: null };
+        },
+      };
+      const result = await dispatchClaimedOperatorReply(
+        fakeAdmin as never,
+        row,
+      );
+      assertEquals(
+        result.provider_message_id,
+        expectedId,
+        "returned callback ID",
+      );
+      assertEquals(completions, 1, "acceptance is recorded once");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
+  }
+});
+
+Deno.test("2xx completion conflict is acceptance-unknown and stops the tick", async () => {
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set("CLICK2API_API_KEY", "SYNTHETIC_COMPLETION_KEY");
+  try {
+    for (const mode of ["conflict", "transport", "quarantine-fails"] as const) {
+      let claims = 0;
+      let sends = 0;
+      let quarantines = 0;
+      globalThis.fetch = () => {
+        sends += 1;
+        return Promise.resolve(Response.json({
+          message: { queue_id: "00000000-0000-4000-8000-000000000062" },
+          response: { messages: [{ id: "wamid.synthetic-dual" }] },
+        }, { status: 202 }));
+      };
+      const admin = {
+        rpc(name: string, args: Record<string, unknown>) {
+          if (name === "begin_click2api_whatsapp_operator_reply_send") {
+            return { data: true, error: null };
+          }
+          if (name === "claim_whatsapp_operator_reply") {
+            claims += 1;
+            if (claims > 1) throw new Error("second claim");
+            return {
+              data: {
+                id: "00000000-0000-4000-8000-000000000060",
+                lease_token: "00000000-0000-4000-8000-000000000061",
+                message_type: "TEXT",
+                recipient_phone_e164: "+15555550123",
+                message_body: "Synthetic fixture",
+                message_origin: "STAFF",
+                status: "SENDING",
+              },
+              error: null,
+            };
+          }
+          if (name === "complete_click2api_whatsapp_operator_reply") {
+            if (mode === "transport") {
+              return Promise.reject(new Error("synthetic transport failure"));
+            }
+            return {
+              data: null,
+              error: { message: "WA5_PROVIDER_ID_CONFLICT" },
+            };
+          }
+          if (name === "fail_whatsapp_operator_reply") {
+            quarantines += 1;
+            assertEquals(args.p_acceptance_unknown, true, "no retry");
+            assertEquals(
+              String(args.p_error_detail).includes(
+                mode === "transport"
+                  ? "synthetic transport failure"
+                  : "WA5_PROVIDER_ID_CONFLICT",
+              ),
+              true,
+              "quarantine retains the completion failure cause",
+            );
+            assertEquals(
+              args.p_error_code,
+              "PROVIDER_ACCEPTANCE_COMPLETION_FAILED",
+              "bounded error code",
+            );
+            return mode === "quarantine-fails"
+              ? { data: null, error: { message: "synthetic write failure" } }
+              : { data: { status: "ACCEPTANCE_UNKNOWN" }, error: null };
+          }
+          throw new Error("unexpected RPC");
+        },
+      };
+      const result = await consumeAvailableReplies(
+        admin as never,
+        "fixture",
+        5,
+      );
+      assertEquals(result.success, false, "acceptance not certified");
+      assertEquals(claims, 1, "stop further claims");
+      assertEquals(sends, 1, "no repeat HTTP request");
+      assertEquals(quarantines, 1, "quarantine attempted exactly once");
+      assertEquals(
+        JSON.stringify(result.errors),
+        mode === "quarantine-fails"
+          ? '["FAIL_ACCEPTANCE_UNKNOWN"]'
+          : '["ACCEPTANCE_UNKNOWN"]',
+        "honest failure evidence",
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
+  }
+});
+
+Deno.test("all ambiguous acceptance outcomes stop the batch after one claim", async () => {
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set("CLICK2API_API_KEY", "SYNTHETIC_AMBIGUITY_KEY");
+  try {
+    for (
+      const mode of [
+        "conflicting-queues",
+        "missing-id",
+        "network",
+        "network-rpc-fails",
+      ] as const
+    ) {
+      let claims = 0;
+      let sends = 0;
+      let quarantines = 0;
+      globalThis.fetch = () => {
+        sends += 1;
+        if (mode.startsWith("network")) {
+          return Promise.reject(new Error("synthetic network timeout"));
+        }
+        return Promise.resolve(Response.json(
+          mode === "missing-id" ? {} : {
+            queue_id: "00000000-0000-4000-8000-000000000062",
+            message: { queue_id: "00000000-0000-4000-8000-000000000063" },
+            response: { messages: [{ id: "wamid.synthetic-conflict" }] },
+          },
+          { status: 202 },
+        ));
+      };
+      const admin = {
+        rpc(name: string, args: Record<string, unknown>) {
+          if (name === "begin_click2api_whatsapp_operator_reply_send") {
+            return { data: true, error: null };
+          }
+          if (name === "claim_whatsapp_operator_reply") {
+            claims += 1;
+            return {
+              data: {
+                id: "00000000-0000-4000-8000-000000000060",
+                lease_token: "00000000-0000-4000-8000-000000000061",
+                recipient_phone_e164: "+15555550123",
+                message_body: "Synthetic fixture",
+                message_type: "TEXT",
+                message_origin: "STAFF",
+                status: "SENDING",
+              },
+              error: null,
+            };
+          }
+          if (name === "fail_whatsapp_operator_reply") {
+            quarantines += 1;
+            assertEquals(args.p_acceptance_unknown, true, "uncertain send");
+            return mode === "network-rpc-fails"
+              ? {
+                data: null,
+                error: { message: "synthetic quarantine failure" },
+              }
+              : { data: { status: "ACCEPTANCE_UNKNOWN" }, error: null };
+          }
+          throw new Error("unexpected acceptance RPC");
+        },
+      };
+      const result = await consumeAvailableReplies(
+        admin as never,
+        "fixture",
+        5,
+      );
+      assertEquals(result.success, false, "ambiguous acceptance is a failure");
+      assertEquals(result.processed, 0, "no certified send");
+      assertEquals(result.failed, 1, "one failure");
+      assertEquals(claims, 1, "no subsequent claim");
+      assertEquals(sends, 1, "no subsequent request");
+      assertEquals(quarantines, 1, "one quarantine attempt");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
+  }
+});
+
+Deno.test("a missing or uncertain durable send fence prevents any provider request", async () => {
+  const previousKey = Deno.env.get("CLICK2API_API_KEY");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set("CLICK2API_API_KEY", "SYNTHETIC_FENCE_FIXTURE");
+  let sends = 0;
+  globalThis.fetch = () => {
+    sends += 1;
+    return Promise.resolve(Response.json({}));
+  };
+  try {
+    for (const mode of ["false", "rpc-error", "transport"] as const) {
+      let calls = 0;
+      const admin = {
+        rpc(name: string) {
+          calls += 1;
+          assertEquals(
+            name,
+            "begin_click2api_whatsapp_operator_reply_send",
+            "only fence RPC is permitted",
+          );
+          if (mode === "transport") {
+            return Promise.reject(
+              new Error("synthetic fence acknowledgement lost"),
+            );
+          }
+          return mode === "false"
+            ? { data: false, error: null }
+            : { data: null, error: { message: "fence denied" } };
+        },
+      };
+      let denied = false;
+      try {
+        await dispatchClaimedOperatorReply(admin as never, {
+          id: "fixture",
+          lease_token: "fixture-lease",
+          message_type: "TEXT",
+          recipient_phone_e164: "+15555550123",
+          message_body: "Synthetic fixture",
+          template_name: null,
+          template_language: null,
+          message_origin: "STAFF",
+          status: "SENDING",
+        });
+      } catch {
+        denied = true;
+      }
+      assertEquals(denied, true, "fence failure aborts dispatch");
+      assertEquals(calls, 1, "fence attempted once");
+      assertEquals(sends, 0, "no external request");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey == null) Deno.env.delete("CLICK2API_API_KEY");
+    else Deno.env.set("CLICK2API_API_KEY", previousKey);
   }
 });
