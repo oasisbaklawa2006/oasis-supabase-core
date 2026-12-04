@@ -354,4 +354,54 @@ sed 's|"$api/attempts/$SOURCE_RUN_ATTEMPT"|"$api"|' "$rollback_v179_workflow" >"
 expect_validator_failure "latest-run request instead of requested-attempt request" \
   validate_v179_rollback_guards "$latest_only"
 
+# Check exact live YAML scope, executable attempt validation, and fail-closed upload predicates.
+for workflow in "$release_workflow" ".github/workflows/whatsapp-webhook-production-rollback.yml" \
+    "$rollback_v168_workflow" "$rollback_v173_workflow" "$rollback_v174_workflow" \
+    "$rollback_v175_workflow" "$rollback_v179_workflow"; do
+  validate_shared_release_concurrency "$workflow"
+done
+validate_release_prerequisite_artifact "$release_workflow"
+
+suffix_group="$fixture_dir/suffix-group.yml"
+sed 's/group: whatsapp-webhook-production-release$/group: whatsapp-webhook-production-release-v179/' \
+  "$rollback_v179_workflow" >"$suffix_group"
+expect_validator_failure "suffixed concurrency group" validate_shared_release_concurrency "$suffix_group"
+
+cancel_group="$fixture_dir/cancel-group.yml"
+sed 's/cancel-in-progress: false/cancel-in-progress: true/' \
+  "$rollback_v179_workflow" >"$cancel_group"
+expect_validator_failure "cancelling concurrency lock" validate_shared_release_concurrency "$cancel_group"
+
+suffix_artifact="$fixture_dir/suffix-artifact.yml"
+sed 's/^\(  DB_PREREQ_ARTIFACT: .*\)$/\1-retry/' "$release_workflow" >"$suffix_artifact"
+expect_validator_failure "suffixed prerequisite artifact" validate_release_prerequisite_artifact "$suffix_artifact"
+
+commented_attempt="$fixture_dir/commented-attempt.yml"
+python3 - "$rollback_v179_workflow" "$commented_attempt" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+start = source.index('          jq -e             --arg expected_sha "$SOURCE_RELEASE_SHA"')
+end = source.index('\n\n          artifact_name=', start)
+block = source[start:end]
+assert '.run_attempt == $expected_attempt' in block
+commented = '\n'.join('          # ' + line.lstrip() for line in block.splitlines())
+Path(sys.argv[2]).write_text(source[:start] + commented + source[end:])
+PY
+expect_validator_failure "commented out executable jq attempt validation" \
+  validate_v179_rollback_guards "$commented_attempt"
+
+always_diagnostics="$fixture_dir/always-diagnostics.yml"
+sed '/^      - name: Upload rollback failure diagnostics$/,$s/^        if: failure()$/        if: always()/' \
+  "$duplicate_diagnostics" >"$always_diagnostics"
+expect_validator_failure "additional always-run diagnostics upload" \
+  validate_v179_rollback_guards "$always_diagnostics"
+
+or_diagnostics="$fixture_dir/or-diagnostics.yml"
+sed "s/if: failure() \&\& steps.failure_scan.outcome == 'success'/if: failure() || steps.failure_scan.outcome == 'success'/" \
+  "$rollback_v179_workflow" >"$or_diagnostics"
+expect_validator_failure "scan success optional through OR" \
+  validate_v179_rollback_guards "$or_diagnostics"
+
 echo "WhatsApp webhook production release governance regression passed."

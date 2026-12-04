@@ -128,10 +128,44 @@ expected = ["curl", "-fsS", "-H", "Authorization: Bearer $GH_TOKEN", "-H",
             "-o", "source-release-run.json"]
 abort "source run must be fetched exactly once for requested attempt" unless source_fetches.length == 1 &&
   source_fetches.first.first.equal?(source_step) && source_fetches.first.last == expected
-run = source_step.fetch("run").gsub(/\\\r?\n/, " ")
-abort "source attempt binding missing" unless run.include?('api="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID"') &&
-  run.include?('--argjson expected_attempt "$SOURCE_RUN_ATTEMPT"') &&
-  run.match?(/\.run_attempt\s*==\s*\$expected_attempt'\s+source-release-run\.json\s*>\/dev\/null/)
+# Compare the active, ordered verification block, not tokens in comments.
+# The exact jq predicate is intentionally pinned with the attempt-specific fetch.
+active = source_step.fetch("run").gsub(/\\\r?\n/, " ").lines.reject { |line| line.strip.empty? || line.lstrip.start_with?("#") }
+expected_block = <<~'SHELL'
+  set -euo pipefail
+  api="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID"
+  curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/attempts/$SOURCE_RUN_ATTEMPT" -o source-release-run.json
+  jq -e --arg expected_sha "$SOURCE_RELEASE_SHA" --argjson expected_attempt "$SOURCE_RUN_ATTEMPT" '.event == "workflow_dispatch"
+    and .name == "WhatsApp Webhook Production Release"
+    and .path == ".github/workflows/whatsapp-webhook-production-release.yml"
+    and .status == "completed"
+    and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "cancelled")
+    and .head_sha == $expected_sha
+    and .run_attempt == $expected_attempt' source-release-run.json >/dev/null
+SHELL
+normalize = ->(lines) { lines.map { |line| line.strip.gsub(/[ \t]+/, " ") } }
+expected_lines = normalize.call(expected_block.lines)
+abort "source attempt validation must execute immediately after the pinned fetch" unless
+  normalize.call(active.take(expected_lines.length)) == expected_lines
+RUBY
+}
+
+validate_shared_release_concurrency() {
+  local file="$1"
+  ruby -ryaml - "$file" <<'RUBY' || fail "invalid shared release/rollback concurrency lock in $file"
+workflow = YAML.safe_load(File.read(ARGV.fetch(0)), aliases: false)
+abort "exact top-level concurrency lock required" unless workflow.fetch("concurrency") ==
+  { "group" => "whatsapp-webhook-production-release", "cancel-in-progress" => false }
+RUBY
+}
+
+validate_release_prerequisite_artifact() {
+  local file="$1"
+  ruby -ryaml - "$file" <<'RUBY' || fail "invalid database prerequisite artifact binding in $file"
+workflow = YAML.safe_load(File.read(ARGV.fetch(0)), aliases: false)
+abort "exact top-level database prerequisite artifact required" unless
+  workflow.fetch("env").fetch("DB_PREREQ_ARTIFACT") ==
+  "production-migration-deployment-99124a5d5175a7acc9658317bf0c3e3f5f88d004"
 RUBY
 }
 
@@ -410,7 +444,7 @@ for workflow in "$release" "$rollback" "$rollback_v168" "$rollback_v173" "$rollb
   validate_workflow_on_triggers "$workflow"
   validate_workflow_permissions "$workflow"
 
-  require_contains "$workflow" "group: whatsapp-webhook-production-release" "shared release/rollback concurrency lock"
+  validate_shared_release_concurrency "$workflow"
   require_contains "$workflow" "environment: supabase-production-readonly" "read-only production environment gate"
   if [[ "$workflow" == "$release" ]]; then
     require_job_regex "$workflow" "deploy" '^    environment: supabase-production$' "production mutation environment gate"
@@ -479,7 +513,7 @@ require_contains "$release" 'EXPECTED_LIVE_VERSION: "179"' "known live version b
 require_contains "$release" 'EXPECTED_LIVE_BUNDLE_SHA: 90016f4bece97aa664acfa6976bf61e2d626120352385be4d6a38c0fe20a63bf' "known live bundle baseline"
 require_contains "$release" 'DB_PREREQ_RUN_ID: "47303683729"' "database prerequisite run binding"
 require_contains "$release" 'DB_PREREQ_SHA: 99124a5d5175a7acc9658317bf0c3e3f5f88d004' "database prerequisite SHA binding"
-require_contains "$release" 'DB_PREREQ_ARTIFACT: production-migration-deployment-99124a5d5175a7acc9658317bf0c3e3f5f88d004' "database prerequisite artifact binding"
+validate_release_prerequisite_artifact "$release"
 require_contains "$release" 'supabase functions download whatsapp-webhook' "live source download"
 require_contains "$release" '--use-api' "API-based source unbundling"
 require_contains "$release" 'target-source-manifest.json' "reviewed source manifest"
