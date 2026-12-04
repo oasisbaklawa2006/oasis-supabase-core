@@ -1,6 +1,7 @@
 import {
   buildGenieTextPrompt,
   extractResponsesText,
+  genieParserTargetAllowsBuyer,
   normalizeGenieMimeType,
   parseGenieOrderRequest,
   validateGenieOrderLines,
@@ -586,5 +587,101 @@ Deno.test("XLSX document is accepted only with a ZIP signature; legacy XLS stays
       threw = true;
     }
     if (!threw) throw new Error("should reject " + bad.mime_type);
+  }
+});
+
+Deno.test("QA parser hold defaults closed and only authorizes two expiring approved identities", () => {
+  const qa = "https://skhpmltfjgqitntkmclb.supabase.co";
+  const production = "https://tcxvcatsqqertcnycuop.supabase.co";
+  const a = "00000000-0000-4000-8000-000000000001";
+  const b = "00000000-0000-4000-8000-000000000002";
+  const c = "00000000-0000-4000-8000-000000000003";
+  const now = Date.parse("2026-01-01T12:00:00Z");
+  const policy = JSON.stringify({
+    users: [a, b],
+    expires_at: "2026-01-01T12:30:00Z",
+  });
+  if (
+    genieParserTargetAllowsBuyer(qa, a, undefined, now) ||
+    genieParserTargetAllowsBuyer(qa, c, policy, now) ||
+    genieParserTargetAllowsBuyer(qa, a, policy, now + 3600000) ||
+    genieParserTargetAllowsBuyer(
+      "https://unknown.supabase.co",
+      a,
+      policy,
+      now,
+    ) ||
+    genieParserTargetAllowsBuyer(qa, a, "invalid", now)
+  ) throw new Error("unapproved QA access was allowed");
+  if (
+    !genieParserTargetAllowsBuyer(qa, a, policy, now) ||
+    !genieParserTargetAllowsBuyer(qa, b, policy, now) ||
+    !genieParserTargetAllowsBuyer(production, a, undefined, now)
+  ) throw new Error("approved path was incorrectly denied");
+});
+
+Deno.test("QA access rejects normalized impossible UTC calendar dates", () => {
+  const qa = "https://skhpmltfjgqitntkmclb.supabase.co";
+  const a = "00000000-0000-4000-8000-000000000001";
+  const b = "00000000-0000-4000-8000-000000000002";
+  for (
+    const [expires_at, now] of [
+      ["2026-02-30T12:30:00Z", "2026-03-02T12:00:00Z"],
+      ["2026-02-29T12:30:00Z", "2026-03-01T12:00:00Z"],
+      ["2026-04-31T12:30:00Z", "2026-05-01T12:00:00Z"],
+      ["2026-01-01T24:00:00Z", "2026-01-01T23:30:00Z"],
+    ]
+  ) {
+    if (
+      genieParserTargetAllowsBuyer(
+        qa,
+        a,
+        JSON.stringify({ users: [a, b], expires_at }),
+        Date.parse(now),
+      )
+    ) throw new Error("impossible calendar date accepted");
+  }
+  if (
+    !genieParserTargetAllowsBuyer(
+      qa,
+      a,
+      JSON.stringify({
+        users: [a, b],
+        expires_at: "2028-02-29T12:30:00Z",
+      }),
+      Date.parse("2028-02-29T12:00:00Z"),
+    )
+  ) throw new Error("valid leap day denied");
+});
+
+Deno.test("QA access rejects malformed buyer IDs with bounded UUID validation", () => {
+  const qa = "https://skhpmltfjgqitntkmclb.supabase.co";
+  const a = "abcdef01-abcd-4000-8000-abcdef012345";
+  const b = "00000000-0000-4000-8000-000000000002";
+  const now = Date.parse("2026-01-01T12:00:00Z");
+  const expires_at = "2026-01-01T12:30:00Z";
+  const policy = (users: unknown[]) => JSON.stringify({ users, expires_at });
+  if (!genieParserTargetAllowsBuyer(qa, a, policy([a, b]), now)) {
+    throw new Error("canonical lowercase UUID denied");
+  }
+  for (
+    const invalid of [
+      a.toUpperCase(),
+      a.slice(0, -1),
+      a + "0",
+      a + "\n",
+      a.replace("-", "_"),
+      a.replace("a", "g"),
+      "a".repeat(10000),
+      123,
+      null,
+    ]
+  ) {
+    if (
+      genieParserTargetAllowsBuyer(qa, a, policy([a, invalid]), now) ||
+      genieParserTargetAllowsBuyer(qa, a, policy([invalid, a]), now)
+    ) {
+      throw new Error("malformed allowlist identity accepted");
+    }
   }
 });
