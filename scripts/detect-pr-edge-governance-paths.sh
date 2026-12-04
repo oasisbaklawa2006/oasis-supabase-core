@@ -102,6 +102,7 @@ static_patterns = [
     "scripts/tests/verify-check-catalogue-media-promote-production-release.sh",
     ".github/workflows/whatsapp-webhook-production-rollback.yml",
     ".github/workflows/whatsapp-webhook-production-rollback-v168.yml",
+    ".github/workflows/whatsapp-webhook-production-rollback-v179.yml",
     ".github/workflows/admin-provision-user-production-first-deploy.yml",
     ".github/workflows/admin-provision-user-production-remove.yml",
     ".github/workflows/studio-ai-copy-qa-preflight.yml",

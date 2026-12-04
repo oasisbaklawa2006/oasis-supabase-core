@@ -176,8 +176,8 @@ jobs:
           jq -e --arg sha "$RELEASE_SHA" --arg run "$RUN_ID" --arg project "$PROJECT_REF" '
             .status == "VERIFIED" and .runId == $run and .releaseSha == $sha and
             .projectRef == $project and .function == "whatsapp-webhook" and
-            .previousVersion == 175 and .deployedVersion > 175 and
-            .previousBundleSha256 == "7ee2d17f3cc3a55788c061737015d8dc484bdafa4d31709cf3fd853322e980d4" and
+            .previousVersion == 179 and .deployedVersion > 179 and
+            .previousBundleSha256 == "90016f4bece97aa664acfa6976bf61e2d626120352385be4d6a38c0fe20a63bf" and
             .reviewedSourceClosureSha256 == .deployedSourceClosureSha256 and
             .negativeAuthSmoke.invalidChallenge.status == 403 and
             .negativeAuthSmoke.unauthenticatedPost.status == 401 and
