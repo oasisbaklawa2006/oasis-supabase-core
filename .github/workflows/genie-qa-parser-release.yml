@@ -15,10 +15,22 @@ on:
         description: Core#495:QA-PARSER-APPROVED:<reviewed-comment-id> (provider policy and budget included)
         required: true
         type: string
+      approved_preflight_run_id:
+        description: Successful exact-head preflight run (required for deploy)
+        required: false
+        type: string
+        default: ""
+      approved_preflight_artifact_id:
+        description: Independently reviewed preflight artifact (required for deploy)
+        required: false
+        type: string
+        default: ""
 permissions:
   contents: read
+  issues: read
+  actions: read
 concurrency:
-  group: genie-qa-ai-order-parse
+  group: genie-qa-msg91-edge-commission
   cancel-in-progress: false
 env:
   QA_REF: skhpmltfjgqitntkmclb
@@ -68,6 +80,8 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
       GH_TOKEN: ${{ github.token }}
       DEPLOY_REQUESTED: ${{ inputs.deploy }}
+      PRIOR_RUN: ${{ inputs.approved_preflight_run_id }}
+      PRIOR_ARTIFACT: ${{ inputs.approved_preflight_artifact_id }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -76,6 +90,10 @@ jobs:
       - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
         with:
           version: ${{ env.CLI_VERSION }}
+      - name: Install read-only census driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-psycopg2
       - name: Exact target, reviewed reference, provider name and immutable baseline
         run: |
           set -euo pipefail
@@ -89,8 +107,37 @@ jobs:
           approval_id="${APPROVAL_REFERENCE##*:}"
           gh api "repos/$GITHUB_REPOSITORY/issues/comments/$approval_id" --jq .issue_url | grep -Fx "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/495" >/dev/null
           test -n "$SUPABASE_ACCESS_TOKEN"
+          if [[ "$DEPLOY_REQUESTED" == true ]]; then
+            [[ "$PRIOR_RUN" =~ ^[1-9][0-9]*$ ]]
+            [[ "$PRIOR_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR_RUN" | jq -e --arg sha "$RELEASE_SHA" '.head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and .conclusion=="success" and .name=="Genie QA ai-order-parse protected release"' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PRIOR_ARTIFACT" | jq -e --argjson run "$PRIOR_RUN" --arg sha "$RELEASE_SHA" '.expired==false and .workflow_run.id==$run and (.name|startswith("genie-qa-parser-preflight-"+$sha+"-"))' >/dev/null
+          else
+            test -z "$PRIOR_RUN"
+            test -z "$PRIOR_ARTIFACT"
+          fi
           python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-baseline.json"
           python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/parser-manifest.json"
+      - name: Capture protected state before release
+        env:
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+        run: /usr/bin/python3 scripts/genie-qa/parser_preservation.py "$RUNNER_TEMP/qa-state-before.json"
+      - name: Retrieve independently reviewed exact preflight
+        if: inputs.deploy == true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.approved_preflight_artifact_id }}
+          run-id: ${{ inputs.approved_preflight_run_id }}
+          github-token: ${{ github.token }}
+          path: reviewed-preflight
+      - name: Compare reviewed evidence with current source and state
+        if: inputs.deploy == true
+        run: |
+          set -euo pipefail
+          for file in qa-baseline.json parser-manifest.json qa-state-before.json; do
+            cmp "reviewed-preflight/$file" "$RUNNER_TEMP/$file"
+          done
       - name: Deploy only the named QA parser
         if: inputs.deploy == true
         run: |
@@ -112,7 +159,28 @@ jobs:
           python3 scripts/edge-function-source-manifest.py "$dir/supabase/functions" ai-order-parse --output "$RUNNER_TEMP/parser-deployed.json"
           cmp "$RUNNER_TEMP/parser-manifest.json" "$RUNNER_TEMP/parser-deployed.json"
           echo "QA named function deployed; exact source closure and JWT verified. Authenticated runtime smoke remains separate." >> "$GITHUB_STEP_SUMMARY"
-      - name: Record sanitized evidence
+      - name: Verify protected state after release attempt
+        if: always() && inputs.deploy == true
+        env:
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/qa-state-before.json"
+          /usr/bin/python3 scripts/genie-qa/parser_preservation.py "$RUNNER_TEMP/qa-state-after.json"
+          cmp "$RUNNER_TEMP/qa-state-before.json" "$RUNNER_TEMP/qa-state-after.json"
+      - name: Record sanitized preflight evidence
+        if: inputs.deploy == false
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-parser-preflight-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/qa-baseline.json
+            ${{ runner.temp }}/parser-manifest.json
+            ${{ runner.temp }}/qa-state-before.json
+          if-no-files-found: error
+      - name: Record sanitized deployment evidence
+        if: inputs.deploy == true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: genie-qa-parser-${{ github.sha }}-${{ github.run_attempt }}
@@ -121,4 +189,6 @@ jobs:
             ${{ runner.temp }}/parser-manifest.json
             ${{ runner.temp }}/qa-after.json
             ${{ runner.temp }}/parser-deployed.json
+            ${{ runner.temp }}/qa-state-before.json
+            ${{ runner.temp }}/qa-state-after.json
           if-no-files-found: error

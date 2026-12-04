@@ -1,0 +1,22 @@
+name: Genie QA parser offline checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/genie-qa/parser_*.py'
+      - 'scripts/tests/test_genie_qa_parser_release.py'
+      - '.github/workflows/genie-qa-parser*.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m py_compile scripts/genie-qa/parser_release_inventory.py scripts/genie-qa/parser_authenticated_smoke.py scripts/genie-qa/parser_preservation.py
+          python3 -m unittest discover -s scripts/tests -p test_genie_qa_parser_release.py -v

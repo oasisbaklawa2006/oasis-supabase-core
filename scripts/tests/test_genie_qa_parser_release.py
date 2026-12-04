@@ -1,0 +1,53 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "genie-qa"))
+import parser_release_inventory as inv
+import parser_authenticated_smoke as smoke
+from negative_http_transport import Denied
+
+
+class ParserReleaseTests(unittest.TestCase):
+    def test_secret_inventory_fail_closed(self):
+        inv.validate_secret_names([{"name": "GEMINI_API_KEY"}])
+        for rows in ([], [{"name": "GEMINI_API_KEY"}, {"name": "OPENAI_API_KEY"}],
+                     [{"name": "GEMINI_API_KEY"}, {"name": "GEMINI_API_KEY"}]):
+            with self.assertRaises(Denied):
+                inv.validate_secret_names(rows)
+
+    def test_exact_functions_and_first_deploy(self):
+        rows = {slug: {"slug": slug, "version": version, "ezbr_sha256": digest,
+                       "status": "ACTIVE", "verify_jwt": False}
+                for slug, (version, digest) in inv.BUNDLES.items()}
+        with patch.object(inv, "management", return_value=[{"name": "GEMINI_API_KEY"}]), patch.object(inv, "function_inventory", return_value=rows):
+            self.assertEqual(len(inv.snapshot("before")["functions"]), 3)
+            rows["ai-order-parse"] = {"slug": "ai-order-parse", "version": 1,
+                                      "status": "ACTIVE", "verify_jwt": True,
+                                      "ezbr_sha256": "a" * 64}
+            self.assertEqual(len(inv.snapshot("after")["functions"]), 4)
+            with self.assertRaises(Denied):
+                inv.snapshot("before")
+            rows["ai-order-parse"]["verify_jwt"] = False
+            with self.assertRaises(Denied):
+                inv.snapshot("after")
+
+    def test_response_rejects_invalid_and_invented_lines(self):
+        line = {"productName": "Synthetic Genie Cashew", "quantity": 9, "uom": "kg"}
+        smoke.verify_response(200, {"ok": True, "lines": [line]}, 200, smoke.EXPECTED, "text")
+        for value in (True, "9", float("nan"), -9, 10):
+            with self.assertRaises(Denied):
+                smoke.verify_response(200, {"ok": True, "lines": [dict(line, quantity=value)]},
+                                      200, smoke.EXPECTED, "text")
+        with self.assertRaises(Denied):
+            smoke.verify_response(401, {"ok": True, "lines": [line]}, 401, None, "deny")
+
+    def test_distinct_company_scope(self):
+        with patch.object(smoke, "identity", side_effect=[("a", "company"), ("b", "company"), ("c", None)]):
+            with self.assertRaises(Denied):
+                smoke.verify_identities("public", ("a", "b", "c"))
+
+
+if __name__ == "__main__":
+    unittest.main()
