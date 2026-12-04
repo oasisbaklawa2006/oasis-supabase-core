@@ -138,6 +138,20 @@ export async function dispatchClaimedOperatorReply(
     throw new OperatorReplyDispatchError("PROVIDER_NOT_CONFIGURED");
   }
 
+  // The fence is durable before the external side effect. An uncertain
+  // acknowledgement is also a refusal to send, not permission to retry.
+  const fenced = await rpcOrThrow(
+    "SEND_FENCE_FAILED",
+    admin.rpc("begin_click2api_whatsapp_operator_reply_send", {
+      p_reply_id: row.id,
+      p_lease_token: row.lease_token,
+    }),
+    true,
+  );
+  if (fenced !== true) {
+    throw new OperatorReplyDispatchError("SEND_FENCE_FAILED", undefined, true);
+  }
+
   let providerResponse: Response;
   try {
     providerResponse = await fetch(CLICK2API_ENDPOINT, {
@@ -163,8 +177,13 @@ export async function dispatchClaimedOperatorReply(
         p_error_detail: error instanceof Error ? error.message : String(error),
         p_acceptance_unknown: true,
       }),
+      true,
     );
-    return { provider_message_id: "", status: "ACCEPTANCE_UNKNOWN" };
+    return {
+      provider_message_id: "",
+      status: "ACCEPTANCE_UNKNOWN",
+      stopBatch: true,
+    };
   }
 
   // Never parse or persist a redirect response body: it cannot establish
@@ -174,25 +193,66 @@ export async function dispatchClaimedOperatorReply(
   const providerBody = redirectBlocked
     ? {}
     : await providerResponse.json().catch(() => ({}));
+  // Preserve an explicit message ID for exact-match callbacks. The selector
+  // falls back to the transport queue ID only when no message ID is supplied.
   const providerId = redirectBlocked
     ? null
     : selectClick2ApiProviderMessageId(providerBody);
-  if (providerResponse.ok && providerId != null) {
-    const completed = await rpcOrThrow(
-      "COMPLETE_FAILED",
-      admin.rpc("complete_whatsapp_operator_reply", {
-        p_reply_id: row.id,
-        p_lease_token: row.lease_token,
-        p_provider: "click2api",
-        p_provider_message_id: String(providerId),
-      }),
-    );
-    return {
-      provider_message_id: String(providerId),
-      status: String(
-        (completed as Record<string, unknown>).status ?? "ACCEPTED",
-      ),
-    };
+  const queueIds = new Set(
+    [
+      providerBody?.queue_id,
+      providerBody?.message?.queue_id,
+      providerBody?.response?.queue_id,
+    ]
+      .filter((id): id is string =>
+        typeof id === "string" &&
+        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+      )
+      .map((id) => id.toLowerCase()),
+  );
+  // Conflicting queue identities are ambiguous acceptance, not a resend.
+  if (providerResponse.ok && providerId != null && queueIds.size <= 1) {
+    try {
+      const completed = await rpcOrThrow(
+        "COMPLETE_FAILED",
+        admin.rpc("complete_click2api_whatsapp_operator_reply", {
+          p_reply_id: row.id,
+          p_lease_token: row.lease_token,
+          p_provider_message_id: String(providerId),
+          p_http_status: providerResponse.status,
+          p_click2api_queue_id: [...queueIds][0] ?? null,
+        }),
+      );
+      return {
+        provider_message_id: String(providerId),
+        status: String(
+          (completed as Record<string, unknown>).status ?? "ACCEPTED",
+        ),
+      };
+    } catch (completionError) {
+      const cause = completionError instanceof Error
+        ? completionError.message.slice(0, 200)
+        : "unknown";
+      // A 2xx may already represent a real customer send. A database
+      // conflict or transport failure must never authorize another send.
+      await rpcOrThrow(
+        "FAIL_ACCEPTANCE_UNKNOWN",
+        admin.rpc("fail_whatsapp_operator_reply", {
+          p_reply_id: row.id,
+          p_lease_token: row.lease_token,
+          p_error_code: "PROVIDER_ACCEPTANCE_COMPLETION_FAILED",
+          p_error_detail:
+            `Click2API accepted HTTP request; completion uncertain: ${cause}`,
+          p_acceptance_unknown: true,
+        }),
+        true,
+      );
+      return {
+        provider_message_id: "",
+        status: "ACCEPTANCE_UNKNOWN",
+        stopBatch: true,
+      };
+    }
   }
 
   // A redirected POST may have been accepted before the redirect was
@@ -217,7 +277,7 @@ export async function dispatchClaimedOperatorReply(
     }),
     // If a redirect's quarantine write fails, stop before claiming another
     // recipient even though the RPC error is thrown before a normal outcome.
-    redirectBlocked,
+    acceptanceUnknown,
   );
   const persistedStatus = (failedRow as Record<string, unknown> | null)?.status;
   return {
@@ -229,7 +289,7 @@ export async function dispatchClaimedOperatorReply(
       : acceptanceUnknown
       ? "ACCEPTANCE_UNKNOWN"
       : "FAILED_RETRYABLE",
-    stopBatch: providerResponse.status === 401 || redirectBlocked,
+    stopBatch: providerResponse.status === 401 || acceptanceUnknown,
   };
 }
 
@@ -289,8 +349,8 @@ export async function consumeAvailableReplies(
       } else {
         processed += 1;
       }
-      // Do not claim another recipient in the same tick after a provider
-      // credential rejection. Never replay the rejected terminal row.
+      // Stop after a credential rejection or any unconfirmed acceptance.
+      // Never replay the rejected or uncertain row.
       if (outcome.stopBatch === true) break;
     } catch (error) {
       const code = error instanceof OperatorReplyDispatchError

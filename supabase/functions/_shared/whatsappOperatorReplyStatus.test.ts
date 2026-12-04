@@ -34,7 +34,7 @@ class FakeAdmin {
                 const result = { error: { code: "23505", message: "duplicate audit ID" } };
                 return onFulfilled ? await onFulfilled(result) : result;
               }
-              self.tables.debug_webhooks.push(row);
+              self.tables.debug_webhooks.push({ ...row, operator_receipt_verified: row.direction === "provider_status_unmatched" });
             }
             const result = { error: null };
             return onFulfilled ? await onFulfilled(result) : result;
@@ -92,7 +92,8 @@ class FakeAdmin {
   }
 
   async rpc(name: string, args: Record<string, unknown>) {
-    if (name !== "persist_whatsapp_operator_reply_provider_status") {
+    if (name !== "persist_whatsapp_operator_reply_provider_status" &&
+        name !== "persist_whatsapp_operator_reply_correlated_status") {
       return { data: null, error: { message: "unexpected rpc" } };
     }
 
@@ -530,5 +531,22 @@ Deno.test("utility webhook delivered-before-sent then read is monotonic and repl
     admin.events.length !== 2 || row.status !== "READ"
   ) {
     throw new Error("replayed callbacks mutated read status or audit evidence");
+  }
+});
+
+Deno.test("staff-writable legacy receipt flags cannot authorize replay", async () => {
+  const admin = new FakeAdmin();
+  admin.tables.whatsapp_operator_reply_outbox.push({
+    id: "protected", provider_message_id: "wamid.forged", status: "ACCEPTED",
+  });
+  admin.tables.debug_webhooks.push({
+    id: "forged", direction: "provider_status_unmatched", processed: false,
+    wamid: "wamid.forged", operator_receipt_verified: false,
+    raw_payload: { provider_status: "read", receipt_correlation_v2: true },
+  });
+  const outcome = await reconcileUnmatchedOperatorReplyStatuses(admin as any);
+  if (outcome.checked !== 0 || admin.events.length !== 0 ||
+      admin.tables.whatsapp_operator_reply_outbox[0].status !== "ACCEPTED") {
+    throw new Error("unverified receipt was replayed");
   }
 });

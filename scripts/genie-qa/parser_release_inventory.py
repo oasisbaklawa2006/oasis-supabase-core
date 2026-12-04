@@ -33,7 +33,11 @@ def approved_credential(rows):
     actual = next(row.get("digest") for row in rows if row["name"] == "GEMINI_API_KEY")
     require(isinstance(actual, str) and hmac.compare_digest(actual, expected),
             "QA_GEMINI_CREDENTIAL_DRIFT")
-    return approval
+    tag_key = os.environ.get("QA_CREDENTIAL_TAG_KEY", "")
+    require(re.fullmatch(r"[0-9a-f]{64}", tag_key) is not None, "QA_TAG_KEY_INVALID")
+    require(not hmac.compare_digest(tag_key, expected), "QA_TAG_KEY_NOT_INDEPENDENT")
+    message = ("genie-qa-credential-v1:" + REF + ":" + approval + ":" + actual).encode()
+    return approval, hmac.digest(bytes.fromhex(tag_key), message, "sha256").hex()
 
 
 def validate_existing(slug, row, version, digest):
@@ -56,7 +60,7 @@ def validate_parser(row):
 def snapshot(phase):
     require(REF == "skhpmltfjgqitntkmclb", "WRONG_QA_TARGET")
     require(phase in ("before", "after"), "INVALID_PHASE")
-    approval = approved_credential(management("secrets"))
+    approval, credential_tag = approved_credential(management("secrets"))
     rows = function_inventory()
     expected = set(BUNDLES)
     if phase == "after":
@@ -66,7 +70,7 @@ def snapshot(phase):
         validate_existing(slug, rows[slug], version, digest)
     if phase == "after":
         validate_parser(rows["ai-order-parse"])
-    return {"project_ref": REF, "credential_approval": approval,
+    return {"project_ref": REF, "credential_approval": approval, "credential_tag": credential_tag,
             "functions": [{key: rows[slug].get(key) for key in FIELDS}
                           for slug in sorted(expected)]}
 

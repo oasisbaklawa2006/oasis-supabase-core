@@ -3,6 +3,7 @@ import { verifyChallengeToken, verifyMetaSignature } from "./whatsappWebhookSecu
 export type WebhookStatusEvent = {
   status: string;
   providerMessageId: string | null;
+  click2apiQueueId?: string;
   providerErrorCode?: string | number | null;
 };
 
@@ -157,5 +158,46 @@ export async function authenticateAndParseWebhook(args: {
     return { ok: false, status: 400, code: "invalid_json" };
   }
   const { events: statusEvents, quarantined: statusQuarantined } = detectWebhookStatusEventsWithQuarantine(payload);
+  if (source === "click2api") {
+    const queueId = payload?.message?.queue_id;
+    // A valid UUID queue is an explicit identity and must never be dropped in favor of a standalone ID. Any other
+    // queue value (e.g. the legacy "q-1" shape) keeps the pre-existing wamid-only behaviour until real Click2API
+    // queue-ID traffic has been observed; owner decision, do not tighten without that evidence.
+    if (typeof queueId === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(queueId)) {
+      if (Array.isArray(payload?.entry)) {
+        return { ok: false, status: 400, code: "ambiguous_click2api_receipt" };
+      }
+      const messages = payload?.response?.messages;
+      if (messages !== undefined &&
+          (!Array.isArray(messages) || messages.length > 1)) {
+        return { ok: false, status: 400, code: "ambiguous_click2api_receipt" };
+      }
+      const hasMessage = Array.isArray(messages) && messages.length === 1;
+      const messageId = hasMessage ? messages[0]?.id : null;
+      if (hasMessage && (typeof messageId !== "string" ||
+          !/^wamid\.[A-Za-z0-9+/=_-]{1,122}$/.test(messageId))) {
+        return { ok: false, status: 400, code: "invalid_click2api_message_id" };
+      }
+      const event = statusEvents[0];
+      const normalizedQueue = queueId.toLowerCase();
+      if (event) {
+        // Every emitted dedicated receipt carries the explicit validated queue.
+        event.providerMessageId = hasMessage ? messageId : normalizedQueue;
+        event.click2apiQueueId = normalizedQueue;
+        if (hasMessage && event.status.trim().toLowerCase() === "queued") {
+          // A queued bridge is identity evidence only. The correlated RPC
+          // can bind an already accepted reply without advancing delivery.
+          event.status = "accepted";
+        }
+      } else if (hasMessage) {
+        // Statusless identity bridge, never infer a delivery receipt.
+        statusEvents.push({
+          status: "accepted",
+          providerMessageId: messageId,
+          click2apiQueueId: normalizedQueue,
+        });
+      }
+    }
+  }
   return { ok: true, payload, statusEvent: statusEvents[0] ?? null, statusEvents, statusQuarantined };
 }

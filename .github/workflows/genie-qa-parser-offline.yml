@@ -21,5 +21,5 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          python3 -m py_compile scripts/genie-qa/parser_release_inventory.py scripts/genie-qa/parser_authenticated_smoke.py scripts/genie-qa/parser_preservation.py
+          python3 -m py_compile scripts/genie-qa/parser_release_inventory.py scripts/genie-qa/parser_authenticated_smoke.py scripts/genie-qa/parser_preservation.py scripts/genie-qa/parser_window.py
           python3 -m unittest discover -s scripts/tests -p test_genie_qa_parser_release.py -v

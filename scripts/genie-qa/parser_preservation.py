@@ -5,8 +5,26 @@ import sys
 import tempfile
 from pathlib import Path
 
-from negative_http_transport import Denied, ROOT, db, require, snapshot
+from negative_http_transport import CAS_HASH, Denied, ROOT, db, require, snapshot
 from verify_qa_target import validate_target
+
+
+# Eligible definition matches the canonical 20261113120000 migration;
+# CAS_HASH is the existing reviewed PT409 authority pin. Exact owner and
+# explicit grants observed read-only on the isolated QA project.
+ELIGIBLE_HASH = "09b9530f0e7d855352b9eab05fe86bae986da9373867e5a227885931e2e94ce9"
+ELIGIBLE_RPC = "customer_buyer_eligible_company_id()"
+CAS_RPC = "update_customer_order_draft_line_genie_if_quantity_v1(uuid,uuid,numeric,numeric)"
+REVIEWED_ACL = "{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}"
+
+
+def validate_rpc_fingerprints(rows):
+    expected = {
+        name: {"definition_sha256": digest, "owner": "postgres", "acl": REVIEWED_ACL,
+               "anon": False, "authenticated": True, "service_role": True}
+        for name, digest in ((ELIGIBLE_RPC, ELIGIBLE_HASH), (CAS_RPC, CAS_HASH))
+    }
+    require(rows == expected, "QA_RPC_AUTHORITY_DRIFT")
 
 
 def main():
@@ -33,7 +51,10 @@ def main():
         )""", env)
         require(json.loads(state) == {"eligible_rpc": True, "pt409": True, "unsafe": 0, "cron": False},
                 "QA_AUTHORITY_DRIFT")
-        rpc_state = db("""SELECT jsonb_object_agg(p.oid::regprocedure::text,
+        rpc_state = db("""SELECT jsonb_object_agg(
+            CASE WHEN p.oid='public.customer_buyer_eligible_company_id()'::regprocedure
+                 THEN 'customer_buyer_eligible_company_id()'
+                 ELSE 'update_customer_order_draft_line_genie_if_quantity_v1(uuid,uuid,numeric,numeric)' END,
             jsonb_build_object(
                 'definition_sha256',encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),
                 'owner',pg_get_userbyid(p.proowner),
@@ -46,8 +67,7 @@ def main():
                 'public.update_customer_order_draft_line_genie_if_quantity_v1(uuid,uuid,numeric,numeric)'::regprocedure
             )""", env)
         rpc_fingerprints = json.loads(rpc_state)
-        require(isinstance(rpc_fingerprints, dict) and len(rpc_fingerprints) == 2,
-                "QA_RPC_FINGERPRINT_INVALID")
+        validate_rpc_fingerprints(rpc_fingerprints)
         output = {"ledger_count": len(live), "latest_version": live[-1],
                   "protected_state_sha256": snapshot(env), "rpc_fingerprints": rpc_fingerprints}
     Path(sys.argv[1]).write_text(json.dumps(output, sort_keys=True) + "\n", encoding="utf-8")

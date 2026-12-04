@@ -101,6 +101,7 @@ jobs:
       - name: Exact target, reviewed reference, provider identity and immutable baseline
         env:
           QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
           QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
           GH_TOKEN: ${{ github.token }}
@@ -157,6 +158,7 @@ jobs:
         if: inputs.deploy == true
         env:
           QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
           QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
           QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
@@ -172,12 +174,15 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py
           python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-immediate.json"
           cmp "$RUNNER_TEMP/qa-baseline.json" "$RUNNER_TEMP/qa-immediate.json"
-          touch "$RUNNER_TEMP/qa-deploy-attempted"
-          supabase functions deploy ai-order-parse --project-ref "$QA_REF" --use-api
+          # Reserve the full bounded deploy/readback budget immediately before the write.
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --min-seconds 900 --deadline-file "$RUNNER_TEMP/qa-window-deadline"
+          printf 'deploy_attempted\n' > "$RUNNER_TEMP/qa-deploy-attempted"
+          timeout --kill-after=10s 240s supabase functions deploy ai-order-parse --project-ref "$QA_REF" --use-api
       - name: Verify deployed closure and preserved functions
         if: always() && inputs.deploy == true && steps.deploy_parser.outcome != 'skipped'
         env:
           QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
           QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
           QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
           GH_TOKEN: ${{ github.token }}
@@ -186,14 +191,15 @@ jobs:
           set -euo pipefail
           test -f "$RUNNER_TEMP/qa-deploy-attempted"
           python3 scripts/genie-qa/parser_release_inventory.py observe "$RUNNER_TEMP/qa-observed.json"
-          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-window-deadline"
           python3 scripts/genie-qa/parser_release_inventory.py after "$RUNNER_TEMP/qa-after.json"
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
-          (cd "$dir" && supabase --workdir "$dir" functions download ai-order-parse --project-ref "$QA_REF" --use-api)
+          (cd "$dir" && timeout --kill-after=10s 180s supabase --workdir "$dir" functions download ai-order-parse --project-ref "$QA_REF" --use-api)
           python3 scripts/edge-function-source-manifest.py "$dir/supabase/functions" ai-order-parse --output "$RUNNER_TEMP/parser-deployed.json"
           cmp "$RUNNER_TEMP/parser-manifest.json" "$RUNNER_TEMP/parser-deployed.json"
-          echo "QA named function deployed; exact source closure and JWT verified. Authenticated runtime smoke remains separate." >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/genie-qa/parser_release_inventory.py after "$RUNNER_TEMP/qa-final-inventory.json"
+          cmp "$RUNNER_TEMP/qa-after.json" "$RUNNER_TEMP/qa-final-inventory.json"
       - name: Verify protected state after release attempt
         if: always() && inputs.deploy == true
         env:
@@ -204,6 +210,16 @@ jobs:
           test -s "$RUNNER_TEMP/qa-state-before.json"
           /usr/bin/python3 scripts/genie-qa/parser_preservation.py "$RUNNER_TEMP/qa-state-after.json"
           cmp "$RUNNER_TEMP/qa-state-before.json" "$RUNNER_TEMP/qa-state-after.json"
+      - name: Verify the original writer deadline after final readback
+        if: inputs.deploy == true
+        env:
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/qa-window-deadline"
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-window-deadline"
+          echo "QA named function deployed; exact source closure, JWT, protected state and writer deadline verified. Runtime smoke remains separate." >> "$GITHUB_STEP_SUMMARY"
       - name: Record sanitized preflight evidence
         if: inputs.deploy == false
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -222,6 +238,9 @@ jobs:
           path: |
             ${{ runner.temp }}/qa-baseline.json
             ${{ runner.temp }}/parser-manifest.json
+            ${{ runner.temp }}/qa-deploy-attempted
+            ${{ runner.temp }}/qa-window-deadline
+            ${{ runner.temp }}/qa-final-inventory.json
             ${{ runner.temp }}/qa-observed.json
             ${{ runner.temp }}/qa-after.json
             ${{ runner.temp }}/parser-deployed.json

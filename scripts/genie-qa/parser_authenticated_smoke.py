@@ -17,7 +17,9 @@ ORDER = {"mode": "text", "text": "Synthetic Genie Cashew 9 kg", "locale": "en-IN
 EXPECTED = [("synthetic genie cashew", 9, "kg")]
 MEDIA = (("order.png", "image", "image/png"),
          ("order.pdf", "document", "application/pdf"),
-         ("order.wav", "audio", "audio/wav"))
+         ("order.wav", "audio", "audio/wav"),
+         ("xlsxwriter_formulas.xlsx", "document", MIME_XLSX))
+EXPECTED_XLSX = [("kaju katli", 4, "kg"), ("बादाम बकलावा", 1.5, "kg")]
 
 
 def headers(key, token=None):
@@ -66,6 +68,18 @@ def verify_response(status, body, expected_status, expected_lines, label):
     require(status == expected_status and isinstance(body, dict), "HTTP_UNEXPECTED:" + label)
     if expected_lines is None:
         require(body.get("ok") is not True and not body.get("lines"), "DENIAL_FAILED:" + label)
+        if label in ("missing_jwt", "invalid_jwt", "ineligible"):
+            handler = body.get("ok") is False and body.get("error") == "unauthorized"
+            message = body.get("message", body.get("msg", ""))
+            gateway = ("ok" not in body and isinstance(message, str)
+                       and re.search(r"jwt|token|header|authoriz", message, re.I) is not None
+                       and re.search(r"api[ _-]?key", json.dumps(body), re.I) is None)
+            if label == "invalid_jwt":
+                require(gateway, "JWT_GATEWAY_REJECTION_NOT_PROVEN")
+            elif label == "ineligible":
+                require(handler, "PARSER_UNAUTHORIZED_NOT_PROVEN")
+            else:
+                require(handler or gateway, "MISSING_JWT_DENIAL_NOT_PROVEN")
     else:
         require(body.get("ok") is True, "INVALID_RESULT:" + label)
         require(canonical_lines(body.get("lines")) == sorted(expected_lines),
@@ -99,7 +113,8 @@ def verified_media(directory, approved_manifest_digest):
             "FIXTURE_MANIFEST_INVALID")
     cases = []
     for name, mode, mime in MEDIA:
-        path = directory / name
+        path = (ROOT / "supabase/functions/_shared/fixtures/genie-xlsx" / name
+                if mime == MIME_XLSX else directory / name)
         require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 1048576,
                 "FIXTURE_INVALID:" + name)
         with path.open("rb") as handle:
@@ -107,7 +122,8 @@ def verified_media(directory, approved_manifest_digest):
         require(0 < len(data) <= 1048576, "FIXTURE_INVALID:" + name)
         require(hashlib.sha256(data).hexdigest() == manifest[name],
                 "FIXTURE_DIGEST_MISMATCH:" + name)
-        cases.append((name, media_request(name, mode, mime, data)))
+        cases.append((name, media_request(name, mode, mime, data),
+                      EXPECTED_XLSX if mime == MIME_XLSX else EXPECTED))
     return cases
 
 
@@ -134,12 +150,8 @@ def main():
     # Six positive calls total; up to 18 upstream attempts. No retry here.
     probe(key, "text_a", a, ORDER, 200, EXPECTED)
     probe(key, "text_b", b, ORDER, 200, EXPECTED)
-    for name, request in cases:
-        probe(key, name, a, request, 200, EXPECTED)
-    fixture = ROOT / "supabase/functions/_shared/fixtures/genie-xlsx/xlsxwriter_formulas.xlsx"
-    expected_xlsx = [("kaju katli", 4, "kg"), ("बादाम बकलावा", 1.5, "kg")]
-    probe(key, "xlsx", a, media_request(fixture.name, "document", MIME_XLSX, fixture.read_bytes()),
-          200, expected_xlsx)
+    for name, request, expected in cases:
+        probe(key, name, a, request, 200, expected)
     print("QA_PARSER_SYNTHETIC_SMOKE_PASS; no commercial commit invoked")
 
 

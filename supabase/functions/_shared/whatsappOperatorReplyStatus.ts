@@ -2,6 +2,7 @@
 export type ProviderStatusEvent = {
   status: string;
   providerMessageId: string | null;
+  click2apiQueueId?: string;
   providerErrorCode?: string | number | null;
 };
 
@@ -56,6 +57,7 @@ export function shouldAdvanceOperatorReplyStatus(current: string, target: string
 export async function persistOperatorReplyProviderStatus(
   admin: AdminClient,
   event: ProviderStatusEvent,
+  useCorrelation = true,
 ): Promise<{ matched: boolean; updated: boolean; status: string | null }> {
   const providerMessageId = event.providerMessageId?.trim() ?? "";
   const targetStatus = normalizeOperatorReplyProviderStatus(event.status);
@@ -65,7 +67,7 @@ export async function persistOperatorReplyProviderStatus(
   // Do not put arbitrary provider text, phone numbers or raw callbacks into the audit ledger.
   const providerErrorCode = String(event.providerErrorCode ?? "")
     .replace(/[^a-zA-Z0-9_.:-]/g, "").slice(0, 64);
-  const rpcResult = await admin.rpc("persist_whatsapp_operator_reply_provider_status", {
+  const args = {
     p_provider_message_id: providerMessageId,
     p_status: targetStatus,
     p_evidence: {
@@ -74,7 +76,13 @@ export async function persistOperatorReplyProviderStatus(
       provider_message_id_present: true,
       ...(targetStatus === "FAILED_FINAL" && providerErrorCode ? { provider_error_code: providerErrorCode } : {}),
     },
-  }) as QueryResult<Record<string, unknown>>;
+  };
+  const rpcResult = (useCorrelation && (providerMessageId.startsWith("wamid.") || event.click2apiQueueId !== undefined)
+    ? await admin.rpc("persist_whatsapp_operator_reply_correlated_status", {
+      ...args,
+      p_click2api_queue_id: event.click2apiQueueId ?? null,
+    })
+    : await admin.rpc("persist_whatsapp_operator_reply_provider_status", args)) as QueryResult<Record<string, unknown>>;
   if (rpcResult.error) throw new Error(`WA_STATUS_RPC_FAILED:${rpcResult.error.message.slice(0, 160)}`);
   const payload = rpcResult.data ?? {};
   return {
@@ -90,12 +98,15 @@ export async function unmatchedStatusAuditUuid(
   providerMessageId: string,
   status: string,
   providerErrorCode?: string | number | null,
+  click2apiQueueId?: string,
 ): Promise<string> {
   const boundedError = String(providerErrorCode ?? "").replace(/[^a-zA-Z0-9_.:-]/g, "").slice(0, 64);
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(JSON.stringify([
-      "oasis/wa450/unmatched-status/v1", providerMessageId.trim(), status, boundedError,
+      click2apiQueueId ? "oasis/wa450/unmatched-status/queue-v2" : "oasis/wa450/unmatched-status/v1",
+      providerMessageId.trim(), status, boundedError,
+      ...(click2apiQueueId ? [click2apiQueueId] : []),
     ])),
   );
   const bytes = new Uint8Array(digest).slice(0, 16);
@@ -130,6 +141,7 @@ export async function reconcileUnmatchedOperatorReplyStatuses(
     let query = admin.from("debug_webhooks")
       .select("id,wamid,raw_payload")
       .eq("direction", "provider_status_unmatched")
+      .eq("operator_receipt_verified", true)
       .eq("processed", false);
     if (afterId) query = query.gt("id", afterId);
     return query.order("id", { ascending: true }).limit(limit) as PromiseLike<
@@ -162,7 +174,8 @@ export async function reconcileUnmatchedOperatorReplyStatuses(
         providerMessageId,
         status,
         providerErrorCode: typeof raw.provider_error_code === "string" ? raw.provider_error_code : null,
-      });
+        click2apiQueueId: typeof raw.click2api_queue_id === "string" ? raw.click2api_queue_id : undefined,
+      }, true);
       if (!result.matched) { pending++; continue; }
       const update = await admin.from("debug_webhooks")
         .update({ processed: true, discard_reason: "operator_reply_outbox_reconciled" })
@@ -201,8 +214,9 @@ export async function quarantineUnmatchedOperatorReplyStatus(
   if (!normalized || !providerMessageId) {
     throw new Error("WA_STATUS_QUARANTINE_INVALID");
   }
+  const auditId = await unmatchedStatusAuditUuid(providerMessageId, normalized, event.providerErrorCode, event.click2apiQueueId);
   const insertResult = await admin.from("debug_webhooks").insert({
-    id: await unmatchedStatusAuditUuid(providerMessageId, normalized, event.providerErrorCode),
+    id: auditId,
     direction: "provider_status_unmatched",
     wamid: providerMessageId,
     processed: false,
@@ -213,11 +227,18 @@ export async function quarantineUnmatchedOperatorReplyStatus(
       target_status: normalized,
       provider_message_id: providerMessageId,
       quarantine: "WA_STATUS_OUTBOX_UNMATCHED",
+      receipt_correlation_v2: true,
+      ...(event.providerErrorCode ? { provider_error_code: String(event.providerErrorCode).replace(/[^a-zA-Z0-9_.:-]/g, "").slice(0, 64) } : {}),
+      ...(event.click2apiQueueId ? { click2api_queue_id: event.click2apiQueueId } : {}),
     },
   }) as { error: { code?: string; message: string } | null };
   // The primary key is derived from provider ID + bounded status, making repeated
   // provider callbacks idempotent even when requests race.
-  if (insertResult.error && insertResult.error.code !== "23505") {
+  if (insertResult.error?.code === "23505") {
+    const existing = await admin.from("debug_webhooks").select("id")
+      .eq("id", auditId).eq("operator_receipt_verified", true).maybeSingle() as QueryResult<Record<string, unknown>>;
+    if (existing.error || !existing.data) throw new Error("WA_STATUS_UNVERIFIED_DUPLICATE");
+  } else if (insertResult.error) {
     throw new Error(`WA_STATUS_QUARANTINE_FAILED:${insertResult.error.message.slice(0, 160)}`);
   }
 }
