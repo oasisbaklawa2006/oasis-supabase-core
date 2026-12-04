@@ -333,11 +333,13 @@ expect_validator_failure "sole failure diagnostics upload without scan" \
 legacy_attempt="$fixture_dir/legacy-attempt.yml"
 python3 - "$rollback_v179_workflow" "$legacy_attempt" <<'PY'
 from pathlib import Path
+import re
 import sys
 
 source = Path(sys.argv[1]).read_text()
-anchor = '          jq -e             --arg expected_sha "$SOURCE_RELEASE_SHA"'
-assert source.count(anchor) == 1
+matches = list(re.finditer(r'(?m)^          jq[ \t]+-e[ \t]+--arg[ \t]+expected_sha[ \t]+"\$SOURCE_RELEASE_SHA"', source))
+assert len(matches) == 1
+anchor = matches[0].group(0)
 old = (
     '          curl -fsS \\\n'
     '            -H "Authorization: Bearer $GH_TOKEN" \\\n'
@@ -379,10 +381,13 @@ expect_validator_failure "suffixed prerequisite artifact" validate_release_prere
 commented_attempt="$fixture_dir/commented-attempt.yml"
 python3 - "$rollback_v179_workflow" "$commented_attempt" <<'PY'
 from pathlib import Path
+import re
 import sys
 
 source = Path(sys.argv[1]).read_text()
-start = source.index('          jq -e             --arg expected_sha "$SOURCE_RELEASE_SHA"')
+matches = list(re.finditer(r'(?m)^          jq[ \t]+-e[ \t]+--arg[ \t]+expected_sha[ \t]+"\$SOURCE_RELEASE_SHA"', source))
+assert len(matches) == 1
+start = matches[0].start()
 end = source.index('\n\n          artifact_name=', start)
 block = source[start:end]
 assert '.run_attempt == $expected_attempt' in block
@@ -403,5 +408,17 @@ sed "s/if: failure() \&\& steps.failure_scan.outcome == 'success'/if: failure() 
   "$rollback_v179_workflow" >"$or_diagnostics"
 expect_validator_failure "scan success optional through OR" \
   validate_v179_rollback_guards "$or_diagnostics"
+
+# Shell formatting may vary, but the reviewed jq string literals must not.
+compact_attempt="$fixture_dir/compact-attempt.yml"
+sed -E 's/^          jq[[:blank:]]+-e[[:blank:]]+--arg[[:blank:]]+expected_sha/          jq -e --arg expected_sha/' \
+  "$rollback_v179_workflow" >"$compact_attempt"
+validate_v179_rollback_guards "$compact_attempt"
+
+changed_release_name="$fixture_dir/changed-release-name.yml"
+sed 's/\.name == "WhatsApp Webhook Production Release"/.name == "WhatsApp  Webhook Production Release"/' \
+  "$rollback_v179_workflow" >"$changed_release_name"
+expect_validator_failure "changed whitespace inside quoted release name" \
+  validate_v179_rollback_guards "$changed_release_name"
 
 echo "WhatsApp webhook production release governance regression passed."

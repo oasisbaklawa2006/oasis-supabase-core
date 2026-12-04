@@ -143,7 +143,14 @@ expected_block = <<~'SHELL'
     and .head_sha == $expected_sha
     and .run_attempt == $expected_attempt' source-release-run.json >/dev/null
 SHELL
-normalize = ->(lines) { lines.map { |line| line.strip.gsub(/[ \t]+/, " ") } }
+# Only normalize shell/jq formatting outside quoted literals.
+normalize = lambda do |lines|
+  lines.map do |line|
+    line.strip.gsub(/"[^"]*"|'[^']*'|[ \t]+/) do |part|
+      part.start_with?('"', "'") ? part : " "
+    end
+  end
+end
 expected_lines = normalize.call(expected_block.lines)
 abort "source attempt validation must execute immediately after the pinned fetch" unless
   normalize.call(active.take(expected_lines.length)) == expected_lines
