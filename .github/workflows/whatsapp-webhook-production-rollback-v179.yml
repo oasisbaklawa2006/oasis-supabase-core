@@ -537,8 +537,49 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Upload rollback failure diagnostics
+      # The failure upload must not publish credential material: scan whatever diagnostics exist (earlier failures may have
+      # skipped the evidence scan above, and that scan itself fails the job when it finds the token) and upload only if clean.
+      - name: Scan failure diagnostics for credential material
+        id: failure_scan
         if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          secret = os.environ.get("SUPABASE_ACCESS_TOKEN", "")
+          if not secret:
+              raise SystemExit("SUPABASE_ACCESS_TOKEN missing; refusing to upload failure diagnostics unscanned")
+
+          needle = secret.encode()
+          candidates = [
+              "live-function-immediate-before-rollback.json",
+              "live-function-final-before-rollback.json",
+              "whatsapp-webhook-rollback-deploy.txt",
+              "live-function-after-rollback.json",
+              "live-function-after-rollback-confirm.json",
+              "rollback-evidence/expected-rollback-source-manifest.json",
+              "expected-rollback-source-manifest-now.json",
+              "live-rollback-source-manifest.json",
+              "rollback-invalid-challenge-response.txt",
+              "rollback-invalid-challenge-headers.txt",
+              "rollback-unauthenticated-post-response.txt",
+              "rollback-unauthenticated-post-headers.txt",
+              "rollback-unauthenticated-post-status.txt",
+              "rollback-options-response.txt",
+              "rollback-options-headers.txt",
+              "whatsapp-webhook-rollback-attestation.json",
+          ]
+          for name in candidates:
+              path = Path(name)
+              if path.exists() and needle in path.read_bytes():
+                  raise SystemExit(f"credential material detected in failure diagnostics file: {name}")
+          PY
+
+      - name: Upload rollback failure diagnostics
+        if: failure() && steps.failure_scan.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: whatsapp-webhook-production-rollback-failure-${{ github.sha }}-${{ github.run_attempt }}
