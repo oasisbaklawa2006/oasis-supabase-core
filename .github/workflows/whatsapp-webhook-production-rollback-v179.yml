@@ -110,13 +110,15 @@ jobs:
         run: |
           set -euo pipefail
           api="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID"
-          curl -fsS             -H "Authorization: Bearer $GH_TOKEN"             -H "Accept: application/vnd.github+json"             "$api"             -o source-release-run.json
+          # Validate the REQUESTED attempt, not merely the latest one: a rerun after a deployed-but-failed attempt must not
+          # strand the rollback package captured by the earlier attempt.
+          curl -fsS             -H "Authorization: Bearer $GH_TOKEN"             -H "Accept: application/vnd.github+json"             "$api/attempts/$SOURCE_RUN_ATTEMPT"             -o source-release-run.json
 
           jq -e             --arg expected_sha "$SOURCE_RELEASE_SHA"             --argjson expected_attempt "$SOURCE_RUN_ATTEMPT"             '.event == "workflow_dispatch"
              and .name == "WhatsApp Webhook Production Release"
              and .path == ".github/workflows/whatsapp-webhook-production-release.yml"
              and .status == "completed"
-             and (.conclusion == "success" or .conclusion == "failure")
+             and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "cancelled")
              and .head_sha == $expected_sha
              and .run_attempt == $expected_attempt'             source-release-run.json >/dev/null
 
