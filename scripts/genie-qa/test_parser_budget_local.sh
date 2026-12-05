@@ -15,6 +15,15 @@ CREATE ROLE authenticated NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
 SQL
 pg < scripts/genie-qa/parser_budget_candidate.sql
+# Compare the actual catalog with the same validator used by protected apply.
+/usr/bin/python3 - <<'PY'
+import json, subprocess, sys
+sys.path.insert(0, "scripts/genie-qa")
+import parser_budget_upgrade as u
+raw = subprocess.check_output(["sudo", "-u", "postgres", "psql", "-X", "-Atq", "-v", "ON_ERROR_STOP=1", "-d", "genie_qa_budget_offline", "-c", u.SCHEMA_AFTER])
+u.validate_after(json.loads(raw), u.source_sql()[2])
+print("QA_BUDGET_CATALOG_LOCAL_PASS")
+PY
 pg <<'SQL'
 INSERT INTO genie_qa_parser_budget.run_window
 (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)

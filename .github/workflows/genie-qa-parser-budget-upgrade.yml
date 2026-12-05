@@ -1,0 +1,271 @@
+name: Genie QA parser budget v2 upgrade (protected manual)
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact reviewed current Core main SHA
+        required: true
+        type: string
+      upgrade:
+        description: false read-only preflight; true named held-parser v2 upgrade
+        required: true
+        type: boolean
+        default: false
+      authorization:
+        description: Blank for preflight; AUTHORIZE-GENIE-QA-BUDGET-V2-UPGRADE for upgrade
+        type: string
+        default: ""
+      approved_preflight_run_id:
+        description: Independently reviewed exact-head successful preflight run
+        type: string
+        default: ""
+      approved_preflight_artifact_id:
+        description: Independently reviewed preflight artifact ID
+        type: string
+        default: ""
+      exclusive_window_reference:
+        description: Fresh independent Core #495 exclusive writer attestation comment
+        type: string
+        default: ""
+permissions:
+  contents: read
+  actions: read
+  issues: read
+concurrency:
+  group: genie-qa-msg91-edge-commission
+  cancel-in-progress: false
+env:
+  EXPECTED_SHA: ${{ inputs.release_sha }}
+  RELEASE_SHA: ${{ inputs.release_sha }}
+  PRIOR_RUN: ${{ inputs.approved_preflight_run_id }}
+  PRIOR_ARTIFACT: ${{ inputs.approved_preflight_artifact_id }}
+  WINDOW_REFERENCE: ${{ inputs.exclusive_window_reference }}
+  QA_AUTHORIZATION: ${{ inputs.authorization }}
+  APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+  QA_REF: skhpmltfjgqitntkmclb
+jobs:
+  qa-upgrade:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: genie-qa-bootstrap
+    steps:
+      - name: Bind exact main, input contract and protected preflight evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPGRADE: ${{ inputs.upgrade }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = oasisbaklawa2006/oasis-supabase-core
+          test "$GITHUB_REF" = refs/heads/main
+          test "$QA_REF" = skhpmltfjgqitntkmclb
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$EXPECTED_SHA"
+          if [[ "$UPGRADE" == true ]]; then
+            test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-BUDGET-V2-UPGRADE
+            for id in "$PRIOR_RUN" "$PRIOR_ARTIFACT" "$WINDOW_REFERENCE"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
+            workflow_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/genie-qa-parser-budget-upgrade.yml" --jq .id)"
+            attempt="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR_RUN" | jq -er --arg sha "$EXPECTED_SHA" --argjson workflow "$workflow_id" 'select(.head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and .conclusion=="success" and .status=="completed" and .workflow_id==$workflow)|.run_attempt')"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PRIOR_ARTIFACT" | jq -e --argjson run "$PRIOR_RUN" --arg name "genie-qa-budget-preflight-$EXPECTED_SHA-$attempt" '.expired==false and .workflow_run.id==$run and .name==$name' >/dev/null
+          else
+            test -z "$QA_AUTHORIZATION$PRIOR_RUN$PRIOR_ARTIFACT$WINDOW_REFERENCE"
+          fi
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retrieve immutable v1 rollback source
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: 3328c1e4854dee201fdb955c5474c63dd5c631b1
+          path: qa-v1-rollback-source
+          persist-credentials: false
+      - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
+        with:
+          deno-version: v2.x
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: 2.117.0
+      - name: Install protected read-only/transactional database driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-psycopg2
+      - name: Verify parser contract and build immutable candidate/rollback manifests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git -C qa-v1-rollback-source rev-parse HEAD)" = 3328c1e4854dee201fdb955c5474c63dd5c631b1
+          deno test --allow-read=supabase/functions/_shared/fixtures supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/_shared/genieSpreadsheetText.test.ts supabase/functions/_shared/genieSpreadsheetFixtures.test.ts supabase/functions/ai-order-parse/index.test.ts
+          deno check supabase/functions/ai-order-parse/index.ts
+          python3 -m unittest discover -s scripts/tests -p test_genie_qa_parser_release.py -v
+          grep -A1 -Fx '[functions.ai-order-parse]' supabase/config.toml | grep -Fxq 'verify_jwt = true'
+          python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/candidate.json"
+          python3 scripts/edge-function-source-manifest.py qa-v1-rollback-source/supabase/functions ai-order-parse --output "$RUNNER_TEMP/rollback.json"
+          for path in candidate rollback; do
+            jq -e '.function=="ai-order-parse" and .fileCount==6 and ([.files[].path]|sort)==["_shared/catalogueAiCopy.ts","_shared/geminiProvider.ts","_shared/genieOrderParse.ts","_shared/genieSpreadsheetText.ts","_shared/integrationRetryContract.ts","ai-order-parse/index.ts"]' "$RUNNER_TEMP/$path.json" >/dev/null
+          done
+          ! cmp -s "$RUNNER_TEMP/candidate.json" "$RUNNER_TEMP/rollback.json"
+      - name: Verify held v1 identity and actual rollback source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+        run: |
+          set -euo pipefail
+          python3 scripts/genie-qa/parser_budget_upgrade.py inventory-before "$RUNNER_TEMP/inventory-before.json"
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          (cd "$dir" && timeout --kill-after=10s 180s supabase --workdir "$dir" functions download ai-order-parse --project-ref "$QA_REF" --use-api)
+          python3 scripts/edge-function-source-manifest.py "$dir/supabase/functions" ai-order-parse --output "$RUNNER_TEMP/live-v1.json"
+          cmp "$RUNNER_TEMP/live-v1.json" "$RUNNER_TEMP/rollback.json"
+          python3 scripts/genie-qa/parser_budget_upgrade.py inventory-before "$RUNNER_TEMP/inventory-recheck.json"
+          cmp "$RUNNER_TEMP/inventory-before.json" "$RUNNER_TEMP/inventory-recheck.json"
+      - name: Verify immutable protected state and absent budget schema
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 scripts/genie-qa/parser_preservation.py "$RUNNER_TEMP/state-before.json"
+          /usr/bin/python3 scripts/genie-qa/parser_budget_upgrade.py schema-before "$RUNNER_TEMP/schema-before.json"
+      - name: Preserve read-only preflight evidence
+        if: inputs.upgrade == false
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-budget-preflight-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/candidate.json
+            ${{ runner.temp }}/rollback.json
+            ${{ runner.temp }}/live-v1.json
+            ${{ runner.temp }}/inventory-before.json
+            ${{ runner.temp }}/state-before.json
+            ${{ runner.temp }}/schema-before.json
+          if-no-files-found: error
+      - name: Download reviewed exact preflight
+        if: inputs.upgrade == true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.approved_preflight_artifact_id }}
+          run-id: ${{ inputs.approved_preflight_run_id }}
+          github-token: ${{ github.token }}
+          path: reviewed-budget-preflight
+          merge-multiple: true
+      - name: Compare every preflight artifact and require independent writer window
+        if: inputs.upgrade == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+        run: |
+          set -euo pipefail
+          for path in candidate rollback live-v1 inventory-before state-before schema-before; do
+            cmp "reviewed-budget-preflight/$path.json" "$RUNNER_TEMP/$path.json"
+          done
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --min-seconds 900 --deadline-file "$RUNNER_TEMP/qa-budget-deadline"
+          printf 'write_possible_after_final_guards\n' > "$RUNNER_TEMP/qa-budget-intent"
+      - name: Preserve write-intent marker
+        if: inputs.upgrade == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-budget-intent-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-budget-intent
+          if-no-files-found: error
+      - name: Apply only empty isolated QA budget schema transaction
+        id: apply_budget
+        if: inputs.upgrade == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_WINDOW_DEADLINE_FILE: ${{ runner.temp }}/qa-budget-deadline
+        run: |
+          set -euo pipefail
+          printf 'schema_attempted\n' > "$RUNNER_TEMP/schema-attempted"
+          /usr/bin/python3 scripts/genie-qa/parser_budget_upgrade.py schema-apply "$RUNNER_TEMP/schema-applied.json" "reviewed-budget-preflight/schema-before.json"
+      - name: Deploy only held ai-order-parse v2 on isolated QA
+        id: deploy_parser
+        if: inputs.upgrade == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+        run: |
+          set -euo pipefail
+          test "$QA_REF" = skhpmltfjgqitntkmclb
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$EXPECTED_SHA"
+          python3 scripts/genie-qa/parser_budget_upgrade.py inventory-before "$RUNNER_TEMP/pre-deploy-inventory.json"
+          cmp "$RUNNER_TEMP/inventory-before.json" "$RUNNER_TEMP/pre-deploy-inventory.json"
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-budget-deadline"
+          test "$(( $(date -d "$(cat "$RUNNER_TEMP/qa-budget-deadline")" +%s) - $(date +%s) ))" -ge 600
+          printf 'deploy_attempted\n' > "$RUNNER_TEMP/parser-deploy-attempted"
+          timeout --kill-after=10s 240s supabase functions deploy ai-order-parse --project-ref "$QA_REF" --use-api
+      - name: Verify v2 readback and original credential/function identity
+        if: always() && inputs.upgrade == true && steps.deploy_parser.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+        run: |
+          set -euo pipefail
+          python3 scripts/genie-qa/parser_release_inventory.py observe "$RUNNER_TEMP/observed.json"
+          test -f "$RUNNER_TEMP/parser-deploy-attempted"
+          python3 scripts/genie-qa/parser_budget_upgrade.py inventory-after "$RUNNER_TEMP/inventory-after.json"
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          (cd "$dir" && timeout --kill-after=10s 180s supabase --workdir "$dir" functions download ai-order-parse --project-ref "$QA_REF" --use-api)
+          python3 scripts/edge-function-source-manifest.py "$dir/supabase/functions" ai-order-parse --output "$RUNNER_TEMP/live-v2.json"
+          cmp "$RUNNER_TEMP/candidate.json" "$RUNNER_TEMP/live-v2.json"
+          python3 scripts/genie-qa/parser_budget_upgrade.py inventory-after "$RUNNER_TEMP/inventory-final.json"
+          cmp "$RUNNER_TEMP/inventory-after.json" "$RUNNER_TEMP/inventory-final.json"
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-budget-deadline"
+      - name: Verify schema and immutable protected state after any write attempt
+        if: always() && inputs.upgrade == true && steps.apply_budget.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 scripts/genie-qa/parser_preservation.py "$RUNNER_TEMP/state-after.json"
+          cmp "$RUNNER_TEMP/state-before.json" "$RUNNER_TEMP/state-after.json"
+          /usr/bin/python3 scripts/genie-qa/parser_budget_upgrade.py schema-after "$RUNNER_TEMP/schema-after.json"
+          cmp "$RUNNER_TEMP/schema-applied.json" "$RUNNER_TEMP/schema-after.json"
+      - name: Retain sanitized evidence even if upgrade failed
+        if: always() && inputs.upgrade == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-budget-upgrade-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/candidate.json
+            ${{ runner.temp }}/rollback.json
+            ${{ runner.temp }}/live-v1.json
+            ${{ runner.temp }}/live-v2.json
+            ${{ runner.temp }}/inventory-before.json
+            ${{ runner.temp }}/inventory-after.json
+            ${{ runner.temp }}/inventory-final.json
+            ${{ runner.temp }}/observed.json
+            ${{ runner.temp }}/state-before.json
+            ${{ runner.temp }}/state-after.json
+            ${{ runner.temp }}/schema-before.json
+            ${{ runner.temp }}/schema-applied.json
+            ${{ runner.temp }}/schema-after.json
+            ${{ runner.temp }}/qa-budget-intent
+            ${{ runner.temp }}/qa-budget-deadline
+            ${{ runner.temp }}/schema-attempted
+            ${{ runner.temp }}/parser-deploy-attempted
+          if-no-files-found: error

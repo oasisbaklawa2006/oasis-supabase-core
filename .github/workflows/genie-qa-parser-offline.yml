@@ -48,7 +48,7 @@ jobs:
       - name: Start disposable local PostgreSQL
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql
+          sudo apt-get install -y postgresql python3-psycopg2
           sudo systemctl start postgresql
       - name: Verify atomic budget and role boundary on local PostgreSQL
         run: bash scripts/genie-qa/test_parser_budget_local.sh

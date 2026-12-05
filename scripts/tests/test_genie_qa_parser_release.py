@@ -13,6 +13,7 @@ import parser_release_inventory as inv
 import parser_authenticated_smoke as smoke
 import parser_preservation as preservation
 import parser_window as window
+import parser_budget_upgrade as upgrade
 import negative_http_transport as transport
 from negative_http_transport import Denied
 
@@ -120,6 +121,57 @@ class ParserReleaseTests(unittest.TestCase):
                     rows["ai-order-parse"] = dict(parser, **{key: value})
                     with self.assertRaises(Denied):
                         transport.exact_function_set()
+
+    def test_budget_v2_requires_explicit_version_pin(self):
+        identity = "12345678-1234-1234-1234-123456789abc"
+        digest = "a" * 64
+        rows = {slug: {} for slug in transport.BUNDLES}
+        rows["ai-order-parse"] = {"id": identity, "version": 2, "ezbr_sha256": digest,
+                                 "verify_jwt": True, "status": "ACTIVE"}
+        with patch.object(transport, "function_inventory", return_value=rows):
+            with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": identity + ":2:" + digest}):
+                transport.exact_function_set()
+            for bad in (identity + ":1:" + digest, identity + ":3:" + digest):
+                with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": bad}):
+                    with self.assertRaises(Denied):
+                        transport.exact_function_set()
+
+    def test_budget_upgrade_held_inventory_and_exact_old_identity(self):
+        rows = {slug: {"slug": slug, "version": version, "ezbr_sha256": digest,
+                       "status": "ACTIVE", "verify_jwt": False}
+                for slug, (version, digest) in transport.BUNDLES.items()}
+        identity, _, digest = upgrade.V1_PIN.split(":")
+        rows["ai-order-parse"] = {"id": identity, "slug": "ai-order-parse", "version": 1,
+                                  "ezbr_sha256": digest, "status": "ACTIVE", "verify_jwt": True}
+        entries = [{"name": "GEMINI_API_KEY"}]
+        env = {"QA_APPROVED_PARSER_BUNDLE": upgrade.V1_PIN, "QA_APPROVED_CREDENTIAL_TAG": "a" * 64}
+        with patch.object(inv, "approved_credential", return_value=("reviewed", "a" * 64)):
+            upgrade.validate_inventory(rows, entries, 1, env)
+            for extra in ("GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID"):
+                with self.assertRaises(Denied):
+                    upgrade.validate_inventory(rows, entries + [{"name": extra}], 1, env)
+            with self.assertRaises(Denied):
+                upgrade.validate_inventory(rows, entries, 2, env)
+            rows["ai-order-parse"] = dict(rows["ai-order-parse"], version=2, ezbr_sha256="b" * 64)
+            upgrade.validate_inventory(rows, entries, 2, env)
+            with self.assertRaises(Denied):
+                upgrade.validate_inventory(rows, entries, 2, dict(env, QA_APPROVED_PARSER_BUNDLE="wrong"))
+
+    def test_budget_upgrade_preflight_and_context_denials(self):
+        ddl, digest, bodies = upgrade.source_sql()
+        self.assertIn("CREATE SCHEMA genie_qa_parser_budget", ddl)
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual(digest, hashlib.sha256(upgrade.SQL_PATH.read_bytes()).hexdigest())
+        upgrade.validate_before({"schema": False, "rpc_count": 0})
+        with self.assertRaises(Denied):
+            upgrade.validate_before({"schema": True, "rpc_count": 0})
+        with self.assertRaises(Denied):
+            upgrade.validate_context({"GITHUB_EVENT_NAME": "pull_request"})
+        with patch.object(upgrade, "assert_exact_main") as guard:
+            with self.assertRaises(Denied):
+                upgrade.apply_schema({"PGDATABASE": "postgresql://postgres:x@db.skhpmltfjgqitntkmclb.supabase.co:5432/postgres"},
+                                     {}, ddl, digest, bodies)
+            guard.assert_not_called()
 
     def test_denial_layer_is_verified(self):
         handler = {"ok": False, "error": "unauthorized"}
