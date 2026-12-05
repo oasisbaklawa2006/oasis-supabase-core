@@ -182,6 +182,39 @@ class FunctionVersionTests(unittest.TestCase):
             change.assert_called_once_with("DELETE", list(lifecycle.NAMES))
             check.assert_not_called()
 
+    def test_uncertain_remote_post_is_revoked_without_certifying_its_counter(self):
+        if os.name != "posix":
+            self.skipTest("runner ownership and no-follow state require POSIX")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "RUNNER_TEMP": tmp, "QA_SMOKE_RUN_ID": "00000000-0000-4000-8000-000000000001",
+                "EXPECTED_SHA": "a" * 40, "SUPABASE_ACCESS_TOKEN": "synthetic"}, clear=True):
+            private = state.directory(os.environ)
+            state.create(private)
+            values = dict(zip(lifecycle.NAMES, ("synthetic-access", "synthetic-run")))
+            digests = lifecycle.value_digests(values)
+            current = {}
+            operations = []
+            def ambiguous_post(url, headers, body, *, method, timeout):
+                operations.append(method)
+                if method == "POST":
+                    # Model a remote commit followed by an error response.
+                    current.update(digests)
+                    return 503, None
+                current.clear()
+                return 204, None
+            with patch.object(neg, "function_inventory", return_value=inventory(0)), patch.object(
+                    neg, "http", side_effect=ambiguous_post), patch.object(
+                    lifecycle, "secrets_map", side_effect=lambda: dict(current)):
+                with self.assertRaisesRegex(neg.Denied, "QA_SMOKE_SECRET_MUTATION_FAILED"):
+                    lifecycle.mutate_secrets("POST", [{"name": k, "value": v} for k, v in values.items()])
+                self.assertEqual(current, digests)
+                lifecycle.revoke_expected(digests)
+                self.assertEqual(current, {})
+                self.assertEqual(operations, ["POST", "DELETE"])
+                with self.assertRaisesRegex(neg.Denied, "QA_RECYCLE_POST_OUTCOME_UNCERTAIN"):
+                    lifecycle.recycle_count()
+            state.remove(private)
+
     def test_active_snapshot_pins_run_secrets_provider_tag_and_exact_increment(self):
         original = {"GEMINI_API_KEY": "a" * 64}
         values = dict(zip(lifecycle.NAMES, ("synthetic-access", "synthetic-run")))
