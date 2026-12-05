@@ -31,6 +31,10 @@ function isCanonicalQaBuyerId(value: unknown): boolean {
   return true;
 }
 
+export const GENIE_QA_PARSER_URL = "https://skhpmltfjgqitntkmclb.supabase.co";
+export const GENIE_PRODUCTION_PARSER_URL =
+  "https://tcxvcatsqqertcnycuop.supabase.co";
+
 // The isolated QA target starts held, regardless of client-side feature flags.
 // Production retains its existing eligible-buyer gate; unknown targets deny.
 export function genieParserTargetAllowsBuyer(
@@ -39,8 +43,8 @@ export function genieParserTargetAllowsBuyer(
   access: string | undefined,
   now = Date.now(),
 ): boolean {
-  if (url === "https://tcxvcatsqqertcnycuop.supabase.co") return true;
-  if (url !== "https://skhpmltfjgqitntkmclb.supabase.co" || !access) {
+  if (url === GENIE_PRODUCTION_PARSER_URL) return true;
+  if (url !== GENIE_QA_PARSER_URL || !access) {
     return false;
   }
   try {

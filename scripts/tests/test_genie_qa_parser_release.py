@@ -13,6 +13,7 @@ import parser_release_inventory as inv
 import parser_authenticated_smoke as smoke
 import parser_preservation as preservation
 import parser_window as window
+import parser_budget_upgrade as upgrade
 import negative_http_transport as transport
 from negative_http_transport import Denied
 
@@ -121,6 +122,177 @@ class ParserReleaseTests(unittest.TestCase):
                     with self.assertRaises(Denied):
                         transport.exact_function_set()
 
+    def test_budget_v2_requires_explicit_version_pin(self):
+        identity = "12345678-1234-1234-1234-123456789abc"
+        digest = "a" * 64
+        rows = {slug: {} for slug in transport.BUNDLES}
+        rows["ai-order-parse"] = {"id": identity, "version": 2, "ezbr_sha256": digest,
+                                 "verify_jwt": True, "status": "ACTIVE"}
+        with patch.object(transport, "function_inventory", return_value=rows):
+            with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": identity + ":2:" + digest}):
+                transport.exact_function_set()
+            for bad in (identity + ":1:" + digest, identity + ":3:" + digest):
+                with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": bad}):
+                    with self.assertRaises(Denied):
+                        transport.exact_function_set()
+
+    def test_budget_upgrade_held_inventory_and_exact_old_identity(self):
+        rows = {slug: {"slug": slug, "version": version, "ezbr_sha256": digest,
+                       "status": "ACTIVE", "verify_jwt": False}
+                for slug, (version, digest) in transport.BUNDLES.items()}
+        identity, _, digest = upgrade.V1_PIN.split(":")
+        rows["ai-order-parse"] = {"id": identity, "slug": "ai-order-parse", "version": 1,
+                                  "ezbr_sha256": digest, "status": "ACTIVE", "verify_jwt": True}
+        entries = [{"name": "GEMINI_API_KEY"}]
+        env = {"QA_APPROVED_PARSER_BUNDLE": upgrade.V1_PIN, "QA_APPROVED_CREDENTIAL_TAG": "a" * 64}
+        with patch.object(inv, "approved_credential", return_value=("reviewed", "a" * 64)):
+            upgrade.validate_inventory(rows, entries, 1, env)
+            for extra in ("GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID"):
+                with self.assertRaises(Denied):
+                    upgrade.validate_inventory(rows, entries + [{"name": extra}], 1, env)
+            with self.assertRaises(Denied):
+                upgrade.validate_inventory(rows, entries, 2, env)
+            rows["ai-order-parse"] = dict(rows["ai-order-parse"], version=2, ezbr_sha256="b" * 64)
+            upgrade.validate_inventory(rows, entries, 2, env)
+            with self.assertRaises(Denied):
+                upgrade.validate_inventory(rows, entries, 2, dict(env, QA_APPROVED_PARSER_BUNDLE="wrong"))
+
+    def test_budget_job_clock_and_live_writer_attestation(self):
+        now = dt.datetime(2026, 12, 5, 4, 0, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            start = Path(tmp) / "start"
+            start.write_text(str(int(now.timestamp()) - 600))
+            deadline = Path(tmp) / "deadline"
+            deadline.write_text("2026-12-05T04:30:00Z\n")
+            env = {"QA_JOB_START_FILE": str(start), "QA_WINDOW_DEADLINE_FILE": str(deadline),
+                   "QA_AUTHORIZATION": upgrade.AUTHORIZATION, "WINDOW_REFERENCE": "123",
+                   "QA_WINDOW_APPROVER": "reviewer", "RELEASE_SHA": "a"*40, "PRIOR_RUN": "456",
+                   "GH_TOKEN": "test_token"}
+            upgrade.verify_job_clock(env, now, 1200)
+            with self.assertRaisesRegex(Denied, "QA_JOB_TIME_INSUFFICIENT"):
+                upgrade.verify_job_clock(env, now + dt.timedelta(seconds=1), 1200)
+            with self.assertRaises(Denied):
+                upgrade.verify_job_clock(env, now - dt.timedelta(seconds=601), 1200)
+            comment = {"id": 123, "issue_url": "https://api.github.com/repos/oasisbaklawa2006/oasis-supabase-core/issues/495",
+                       "user": {"login": "reviewer"}, "created_at": "2026-12-05T03:59:00Z",
+                       "updated_at": "2026-12-05T03:59:00Z",
+                       "body": "QA-PARSER-EXCLUSIVE-WINDOW\nMAIN-MERGE-FREEZE\nrelease_sha="+"a"*40+"\npreflight_run=456\nexpires_at=2026-12-05T04:30:00Z"}
+            real_datetime = dt.datetime
+            with patch.object(upgrade.dt, "datetime", wraps=real_datetime) as clock, patch.object(
+                    upgrade.http.client, "HTTPSConnection") as connect:
+                clock.now.return_value = now
+                clock.fromisoformat.side_effect = real_datetime.fromisoformat
+                connection = connect.return_value
+                response = connection.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps(comment).encode()
+                upgrade.verify_live_writer(env, 900)
+                connect.assert_called_once_with("api.github.com", timeout=30)
+                connection.request.assert_called_once_with(
+                    "GET", "/repos/oasisbaklawa2006/oasis-supabase-core/issues/comments/123",
+                    headers={"Authorization": "Bearer test_token",
+                             "Accept": "application/vnd.github+json",
+                             "User-Agent": "oasis-genie-qa-budget-upgrade",
+                             "X-GitHub-Api-Version": "2022-11-28"},
+                )
+                response.read.assert_called_once_with(1_048_577)
+                connection.close.assert_called_once_with()
+                comment["updated_at"] = "2026-12-05T04:00:00Z"
+                response.read.return_value = json.dumps(comment).encode()
+                with self.assertRaisesRegex(Denied, "WINDOW_EDITED"):
+                    upgrade.verify_live_writer(env, 900)
+                comment["updated_at"] = comment["created_at"]
+                comment["body"] = comment["body"].replace("04:30:00Z", "04:31:00Z")
+                response.read.return_value = json.dumps(comment).encode()
+                with self.assertRaisesRegex(Denied, "QA_UPGRADE_WINDOW_CHANGED"):
+                    upgrade.verify_live_writer(env, 900)
+
+    def test_budget_live_writer_transport_denials(self):
+        env = {"WINDOW_REFERENCE": "123", "GH_TOKEN": "test_token"}
+        with patch.object(upgrade.http.client, "HTTPSConnection") as connect:
+            for reference in ("", "0", "01", "123/456", "123?x=1", "123\n", "123;id"):
+                with self.subTest(reference=reference), self.assertRaisesRegex(
+                        Denied, "QA_UPGRADE_WINDOW_REFERENCE_INVALID"):
+                    upgrade.verify_live_writer(dict(env, WINDOW_REFERENCE=reference), 900)
+            for token in ("", "token\r\nInjected: value"):
+                with self.subTest(token=token), self.assertRaisesRegex(
+                        Denied, "QA_UPGRADE_WINDOW_TOKEN_REQUIRED"):
+                    upgrade.verify_live_writer(dict(env, GH_TOKEN=token), 900)
+            connect.assert_not_called()
+            connection = connect.return_value
+            response = connection.getresponse.return_value
+            for status in (301, 302, 307, 401, 403, 404, 500):
+                response.status = status
+                response.read.reset_mock()
+                connection.request.reset_mock()
+                connection.close.reset_mock()
+                with self.subTest(status=status), self.assertRaisesRegex(
+                        Denied, "QA_UPGRADE_WINDOW_READ_FAILED"):
+                    upgrade.verify_live_writer(env, 900)
+                connection.request.assert_called_once()
+                response.read.assert_not_called()
+                connection.close.assert_called_once_with()
+            response.status = 200
+            for body in (b"not-json", b"[]", b"x" * 1_048_577):
+                response.read.return_value = body
+                connection.close.reset_mock()
+                with self.assertRaisesRegex(Denied, "QA_UPGRADE_WINDOW_READ_FAILED"):
+                    upgrade.verify_live_writer(env, 900)
+                connection.close.assert_called_once_with()
+            response.read.side_effect = TimeoutError("test_token")
+            with self.assertRaisesRegex(Denied, "^QA_UPGRADE_WINDOW_READ_FAILED$"):
+                upgrade.verify_live_writer(env, 900)
+
+    def test_budget_upgrade_literal_sql_and_exact_fingerprint(self):
+        from unittest.mock import MagicMock
+        ddl, _, _ = upgrade.source_sql()
+        cursor = MagicMock()
+        cursor.fetchone.return_value = ('{"synthetic":true}',)
+        fingerprint = upgrade.execute_protected_census(cursor)
+        cursor.execute.assert_called_once_with(transport.census_select())
+        self.assertEqual(fingerprint, hashlib.sha256(b'{"synthetic":true}\n').hexdigest())
+        cursor.reset_mock()
+        upgrade.execute_budget_ddl(cursor)
+        cursor.execute.assert_called_once_with(ddl)
+        # A tampered runtime SQL mirror cannot be executed by the upgrade.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "budget.sql"
+            path.write_text(upgrade.SQL_PATH.read_text().replace(
+                "CREATE SCHEMA genie_qa_parser_budget;",
+                "CREATE SCHEMA unexpected_schema;"))
+            with patch.object(upgrade, "SQL_PATH", path), self.assertRaisesRegex(
+                    Denied, "QA_BUDGET_SQL_MIRROR_DRIFT"):
+                upgrade.source_sql()
+        with patch.object(upgrade, "census_select", return_value="SELECT 1"), self.assertRaisesRegex(
+                Denied, "QA_CENSUS_SQL_MIRROR_DRIFT"):
+            upgrade.source_sql()
+
+    def test_budget_upgrade_preflight_and_context_denials(self):
+        ddl, digest, bodies = upgrade.source_sql()
+        self.assertIn("CREATE SCHEMA genie_qa_parser_budget", ddl)
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual(digest, hashlib.sha256(upgrade.SQL_PATH.read_bytes()).hexdigest())
+        upgrade.validate_before({"schema": False, "rpc_count": 0})
+        with self.assertRaises(Denied):
+            upgrade.validate_before({"schema": True, "rpc_count": 0})
+        with self.assertRaises(Denied):
+            upgrade.validate_context({"GITHUB_EVENT_NAME": "pull_request"})
+        sha = "a" * 40
+        ctx = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REPOSITORY": "oasisbaklawa2006/oasis-supabase-core",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": sha, "EXPECTED_SHA": sha,
+               "GITHUB_WORKFLOW_SHA": sha,
+               "GITHUB_WORKFLOW_REF": "oasisbaklawa2006/oasis-supabase-core/.github/workflows/genie-qa-parser-budget-upgrade.yml@refs/heads/main"}
+        upgrade.validate_context(ctx)
+        for name, value in (("GITHUB_WORKFLOW_REF", "another-workflow"), ("GITHUB_WORKFLOW_SHA", "b" * 40)):
+            with self.assertRaises(Denied):
+                upgrade.validate_context(dict(ctx, **{name: value}))
+        with patch.object(upgrade, "assert_exact_main") as guard:
+            with self.assertRaises(Denied):
+                upgrade.apply_schema({"PGDATABASE": "postgresql://postgres:x@db.skhpmltfjgqitntkmclb.supabase.co:5432/postgres"},
+                                     {})
+            guard.assert_not_called()
+
     def test_denial_layer_is_verified(self):
         handler = {"ok": False, "error": "unauthorized"}
         gateway = {"message": "Invalid JWT"}
@@ -180,6 +352,34 @@ class ParserReleaseTests(unittest.TestCase):
             (directory / "manifest.json").write_bytes(data)
             with self.assertRaises(Denied):
                 smoke.verified_media(directory, hashlib.sha256(data).hexdigest())
+
+    def test_exact_request_encoding_and_transport_binding(self):
+        first = {"text": "सिंथेटिक", "mode": "text"}
+        second = {"mode": "text", "text": "सिंथेटिक"}
+        self.assertEqual(smoke.request_bytes(first), smoke.request_bytes(second))
+        self.assertEqual(json.loads(smoke.request_bytes(first)), first)
+        with patch.object(smoke, "http", return_value=(200, {"ok": True, "lines": []})) as http:
+            smoke.probe("synthetic-public", "text", "synthetic-token", first, 200, [])
+            http.assert_called_once_with(smoke.ENDPOINT, smoke.headers("synthetic-public", "synthetic-token"),
+                                         raw=smoke.request_bytes(first), method="POST", timeout=110)
+        with self.assertRaises(Denied):
+            smoke.request_bytes({"text": "x" * smoke.MAX_QA_REQUEST_BYTES})
+        with self.assertRaises(ValueError):
+            smoke.request_bytes({"quantity": float("nan")})
+
+    def test_approved_request_plan_is_data_only(self):
+        cases = [(name, smoke.media_request(name, mode, mime, name.encode()), [])
+                 for name, mode, mime in smoke.MEDIA]
+        with patch.object(smoke, "verified_media", return_value=cases) as verified, patch.object(smoke, "http") as http:
+            plan = smoke.approved_request_digests(Path("/synthetic"), "a" * 64)
+            verified.assert_called_once_with(Path("/synthetic"), "a" * 64)
+            http.assert_not_called()
+            self.assertEqual(set(plan), {"text_sha", "png_sha", "pdf_sha", "wav_sha", "xlsx_sha"})
+            self.assertEqual(plan["text_sha"], hashlib.sha256(smoke.request_bytes(smoke.ORDER)).hexdigest())
+            self.assertEqual(len(set(plan.values())), 5)
+            with patch.object(smoke, "verified_media", return_value=[cases[0]] * 4):
+                with self.assertRaises(Denied):
+                    smoke.approved_request_digests(Path("/synthetic"), "a" * 64)
 
     def test_smoke_bundle_requires_exact_reviewed_pin(self):
         identity = "12345678-1234-1234-1234-123456789abc"

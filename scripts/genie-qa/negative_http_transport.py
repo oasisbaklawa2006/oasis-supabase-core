@@ -84,7 +84,7 @@ def inventory():
     secrets = management("secrets")
     require(isinstance(secrets, list) and all(isinstance(s, dict) and isinstance(s.get("name"), str) for s in secrets), "SECRET_INVENTORY_INVALID")
     names = {s["name"] for s in secrets}
-    require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY", "GENIE_QA_PARSER_ACCESS"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
+    require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY", "GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
     for slug, (version, digest) in BUNDLES.items():
         meta = management("functions/" + slug)
         # Report only code-owned slug/field labels; never log returned values.
@@ -265,13 +265,13 @@ def exact_function_set():
     if not pin:
         require(set(rows) == set(BUNDLES), "UNEXPECTED_QA_FUNCTION")
         return
-    require(re.fullmatch(r"[0-9a-f-]{36}:1:[0-9a-f]{64}", pin) is not None,
+    require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:[12]:[0-9a-f]{64}", pin) is not None,
             "QA_PARSER_PIN_INVALID")
     require(set(rows) == set(BUNDLES) | {"ai-order-parse"}, "UNEXPECTED_QA_FUNCTION")
     parser = rows["ai-order-parse"]
-    identity, _, digest = pin.split(":")
+    identity, version, digest = pin.split(":")
     require(parser.get("id") == identity and type(parser.get("version")) is int
-            and parser["version"] == 1 and parser.get("ezbr_sha256") == digest
+            and parser["version"] == int(version) and parser.get("ezbr_sha256") == digest
             and parser.get("verify_jwt") is True and parser.get("status") == "ACTIVE",
             "QA_APPROVED_PARSER_DRIFT")
 

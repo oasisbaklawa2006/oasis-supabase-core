@@ -95,8 +95,20 @@ def verify_response(status, body, expected_status, expected_lines, label):
                 "UNEXPECTED_LINES:" + label)
 
 
+MAX_QA_REQUEST_BYTES = 1_500_000
+
+
+def request_bytes(request):
+    """One exact UTF-8 representation shared by the ledger and transport."""
+    raw = json.dumps(request, sort_keys=True, separators=(",", ":"),
+                     ensure_ascii=True, allow_nan=False).encode("utf-8")
+    require(0 < len(raw) <= MAX_QA_REQUEST_BYTES, "QA_REQUEST_SIZE_INVALID")
+    return raw
+
+
 def probe(key, label, token, request, expected_status, expected_lines=None):
-    status, body = http(ENDPOINT, headers(key, token), request, method="POST", timeout=110)
+    status, body = http(ENDPOINT, headers(key, token), raw=request_bytes(request),
+                        method="POST", timeout=110)
     verify_response(status, body, expected_status, expected_lines, label)
     print(label + ":HTTP_" + str(status) + ":PASS")
 
@@ -134,6 +146,17 @@ def verified_media(directory, approved_manifest_digest):
         cases.append((name, media_request(name, mode, mime, data),
                       EXPECTED_XLSX if mime == MIME_XLSX else EXPECTED))
     return cases
+
+
+def approved_request_digests(directory, approved_manifest_digest):
+    """Data-only five digest plan; never opens a session or calls a provider."""
+    cases = verified_media(directory, approved_manifest_digest)
+    labels = ("png_sha", "pdf_sha", "wav_sha", "xlsx_sha")
+    result = {"text_sha": hashlib.sha256(request_bytes(ORDER)).hexdigest()}
+    for label, (_, request, _) in zip(labels, cases, strict=True):
+        result[label] = hashlib.sha256(request_bytes(request)).hexdigest()
+    require(len(set(result.values())) == 5, "QA_REQUEST_DIGEST_COLLISION")
+    return result
 
 
 def negative_probes(key, buyer, denied):
