@@ -32,7 +32,31 @@ u.source_sql()
 with psycopg2.connect(dbname="genie_qa_budget_offline", user="postgres") as conn:
     with conn.cursor() as cur:
         u.execute_budget_ddl(cur)
+        # Deliberately drift the actual catalog in a savepoint. Each variant
+        # must be rejected by the same protected readback validator.
+        def assert_rejected():
+            cur.execute(u.SCHEMA_AFTER)
+            try:
+                u.validate_after(cur.fetchone()[0], u.source_sql()[2])
+            except u.Denied as exc:
+                assert str(exc) == "QA_BUDGET_SCHEMA_AUTHORITY_DRIFT"
+            else:
+                raise AssertionError("drifted catalog accepted")
+        cur.execute("SAVEPOINT trigger_drift")
+        cur.execute("DROP TRIGGER monotonic_reservation_mask ON genie_qa_parser_budget.run_window")
+        cur.execute("""CREATE TRIGGER monotonic_reservation_mask BEFORE UPDATE OF reserved_mask
+            ON genie_qa_parser_budget.run_window FOR EACH ROW WHEN (false)
+            EXECUTE FUNCTION genie_qa_parser_budget.enforce_monotonic_mask()""")
+        assert_rejected()
+        cur.execute("ROLLBACK TO SAVEPOINT trigger_drift")
+        cur.execute("SAVEPOINT grant_drift")
+        cur.execute("REVOKE SELECT ON genie_qa_parser_budget.run_window FROM service_role")
+        assert_rejected()
+        cur.execute("ROLLBACK TO SAVEPOINT grant_drift")
+        cur.execute(u.SCHEMA_AFTER)
+        u.validate_after(cur.fetchone()[0], u.source_sql()[2])
 print("QA_BUDGET_LITERAL_DDL_LOCAL_PASS")
+print("QA_BUDGET_CATALOG_DRIFT_REJECTED")
 PY
 # Compare the actual catalog with the same validator used by protected apply.
 /usr/bin/python3 - <<'PY'

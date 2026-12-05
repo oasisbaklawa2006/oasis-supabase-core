@@ -50,6 +50,8 @@ jobs:
     timeout-minutes: 30
     environment: genie-qa-bootstrap
     steps:
+      - name: Record job start
+        run: date +%s > "$RUNNER_TEMP/qa-budget-job-start"
       - name: Bind exact main, input contract and protected preflight evidence
         env:
           GH_TOKEN: ${{ github.token }}
@@ -183,8 +185,15 @@ jobs:
           QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
           QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
           QA_WINDOW_DEADLINE_FILE: ${{ runner.temp }}/qa-budget-deadline
+          QA_JOB_START_FILE: ${{ runner.temp }}/qa-budget-job-start
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
         run: |
           set -euo pipefail
+          start="$(cat "$QA_JOB_START_FILE")"
+          [[ "$start" =~ ^[0-9]+$ ]]
+          elapsed="$(( $(date +%s) - start ))"
+          test "$elapsed" -ge 0 && test "$elapsed" -le 600
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$QA_WINDOW_DEADLINE_FILE"
           printf 'schema_attempted\n' > "$RUNNER_TEMP/schema-attempted"
           /usr/bin/python3 scripts/genie-qa/parser_budget_upgrade.py schema-apply "$RUNNER_TEMP/schema-applied.json" "reviewed-budget-preflight/schema-before.json"
       - name: Deploy only held ai-order-parse v2 on isolated QA
@@ -206,7 +215,13 @@ jobs:
           python3 scripts/genie-qa/parser_budget_upgrade.py inventory-before "$RUNNER_TEMP/pre-deploy-inventory.json"
           cmp "$RUNNER_TEMP/inventory-before.json" "$RUNNER_TEMP/pre-deploy-inventory.json"
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-budget-deadline"
-          test "$(( $(date -d "$(cat "$RUNNER_TEMP/qa-budget-deadline")" +%s) - $(date +%s) ))" -ge 600
+          # Reserve 900 seconds of job time for deploy (250s), download (190s),
+          # inventory, database readback, attestation and artifact upload.
+          start="$(cat "$RUNNER_TEMP/qa-budget-job-start")"
+          [[ "$start" =~ ^[0-9]+$ ]]
+          elapsed="$(( $(date +%s) - start ))"
+          test "$elapsed" -ge 0 && test "$elapsed" -le 900
+          test "$(( $(date -d "$(cat "$RUNNER_TEMP/qa-budget-deadline")" +%s) - $(date +%s) ))" -ge 900
           printf 'deploy_attempted\n' > "$RUNNER_TEMP/parser-deploy-attempted"
           timeout --kill-after=10s 240s supabase functions deploy ai-order-parse --project-ref "$QA_REF" --use-api
       - name: Verify v2 readback and original credential/function identity

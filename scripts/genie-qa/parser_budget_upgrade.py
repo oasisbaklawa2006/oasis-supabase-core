@@ -11,11 +11,13 @@ import hmac
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import parser_release_inventory as inv
+import parser_window
 from negative_http_transport import (
     BASELINE, BUNDLES, Denied, ROOT, assert_exact_main, census_select, db,
     function_inventory, management, require, scope, snapshot,
@@ -63,6 +65,11 @@ SCHEMA_AFTER = """SELECT jsonb_build_object(
       WHERE tgrelid='genie_qa_parser_budget.run_window'::regclass AND NOT tgisinternal),
     'trigger_enabled',(SELECT tgenabled='O' AND tgfoid=
       'genie_qa_parser_budget.enforce_monotonic_mask()'::regprocedure
+      AND tgtype=19 AND tgqual IS NULL AND tgnargs=0
+      AND tgattr::text=(SELECT attnum::text FROM pg_attribute
+        WHERE attrelid=tgrelid AND attname='reserved_mask' AND NOT attisdropped)
+      AND tgconstraint=0 AND NOT tgdeferrable AND NOT tginitdeferred
+      AND tgoldtable IS NULL AND tgnewtable IS NULL
       FROM pg_trigger WHERE tgrelid='genie_qa_parser_budget.run_window'::regclass
       AND tgname='monotonic_reservation_mask'),
     'policy_count',(SELECT count(*) FROM pg_policies
@@ -85,6 +92,7 @@ SCHEMA_AFTER = """SELECT jsonb_build_object(
       'genie_qa_parser_budget.run_window'::regclass AND attnum>0 AND NOT attisdropped
       AND attname<>'reserved_mask' AND has_column_privilege('service_role',
         'genie_qa_parser_budget.run_window',attnum,'UPDATE')),
+    'service_select',has_table_privilege('service_role','genie_qa_parser_budget.run_window','SELECT'),
     'service_mask',has_column_privilege('service_role','genie_qa_parser_budget.run_window','reserved_mask','UPDATE')
 )"""
 
@@ -259,7 +267,7 @@ def validate_after(value, bodies):
         "schema_anon": False, "schema_auth": False, "schema_service": True,
         "anon_rpc": False, "auth_rpc": False, "service_rpc": True,
         "anon_table": False, "auth_table": False, "service_extra": False,
-        "service_mask": True,
+        "service_select": True, "service_mask": True,
     }
     require(value == expected, "QA_BUDGET_SCHEMA_AUTHORITY_DRIFT")
     return {**{k: v for k, v in value.items() if not k.endswith("_body")},
@@ -317,6 +325,36 @@ def verify_deadline(env, now, minimum):
     require(minimum <= (expires - now).total_seconds() <= 3600, "QA_UPGRADE_WINDOW_EXPIRED")
 
 
+def verify_job_clock(env, now, minimum):
+    # A separate clock from the review window: reserve actual runner time.
+    path = Path(env.get("QA_JOB_START_FILE", ""))
+    require(path.is_file(), "QA_JOB_CLOCK_REQUIRED")
+    start = path.read_text(encoding="utf-8").strip()
+    require(re.fullmatch(r"[0-9]{1,12}", start) is not None, "QA_JOB_CLOCK_INVALID")
+    elapsed = now.timestamp() - int(start)
+    require(0 <= elapsed <= 1800 - minimum, "QA_JOB_TIME_INSUFFICIENT")
+
+
+def verify_live_writer(env, minimum):
+    # Re-fetch by numeric comment ID, with no shell or user-supplied command.
+    reference = env.get("WINDOW_REFERENCE", "")
+    require(re.fullmatch(r"[1-9][0-9]*", reference) is not None,
+            "QA_UPGRADE_WINDOW_REFERENCE_INVALID")
+    try:
+        raw = subprocess.check_output(
+            ["gh", "api", "repos/oasisbaklawa2006/oasis-supabase-core/issues/comments/" + reference],
+            timeout=30, stderr=subprocess.DEVNULL)
+        comment = json.loads(raw)
+    except Exception:
+        raise Denied("QA_UPGRADE_WINDOW_READ_FAILED") from None
+    now = dt.datetime.now(dt.timezone.utc)
+    require(str(comment.get("id")) == reference, "QA_UPGRADE_WINDOW_ID_DRIFT")
+    expires = parser_window.validate(comment, env, now, minimum)
+    verify_deadline(env, now, minimum)
+    require(Path(env["QA_WINDOW_DEADLINE_FILE"]).read_text(encoding="utf-8") == expires + "\n",
+            "QA_UPGRADE_WINDOW_CHANGED")
+
+
 def apply_schema(env, reviewed):
     _, digest, bodies = source_sql()
     # No credentials passed on argv or printed. Exact direct QA DSN and TLS.
@@ -324,7 +362,8 @@ def apply_schema(env, reviewed):
     require(not any(k.startswith("PG") for k in os.environ), "AMBIENT_LIBPQ_ENV_DENIED")
     require(reviewed == {"schema": False, "rpc_count": 0, "sql_sha256": digest,
                          "protected_state_sha256": BASELINE}, "QA_BUDGET_PREFLIGHT_DRIFT")
-    verify_deadline(os.environ, dt.datetime.now(dt.timezone.utc), 900)
+    verify_job_clock(os.environ, dt.datetime.now(dt.timezone.utc), 1200)
+    verify_live_writer(os.environ, 900)
     assert_exact_main()
     import psycopg2
     conn = None
@@ -339,12 +378,15 @@ def apply_schema(env, reviewed):
             cur.execute(SCHEMA_BEFORE)
             validate_before(cur.fetchone()[0])
             require(execute_protected_census(cur) == BASELINE, "QA_BASELINE_CHANGED")
+            verify_live_writer(os.environ, 900)
+            verify_job_clock(os.environ, dt.datetime.now(dt.timezone.utc), 1200)
             execute_budget_ddl(cur)
             cur.execute(SCHEMA_AFTER)
             evidence = validate_after(cur.fetchone()[0], bodies)
             require(execute_protected_census(cur) == BASELINE, "QA_PROTECTED_STATE_CHANGED")
-            verify_deadline(os.environ, dt.datetime.now(dt.timezone.utc), 900)
             assert_exact_main()
+            verify_live_writer(os.environ, 900)
+            verify_job_clock(os.environ, dt.datetime.now(dt.timezone.utc), 1050)
         conn.commit()
         return evidence
     except Denied:

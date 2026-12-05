@@ -157,6 +157,42 @@ class ParserReleaseTests(unittest.TestCase):
             with self.assertRaises(Denied):
                 upgrade.validate_inventory(rows, entries, 2, dict(env, QA_APPROVED_PARSER_BUNDLE="wrong"))
 
+    def test_budget_job_clock_and_live_writer_attestation(self):
+        now = dt.datetime(2026, 12, 5, 4, 0, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            start = Path(tmp) / "start"
+            start.write_text(str(int(now.timestamp()) - 600))
+            deadline = Path(tmp) / "deadline"
+            deadline.write_text("2026-12-05T04:30:00Z\n")
+            env = {"QA_JOB_START_FILE": str(start), "QA_WINDOW_DEADLINE_FILE": str(deadline),
+                   "QA_AUTHORIZATION": upgrade.AUTHORIZATION, "WINDOW_REFERENCE": "123",
+                   "QA_WINDOW_APPROVER": "reviewer", "RELEASE_SHA": "a"*40, "PRIOR_RUN": "456"}
+            upgrade.verify_job_clock(env, now, 1200)
+            with self.assertRaisesRegex(Denied, "QA_JOB_TIME_INSUFFICIENT"):
+                upgrade.verify_job_clock(env, now + dt.timedelta(seconds=1), 1200)
+            with self.assertRaises(Denied):
+                upgrade.verify_job_clock(env, now - dt.timedelta(seconds=601), 1200)
+            comment = {"id": 123, "issue_url": "https://api.github.com/repos/oasisbaklawa2006/oasis-supabase-core/issues/495",
+                       "user": {"login": "reviewer"}, "created_at": "2026-12-05T03:59:00Z",
+                       "updated_at": "2026-12-05T03:59:00Z",
+                       "body": "QA-PARSER-EXCLUSIVE-WINDOW\nMAIN-MERGE-FREEZE\nrelease_sha="+"a"*40+"\npreflight_run=456\nexpires_at=2026-12-05T04:30:00Z"}
+            real_datetime = dt.datetime
+            with patch.object(upgrade.dt, "datetime", wraps=real_datetime) as clock, patch.object(
+                    upgrade.subprocess, "check_output", return_value=json.dumps(comment).encode()) as request:
+                clock.now.return_value = now
+                clock.fromisoformat.side_effect = real_datetime.fromisoformat
+                upgrade.verify_live_writer(env, 900)
+                self.assertEqual(request.call_count, 1)
+                comment["updated_at"] = "2026-12-05T04:00:00Z"
+                request.return_value = json.dumps(comment).encode()
+                with self.assertRaisesRegex(Denied, "WINDOW_EDITED"):
+                    upgrade.verify_live_writer(env, 900)
+                comment["updated_at"] = comment["created_at"]
+                comment["body"] = comment["body"].replace("04:30:00Z", "04:31:00Z")
+                request.return_value = json.dumps(comment).encode()
+                with self.assertRaisesRegex(Denied, "QA_UPGRADE_WINDOW_CHANGED"):
+                    upgrade.verify_live_writer(env, 900)
+
     def test_budget_upgrade_literal_sql_and_exact_fingerprint(self):
         from unittest.mock import MagicMock
         ddl, _, _ = upgrade.source_sql()
