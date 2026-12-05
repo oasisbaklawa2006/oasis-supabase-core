@@ -172,14 +172,12 @@ def negative_probes(key, buyer, denied):
     probe(key, "unsupported_xls", buyer, media_request("invalid.xls", "document", "application/vnd.ms-excel", b"abcd"), 400)
 
 
-def main():
-    require(os.environ.get("GENIE_QA_SYNTHETIC_SMOKE_APPROVED") == "true", "PROVIDER_SMOKE_NOT_APPROVED")
-    key = os.environ["QA_PUBLISHABLE_KEY"]
+def run_probes(key, tokens, directory, manifest_digest, *, approved):
+    """Fixed synthetic probes; no shell, process launch or privileged credentials."""
+    require(approved is True, "PROVIDER_SMOKE_NOT_APPROVED")
     require(re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key) is not None, "PUBLIC_KEY_REQUIRED")
-    tokens = tuple(os.environ[name] for name in ("QA_BUYER_A_JWT", "QA_BUYER_B_JWT", "QA_INELIGIBLE_JWT"))
     a, b, denied = tokens
-    cases = verified_media(Path(os.environ["QA_SYNTHETIC_FIXTURE_DIR"]),
-                           os.environ["QA_APPROVED_MANIFEST_SHA256"])
+    cases = verified_media(directory, manifest_digest)
     verify_identities(key, tokens)
     negative_probes(key, a, denied)
     # B has only its text slot, not A's media slots. This exact fixture
@@ -194,6 +192,16 @@ def main():
     probe(key, "replay_text_a", a, ORDER, 429)
     probe(key, "replay_text_b", b, ORDER, 429)
     print("QA_PARSER_SYNTHETIC_SMOKE_PASS; no commercial commit invoked")
+
+
+def main():
+    run_probes(
+        os.environ["QA_PUBLISHABLE_KEY"],
+        tuple(os.environ[name] for name in ("QA_BUYER_A_JWT", "QA_BUYER_B_JWT", "QA_INELIGIBLE_JWT")),
+        Path(os.environ["QA_SYNTHETIC_FIXTURE_DIR"]),
+        os.environ["QA_APPROVED_MANIFEST_SHA256"],
+        approved=os.environ.get("GENIE_QA_SYNTHETIC_SMOKE_APPROVED") == "true",
+    )
 
 
 if __name__ == "__main__":
