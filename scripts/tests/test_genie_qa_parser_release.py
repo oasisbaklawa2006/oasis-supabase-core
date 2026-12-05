@@ -207,6 +207,112 @@ class ParserReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(Denied, "QA_UPGRADE_WINDOW_CHANGED"):
                     upgrade.verify_live_writer(env, 900)
 
+    def test_budget_transport_accepts_legacy_and_stateless_runner_tokens(self):
+        comment = {"id": 123, "issue_url":
+                   "https://api.github.com/repos/oasisbaklawa2006/oasis-supabase-core/issues/495"}
+        # Synthetic credentials only. GitHub Actions uses installation access
+        # tokens, including the newer stateless ghs_APPID_JWT form.
+        tokens = ("ghs_testlegacy", "ghs_123_eyJhbGciOiJub25lIn0.dummy-payload.dummy_signature",
+                  "opaque.token-123_~+/==")
+        for token in tokens:
+            with self.subTest(token_kind=tokens.index(token)), patch.object(
+                    upgrade.http.client, "HTTPSConnection") as connect:
+                connection = connect.return_value
+                response = connection.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps(comment).encode()
+                env = {"GH_TOKEN": token, "APPROVAL_REFERENCE": "Core#495:QA-PARSER-APPROVED:123"}
+                with patch("builtins.print") as report:
+                    upgrade.verify_comment_transport(env)
+                report.assert_called_once_with("QA_WRITER_REST_TRANSPORT_PASS")
+                connection.request.assert_called_once_with(
+                    "GET", "/repos/oasisbaklawa2006/oasis-supabase-core/issues/comments/123",
+                    headers={"Authorization": "Bearer " + token,
+                             "Accept": "application/vnd.github+json",
+                             "User-Agent": "oasis-genie-qa-budget-upgrade",
+                             "X-GitHub-Api-Version": "2022-11-28"})
+                connection.close.assert_called_once_with()
+
+    def test_budget_transport_rejects_wrong_issue_and_unbound_comment(self):
+        env = {"GH_TOKEN": "ghs_testlegacy", "APPROVAL_REFERENCE": "Core#495:QA-PARSER-APPROVED:123"}
+        with patch.object(upgrade.http.client, "HTTPSConnection") as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps({"id": 124}).encode()
+            with self.assertRaisesRegex(Denied, "QA_UPGRADE_WINDOW_ID_DRIFT"):
+                upgrade.verify_comment_transport(env)
+            response.read.return_value = json.dumps({"id": 123, "issue_url":
+                "https://api.github.com/repos/oasisbaklawa2006/oasis-supabase-core/issues/496"}).encode()
+            with self.assertRaisesRegex(Denied, "QA_UPGRADE_WINDOW_WRONG_ISSUE"):
+                upgrade.verify_comment_transport(env)
+            connect.reset_mock()
+            with self.assertRaisesRegex(Denied, "QA_UPGRADE_TRANSPORT_REFERENCE_INVALID"):
+                upgrade.verify_comment_transport(dict(env, APPROVAL_REFERENCE="123"))
+            connect.assert_not_called()
+
+    def test_budget_failed_apply_observation_distinguishes_absent_and_installed(self):
+        env = {}
+        bodies = ["trigger", "rpc"]
+        digest = "a" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "schema-observed.json"
+            with patch.object(upgrade, "db", return_value='{"schema":false,"rpc_count":0}') as read:
+                self.assertEqual(upgrade.observe_schema(env, bodies, output, digest),
+                                 {"schema_state": "ABSENT", "schema": False, "rpc_count": 0})
+                read.assert_called_once_with(upgrade.SCHEMA_BEFORE, env)
+            with patch.object(upgrade, "db", side_effect=[
+                    '{"schema":true,"rpc_count":1}', '{"actual":"catalog"}']) as read, patch.object(
+                    upgrade, "validate_after", return_value={"rows": 0}) as validate:
+                self.assertEqual(upgrade.observe_schema(env, bodies, output, digest),
+                                 {"schema_state": "INSTALLED", "rows": 0})
+                self.assertEqual(read.call_count, 2)
+                validate.assert_called_once_with({"actual": "catalog"}, bodies)
+            for partial, schema, count in (
+                    ('{"schema":true,"rpc_count":0}', True, 0),
+                    ('{"schema":false,"rpc_count":1}', False, 1),
+                    ('{"schema":true,"rpc_count":2}', True, 2),
+                    ('{"schema":1,"rpc_count":true}', None, None),
+                    ('{"schema":"private-data","rpc_count":-1,"extra":"private-data"}', None, None),
+                    ('[]', None, None)):
+                output.unlink(missing_ok=True)
+                with self.subTest(partial=partial), patch.object(
+                        upgrade, "db", return_value=partial) as read, self.assertRaisesRegex(
+                        Denied, "QA_BUDGET_SCHEMA_PARTIAL_OR_UNKNOWN"):
+                    upgrade.observe_schema(env, bodies, output, digest)
+                read.assert_called_once_with(upgrade.SCHEMA_BEFORE, env)
+                self.assertEqual(json.loads(output.read_text()), {
+                    "schema_state": "PARTIAL_OR_UNKNOWN", "schema": schema,
+                    "rpc_count": count, "sql_sha256": digest,
+                })
+            with patch.object(upgrade, "db", side_effect=[
+                    '{"schema":true,"rpc_count":1}', Denied("QA_DATABASE_READ_FAILED")]):
+                with self.assertRaisesRegex(Denied, "QA_DATABASE_READ_FAILED"):
+                    upgrade.observe_schema(env, bodies, output, digest)
+                self.assertEqual(json.loads(output.read_text()), {
+                    "schema_state": "PARTIAL_OR_UNKNOWN", "schema": True,
+                    "rpc_count": 1, "sql_sha256": digest,
+                })
+
+    def test_budget_partial_observation_main_does_not_report_pass(self):
+        # Exercise the actual entry-point logic; a rejected catalog must leave
+        # its evidence on disk, never claim a completed preservation snapshot.
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "schema-observed.json"
+            with patch.object(upgrade.sys, "argv", ["upgrade", "schema-observe", str(output)]), patch.dict(
+                    upgrade.os.environ, {"QA_CA_CERT_PEM": "synthetic", "QA_DATABASE_URL": "synthetic"}), patch.object(
+                    upgrade, "validate_context"), patch.object(upgrade, "assert_exact_main"), patch.object(
+                    upgrade, "validate_target"), patch.object(upgrade, "scope"), patch.object(
+                    upgrade, "source_sql", return_value=("", "a" * 64, [])), patch.object(
+                    upgrade, "snapshot", return_value=upgrade.BASELINE), patch.object(
+                    upgrade, "db", return_value='{"schema":true,"rpc_count":0}'), patch("builtins.print") as report:
+                with self.assertRaisesRegex(Denied, "QA_BUDGET_SCHEMA_PARTIAL_OR_UNKNOWN"):
+                    upgrade.main()
+                report.assert_not_called()
+            self.assertEqual(json.loads(output.read_text()), {
+                "schema_state": "PARTIAL_OR_UNKNOWN", "schema": True,
+                "rpc_count": 0, "sql_sha256": "a" * 64,
+            })
+
     def test_budget_live_writer_transport_denials(self):
         env = {"WINDOW_REFERENCE": "123", "GH_TOKEN": "test_token"}
         with patch.object(upgrade.http.client, "HTTPSConnection") as connect:
@@ -214,7 +320,8 @@ class ParserReleaseTests(unittest.TestCase):
                 with self.subTest(reference=reference), self.assertRaisesRegex(
                         Denied, "QA_UPGRADE_WINDOW_REFERENCE_INVALID"):
                     upgrade.verify_live_writer(dict(env, WINDOW_REFERENCE=reference), 900)
-            for token in ("", "token\r\nInjected: value"):
+            for token in ("", "token\r\nInjected: value", "token value", "token\tvalue",
+                          "token\x00value", "token=value", "token:invalid", "tökén"):
                 with self.subTest(token=token), self.assertRaisesRegex(
                         Denied, "QA_UPGRADE_WINDOW_TOKEN_REQUIRED"):
                     upgrade.verify_live_writer(dict(env, GH_TOKEN=token), 900)
