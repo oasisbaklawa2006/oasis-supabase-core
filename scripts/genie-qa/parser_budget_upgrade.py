@@ -335,13 +335,14 @@ def verify_job_clock(env, now, minimum):
     require(0 <= elapsed <= 1800 - minimum, "QA_JOB_TIME_INSUFFICIENT")
 
 
-def verify_live_writer(env, minimum):
-    # Re-fetch by numeric comment ID via the fixed GitHub REST endpoint.
-    reference = env.get("WINDOW_REFERENCE", "")
-    require(re.fullmatch(r"[1-9][0-9]*", reference) is not None,
+def read_github_comment(env, reference):
+    # The runner token is opaque. RFC 6750 bearer syntax permits punctuation,
+    # including dots and hyphens in GitHub's stateless installation tokens.
+    # Reject whitespace/control characters without logging credential material.
+    require(isinstance(reference, str) and re.fullmatch(r"[1-9][0-9]*", reference) is not None,
             "QA_UPGRADE_WINDOW_REFERENCE_INVALID")
     token = env.get("GH_TOKEN", "")
-    require(isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_]+", token) is not None,
+    require(isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) is not None,
             "QA_UPGRADE_WINDOW_TOKEN_REQUIRED")
     # Fixed TLS-verified API origin; no executable lookup, shell, proxy or redirects.
     try:
@@ -367,8 +368,26 @@ def verify_live_writer(env, minimum):
             connection.close()
     except Exception:
         raise Denied("QA_UPGRADE_WINDOW_READ_FAILED") from None
-    now = dt.datetime.now(dt.timezone.utc)
     require(str(comment.get("id")) == reference, "QA_UPGRADE_WINDOW_ID_DRIFT")
+    require(comment.get("issue_url") ==
+            "https://api.github.com/repos/oasisbaklawa2006/oasis-supabase-core/issues/495",
+            "QA_UPGRADE_WINDOW_WRONG_ISSUE")
+    return comment
+
+
+def verify_comment_transport(env):
+    # Exercise the very same HTTPS/token path with the actual job token during
+    # read-only preflight. This is connectivity evidence, NOT writer approval.
+    approval = env.get("APPROVAL_REFERENCE", "")
+    match = re.fullmatch(r"Core#495:QA-PARSER-APPROVED:([1-9][0-9]*)", approval)
+    require(match is not None, "QA_UPGRADE_TRANSPORT_REFERENCE_INVALID")
+    read_github_comment(env, match.group(1))
+    print("QA_WRITER_REST_TRANSPORT_PASS")
+
+
+def verify_live_writer(env, minimum):
+    comment = read_github_comment(env, env.get("WINDOW_REFERENCE", ""))
+    now = dt.datetime.now(dt.timezone.utc)
     expires = parser_window.validate(comment, env, now, minimum)
     verify_deadline(env, now, minimum)
     require(Path(env["QA_WINDOW_DEADLINE_FILE"]).read_text(encoding="utf-8") == expires + "\n",
@@ -421,6 +440,17 @@ def apply_schema(env, reviewed):
                 conn.close()
 
 
+def observe_schema(env, bodies):
+    # Failed apply may mean no commit or an ambiguous commit. Read the catalog
+    # first; never query nonexistent tables or perform automatic recovery writes.
+    before = json.loads(db(SCHEMA_BEFORE, env))
+    if before == {"schema": False, "rpc_count": 0}:
+        return {"schema_state": "ABSENT", **before}
+    require(before == {"schema": True, "rpc_count": 1},
+            "QA_BUDGET_SCHEMA_PARTIAL_OR_UNKNOWN")
+    return {"schema_state": "INSTALLED", **validate_after(json.loads(db(SCHEMA_AFTER, env)), bodies)}
+
+
 def main():
     require(len(sys.argv) in (3, 4), "INVALID_ARGUMENT_COUNT")
     phase, output = sys.argv[1:3]
@@ -429,8 +459,10 @@ def main():
     if phase in ("inventory-before", "inventory-after"):
         result = validate_inventory(function_inventory(), management("secrets"),
                                     1 if phase == "inventory-before" else 2, os.environ)
+        if phase == "inventory-before":
+            verify_comment_transport(os.environ)
     else:
-        require(phase in ("schema-before", "schema-apply", "schema-after"), "INVALID_PHASE")
+        require(phase in ("schema-before", "schema-apply", "schema-after", "schema-observe"), "INVALID_PHASE")
         dsn = os.environ.get("QA_DATABASE_URL", "")
         validate_target(dsn, mode="apply")
         _, digest, bodies = source_sql()
@@ -449,8 +481,10 @@ def main():
             elif phase == "schema-apply":
                 require(len(sys.argv) == 4, "QA_BUDGET_PREFLIGHT_REQUIRED")
                 result = apply_schema(env, json.loads(Path(sys.argv[3]).read_text()))
-            else:
+            elif phase == "schema-after":
                 result = validate_after(json.loads(db(SCHEMA_AFTER, env)), bodies)
+            else:
+                result = observe_schema(env, bodies)
             require(snapshot(env) == BASELINE, "QA_PROTECTED_STATE_CHANGED")
             result = {**result, "sql_sha256": digest, "protected_state_sha256": BASELINE}
     Path(output).write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
