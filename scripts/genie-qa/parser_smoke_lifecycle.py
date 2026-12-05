@@ -24,6 +24,8 @@ import parser_release_inventory as inv
 import parser_smoke_state as state
 import parser_smoke_transport as transport
 import parser_function_versions as versions
+import parser_followup_contract as followup
+import parser_followup_catalog as followup_catalog
 from verify_qa_target import validate_target
 
 AUTH = "AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE"
@@ -82,7 +84,7 @@ def context(env, *, live_main=True):
             re.fullmatch(r"[0-9a-f]{40}", env.get("EXPECTED_SHA", "")) and
             env.get("QA_APPROVED_PARSER_BUNDLE") == PIN,
             "QA_SMOKE_SCOPE_DENIED")
-    require(env.get("QA_AUTHORIZATION") in (AUTH, RECOVERY), "QA_SMOKE_AUTHORIZATION_REQUIRED")
+    require(env.get("QA_AUTHORIZATION") in (AUTH, followup.AUTH, RECOVERY), "QA_SMOKE_AUTHORIZATION_REQUIRED")
     validate_target(env.get("QA_DATABASE_URL", ""), mode="apply")
     if live_main:
         neg.assert_exact_main()
@@ -107,13 +109,16 @@ def review(env, minimum):
                 "QA-GENIE-SIX-SLOT-SMOKE-APPROVED",
                 "release_sha=" + env["EXPECTED_SHA"],
                 "run_id=" + env["QA_SMOKE_RUN_ID"])
-    if env["QA_AUTHORIZATION"] == AUTH:
+    if env["QA_AUTHORIZATION"] in (AUTH, followup.AUTH):
         required += ("negative_run=" + env["QA_NEGATIVE_RUN"],
                      "fixture_run=" + env["QA_FIXTURE_RUN"],
                      "fixture_artifact=" + env["QA_FIXTURE_ARTIFACT"],
                      "manifest_sha256=" + env["QA_APPROVED_MANIFEST_SHA256"],
                      "provider_cap_inr=100", "gemini_only=true",
                      "synthetic_only=true", "provider_retention_reviewed=true")
+        if env["QA_AUTHORIZATION"] == followup.AUTH:
+            required += ("QA-GENIE-ONE-FOLLOWUP-SMOKE-APPROVED",
+                         "legacy_run=" + followup.LEGACY_RUN, "legacy_sha256=" + followup.LEGACY_SHA)
     require(all(lines.count(line) == 1 for line in required), "QA_SMOKE_REVIEW_BINDING_INVALID")
     for line in required:
         if "=" in line:
@@ -133,6 +138,10 @@ def run_id(env):
     value = env.get("QA_SMOKE_RUN_ID", "")
     require(re.fullmatch(UUID, value) and str(uuid.UUID(value)) == value,
             "QA_SMOKE_RUN_ID_INVALID")
+    require(env.get("QA_AUTHORIZATION") != followup.AUTH or value == followup.FOLLOWUP_RUN,
+            "QA_FOLLOWUP_FIXED_RUN_REQUIRED")
+    require(value != followup.FOLLOWUP_RUN or env.get("QA_AUTHORIZATION") in (followup.AUTH, RECOVERY),
+            "QA_FOLLOWUP_EXPLICIT_AUTHORIZATION_REQUIRED")
     return value
 
 
@@ -169,7 +178,8 @@ def markers(db_env, run):
 
 
 def ledger(db_env):
-    rows = json.loads(neg.db(LEDGER, db_env))
+    query = followup.LEDGER if os.environ.get("QA_SMOKE_RUN_ID") == followup.FOLLOWUP_RUN else LEDGER
+    rows = json.loads(neg.db(query, db_env))
     require(isinstance(rows, list) and len(rows) <= 1, "QA_SMOKE_LEDGER_AMBIGUOUS")
     return rows
 
@@ -332,7 +342,9 @@ def check_isolation(public, identities):
     print("QA_SMOKE_TWO_BUYER_CART_ISOLATION_PASS", flush=True)
 
 
-def seed(db_env, run, ids, digests, expires, before_commit):
+def seed(db_env, run, ids, digests, expires, before_commit, *, is_followup=False):
+    require(type(is_followup) is bool and (not is_followup or run == followup.FOLLOWUP_RUN),
+            "QA_FOLLOWUP_FIXED_RUN_REQUIRED")
     validate_target(db_env["PGDATABASE"], mode="apply")
     require(not any(k.startswith("PG") for k in os.environ), "AMBIENT_LIBPQ_ENV_DENIED")
     import psycopg2
@@ -344,16 +356,28 @@ def seed(db_env, run, ids, digests, expires, before_commit):
         with conn.cursor() as cur:
             cur.execute("SELECT current_user, current_setting('transaction_read_only')")
             require(cur.fetchone() == ("postgres", "off"), "QA_SMOKE_DB_AUTHORITY")
-            cur.execute(budget.SCHEMA_AFTER)
-            budget.validate_after(cur.fetchone()[0], budget.source_sql()[2])
-            cur.execute("""INSERT INTO genie_qa_parser_budget.run_window
+            if is_followup:
+                cur.execute(followup.HISTORY)
+                followup.validate_history(cur.fetchone()[0])
+                cur.execute(followup_catalog.CATALOG)
+                followup_catalog.validate((cur.fetchone()[0] + "\n").encode(), "after")
+                cur.execute("""INSERT INTO genie_qa_parser_budget.followup_window
+                (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,
+                 text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)
+                VALUES (%s,clock_timestamp(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (run, expires, ids[0], ids[1], COMPANIES[0], COMPANIES[1],
+                 *(digests[name] for name in ("text_sha","png_sha","pdf_sha","wav_sha","xlsx_sha"))))
+            else:
+                cur.execute(budget.SCHEMA_AFTER)
+                budget.validate_after(cur.fetchone()[0], budget.source_sql()[2])
+                cur.execute("""INSERT INTO genie_qa_parser_budget.run_window
                 (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,
                  text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)
                 VALUES (%s,clock_timestamp(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (run, expires, ids[0], ids[1], COMPANIES[0], COMPANIES[1],
                  *(digests[name] for name in ("text_sha","png_sha","pdf_sha","wav_sha","xlsx_sha"))))
             require(cur.rowcount == 1, "QA_SMOKE_LEDGER_SEED_FAILED")
-            cur.execute(LEDGER)
+            cur.execute(followup.LEDGER if is_followup else LEDGER)
             rows = cur.fetchone()[0]
             require(isinstance(rows, list) and len(rows) == 1 and
                     rows[0]["run_id"] == run and rows[0]["reserved_mask"] == 0 and
@@ -523,6 +547,8 @@ def cleanup(db_env, key, public, run, tokens):
     remaining = markers(db_env, run)
     neg.scope(db_env)
     require(neg.snapshot(db_env) == neg.BASELINE, "QA_SMOKE_PRESERVATION_FAILED")
+    if run == followup.FOLLOWUP_RUN:
+        followup.validate_history(json.loads(neg.db(followup.HISTORY, db_env)))
     require(not failures and not remaining, "QA_SMOKE_CLEANUP_REQUIRED")
 
 
@@ -544,7 +570,7 @@ def execute(db_env):
     context(env, live_main=phase != "finalize")
     run = run_id(env)
     if phase == "finalize":
-        require(env["QA_AUTHORIZATION"] == AUTH, "QA_SMOKE_FINALIZE_SCOPE")
+        require(env["QA_AUTHORIZATION"] in (AUTH, followup.AUTH), "QA_SMOKE_FINALIZE_SCOPE")
         finalize(db_env, run, env)
         return
     if env["QA_AUTHORIZATION"] == RECOVERY:
@@ -570,7 +596,12 @@ def execute(db_env):
     require(neg.snapshot(db_env) == neg.BASELINE and not markers(db_env, run)
             and not ledger(db_env), "QA_SMOKE_BASELINE_CHANGED_OR_LEDGER_SPENT")
     original_secrets = held_inventory()
-    budget.validate_after(json.loads(neg.db(budget.SCHEMA_AFTER, db_env)), budget.source_sql()[2])
+    is_followup = env["QA_AUTHORIZATION"] == followup.AUTH
+    if is_followup:
+        followup.validate_history(json.loads(neg.db(followup.HISTORY, db_env)))
+        followup_catalog.validate(neg.db(followup_catalog.CATALOG, db_env), "after")
+    else:
+        budget.validate_after(json.loads(neg.db(budget.SCHEMA_AFTER, db_env)), budget.source_sql()[2])
     fixture_dir = Path(env["QA_SYNTHETIC_FIXTURE_DIR"])
     digests = smoke.approved_request_digests(fixture_dir, env["QA_APPROVED_MANIFEST_SHA256"])
     private = state.directory(env)
@@ -625,7 +656,7 @@ def execute(db_env):
 
         # Commit is the last remote setup operation. Do not reset or delete a
         # committed or ambiguously committed ledger, even if dispatch fails.
-        seed(db_env, run, ids, digests, expires, finish_setup)
+        seed(db_env, run, ids, digests, expires, finish_setup, is_followup=is_followup)
         prepared = True
         print("QA_SMOKE_PREPARE_PASS", flush=True)
     finally:
