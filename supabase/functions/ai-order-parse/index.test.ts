@@ -19,6 +19,7 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   let reservations = 0;
   let reserve = true;
   let providerStatus = 200;
+  let providerTimeout = false;
   let revokeDuringProvider = false;
   let accessActive = true;
   let reservationBindingValid = false;
@@ -79,6 +80,11 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     if (url.startsWith("https://generativelanguage.googleapis.com/")) {
       providerCalls += 1;
       if (revokeDuringProvider) accessActive = false;
+      if (providerTimeout) {
+        return Promise.reject(
+          new DOMException("synthetic timeout", "TimeoutError"),
+        );
+      }
       if (providerStatus !== 200) {
         return Promise.resolve(new Response(null, { status: providerStatus }));
       }
@@ -203,4 +209,26 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   if (interrupted.status !== 502 || Number(providerCalls) !== 2) {
     throw new Error("revoked window allowed a provider retry");
   }
+  // Exercise the actual deployed-handler source and adapter with injected
+  // upstream faults, not paid or deliberately induced hosted quota exhaustion.
+  accessActive = true;
+  revokeDuringProvider = false;
+  providerStatus = 429;
+  const quotaBefore = Number(providerCalls);
+  const quota = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+  const quotaBody = await quota.json();
+  if (
+    quota.status !== 502 || quotaBody.ok !== false ||
+    quotaBody.error !== "AI provider response was invalid" ||
+    "lines" in quotaBody || Number(providerCalls) !== quotaBefore + 3
+  ) throw new Error("quota exhaustion did not fail closed within three attempts");
+  providerTimeout = true;
+  const timeoutBefore = Number(providerCalls);
+  const timeout = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+  const timeoutBody = await timeout.json();
+  if (
+    timeout.status !== 502 || timeoutBody.ok !== false ||
+    timeoutBody.error !== "AI provider response was invalid" ||
+    "lines" in timeoutBody || Number(providerCalls) !== timeoutBefore + 1
+  ) throw new Error("provider timeout did not fail closed without retry");
 });
