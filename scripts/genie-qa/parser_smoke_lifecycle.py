@@ -1,0 +1,427 @@
+"""Source candidate: isolated, protected one-shot v2 smoke lifecycle.
+
+No canonical migrations, no production endpoints, no credential output or
+session reuse. A spent or ambiguously seeded ledger is never reset or deleted.
+The protected workflow must supply an independently reviewed, expiring window.
+"""
+import base64
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import uuid
+
+import negative_http_transport as neg
+import parser_authenticated_smoke as smoke
+import parser_budget_upgrade as budget
+import parser_release_inventory as inv
+from verify_qa_target import validate_target
+
+AUTH = "AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE"
+RECOVERY = "AUTHORIZE-GENIE-QA-SMOKE-CLEANUP"
+WORKFLOW = "oasisbaklawa2006/oasis-supabase-core/.github/workflows/genie-qa-parser-smoke.yml@refs/heads/main"
+PIN = "06a7ce0c-6c54-4198-a915-021d63549a2f:2:87e9df117c7f65172f7a4e484fdc2e9820981b9e35233bb96e1e80556b8a4e1e"
+COMPANIES = ("a6150000-0000-4000-8000-000000000001", "a6150000-0000-4000-8000-000000000002", None)
+DRAFTS = ("97cbf42e-9446-4c61-ba42-8d80cbd5bf64", "06815873-f559-4fae-b77b-79ed5434d37d")
+SLOTS = ("a", "b", "denied")
+NAMES = ("GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID")
+UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+MARKERS = """SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'email',email,
+'run',raw_app_meta_data->>'genie_qa_smoke_run','slot',raw_app_meta_data->>'genie_qa_smoke_slot')),'[]'::jsonb)
+FROM auth.users WHERE email LIKE 'genie-qa-smoke-%@example.invalid'
+OR raw_app_meta_data ? 'genie_qa_smoke_run' OR raw_app_meta_data ? 'genie_qa_smoke_slot'"""
+LEDGER = """SELECT coalesce(jsonb_agg(to_jsonb(w)),'[]'::jsonb)
+FROM genie_qa_parser_budget.run_window w"""
+require = neg.require
+Denied = neg.Denied
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def utc(value):
+    require(isinstance(value, str) and re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value), "QA_SMOKE_EXPIRY_INVALID")
+    return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+
+
+def context(env):
+    require(env.get("GITHUB_ACTIONS") == "true" and
+            env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
+            env.get("GITHUB_REPOSITORY") == "oasisbaklawa2006/oasis-supabase-core" and
+            env.get("GITHUB_REF") == "refs/heads/main" and
+            env.get("GITHUB_WORKFLOW_REF") == WORKFLOW and
+            env.get("GITHUB_WORKFLOW_SHA") == env.get("EXPECTED_SHA") == env.get("GITHUB_SHA") and
+            re.fullmatch(r"[0-9a-f]{40}", env.get("EXPECTED_SHA", "")) and
+            env.get("QA_APPROVED_PARSER_BUNDLE") == PIN,
+            "QA_SMOKE_SCOPE_DENIED")
+    require(env.get("QA_AUTHORIZATION") in (AUTH, RECOVERY), "QA_SMOKE_AUTHORIZATION_REQUIRED")
+    validate_target(env.get("QA_DATABASE_URL", ""), mode="apply")
+    neg.assert_exact_main()
+
+
+def review(env, minimum):
+    # Independent approval is real human evidence, not a provider-side API check.
+    comment = budget.read_github_comment(env, env.get("QA_SMOKE_REVIEW_COMMENT", ""))
+    require(comment.get("user", {}).get("login") == env.get("QA_WINDOW_APPROVER") ==
+            "dineshmutrejabackup-cmd" and comment.get("created_at") == comment.get("updated_at"),
+            "QA_SMOKE_REVIEW_INVALID")
+    body = comment.get("body")
+    require(isinstance(body, str), "QA_SMOKE_REVIEW_INVALID")
+    lines = body.splitlines()
+    required = ("QA-PARSER-EXCLUSIVE-WINDOW", "MAIN-MERGE-FREEZE",
+                "QA-GENIE-SMOKE-CLEANUP-APPROVED" if env["QA_AUTHORIZATION"] == RECOVERY else
+                "QA-GENIE-SIX-SLOT-SMOKE-APPROVED",
+                "release_sha=" + env["EXPECTED_SHA"],
+                "run_id=" + env["QA_SMOKE_RUN_ID"])
+    if env["QA_AUTHORIZATION"] == AUTH:
+        required += ("negative_run=" + env["QA_NEGATIVE_RUN"],
+                     "fixture_run=" + env["QA_FIXTURE_RUN"],
+                     "fixture_artifact=" + env["QA_FIXTURE_ARTIFACT"],
+                     "manifest_sha256=" + env["QA_APPROVED_MANIFEST_SHA256"],
+                     "provider_cap_inr=100", "gemini_only=true",
+                     "synthetic_only=true", "provider_retention_reviewed=true")
+    require(all(lines.count(line) == 1 for line in required), "QA_SMOKE_REVIEW_BINDING_INVALID")
+    for line in required:
+        if "=" in line:
+            require([item for item in lines if item.startswith(line.split("=", 1)[0] + "=")] ==
+                    [line], "QA_SMOKE_REVIEW_AMBIGUOUS")
+    expiries = [line[11:] for line in lines if line.startswith("expires_at=")]
+    require(len(expiries) == 1, "QA_SMOKE_EXPIRY_INVALID")
+    expiry = utc(expiries[0])
+    created = dt.datetime.fromisoformat(comment["created_at"].replace("Z", "+00:00"))
+    current = now()
+    require(created <= current < expiry and expiry-created <= dt.timedelta(hours=1)
+            and (expiry-current).total_seconds() >= minimum, "QA_SMOKE_REVIEW_EXPIRED")
+    return expiry
+
+
+def run_id(env):
+    value = env.get("QA_SMOKE_RUN_ID", "")
+    require(re.fullmatch(UUID, value) and str(uuid.UUID(value)) == value,
+            "QA_SMOKE_RUN_ID_INVALID")
+    return value
+
+
+def email_for(run, slot):
+    require(re.fullmatch(UUID, run) and slot in SLOTS, "QA_SMOKE_IDENTITY_SCOPE")
+    return "genie-qa-smoke-" + run + "-" + slot + "@example.invalid"
+
+
+def service_key(env):
+    # A separately supplied QA-only legacy service-role JWT. Never send it to
+    # the provider or the child smoke runner. Its claims are a scope sanity
+    # check, not a replacement for server-side signature validation.
+    key = env.get("QA_SMOKE_SERVICE_ROLE_JWT", "")
+    require(re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", key),
+            "QA_SMOKE_SERVICE_KEY_REQUIRED")
+    raw = key.split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    require(claims.get("ref") == neg.REF and claims.get("role") == "service_role"
+            and type(claims.get("exp")) is int and claims["exp"] > now().timestamp(),
+            "QA_SMOKE_SERVICE_KEY_SCOPE")
+    return key
+
+
+def markers(db_env, run):
+    rows = json.loads(neg.db(MARKERS, db_env))
+    require(isinstance(rows, list) and len(rows) <= 3, "QA_SMOKE_IDENTITY_AMBIGUOUS")
+    seen = set()
+    for row in rows:
+        require(isinstance(row, dict) and row.get("run") == run and row.get("slot") in SLOTS
+                and row["slot"] not in seen and row.get("email") == email_for(run, row["slot"])
+                and re.fullmatch(UUID, row.get("id", "")), "QA_SMOKE_IDENTITY_SCOPE")
+        seen.add(row["slot"])
+    return rows
+
+
+def ledger(db_env):
+    rows = json.loads(neg.db(LEDGER, db_env))
+    require(isinstance(rows, list) and len(rows) <= 1, "QA_SMOKE_LEDGER_AMBIGUOUS")
+    return rows
+
+
+def secrets_map():
+    rows = neg.management("secrets")
+    inv.validate_secret_names(rows)
+    result = {row["name"]: row.get("value") for row in rows}
+    require(all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in result.values()), "QA_SMOKE_SECRET_INVENTORY_INVALID")
+    return result
+
+
+def held_inventory():
+    neg.inventory()
+    neg.exact_function_set()
+    _, tag = inv.approved_credential(neg.management("secrets"))
+    require(hmac.compare_digest(tag, os.environ.get("QA_APPROVED_CREDENTIAL_TAG", "")),
+            "QA_SMOKE_CREDENTIAL_DRIFT")
+    return secrets_map()
+
+
+def mutate_secrets(method, body):
+    require((method == "POST" and isinstance(body, list) and
+             [item.get("name") for item in body] == list(NAMES)) or
+            (method == "DELETE" and isinstance(body, list) and body and
+             len(set(body)) == len(body) and set(body) <= set(NAMES)),
+            "QA_SMOKE_SECRET_MUTATION_SCOPE")
+    status, _ = neg.http(neg.MGMT + "secrets",
+                         {"Authorization": "Bearer " + os.environ["SUPABASE_ACCESS_TOKEN"]},
+                         body, method=method, timeout=25)
+    require(status in (200, 201, 204), "QA_SMOKE_SECRET_MUTATION_FAILED")
+
+
+def admin_headers(key):
+    return {"apikey": key, "Authorization": "Bearer " + key}
+
+
+def admin_request(key, method, path, data=None):
+    allowed = (method == "POST" and path in ("/auth/v1/admin/users", "/rest/v1/profiles")) or (
+        method == "DELETE" and (re.fullmatch(r"/auth/v1/admin/users/" + UUID, path) or
+         re.fullmatch(r"/rest/v1/(?:profiles|users)\?id=eq\." + UUID, path)))
+    require(allowed, "QA_SMOKE_ADMIN_SCOPE")
+    return neg.http(neg.BASE + path, admin_headers(key), data, method=method)
+
+
+def provision(db_env, key, public, run, slot, company, tokens):
+    email = email_for(run, slot)
+    require(not any(row["slot"] == slot for row in markers(db_env, run)), "QA_SMOKE_IDENTITY_EXISTS")
+    password = secrets.token_hex(32) + "aA1!"
+    status, user = admin_request(key, "POST", "/auth/v1/admin/users",
+                                 {"email": email, "password": password, "email_confirm": True,
+                                  "app_metadata": {"genie_qa_smoke_run": run, "genie_qa_smoke_slot": slot}})
+    require(status in (200, 201) and isinstance(user, dict) and user.get("email") == email
+            and re.fullmatch(UUID, user.get("id", "")), "QA_SMOKE_CREATE_FAILED")
+    uid = user["id"]
+    require(any(row["id"] == uid and row["slot"] == slot for row in markers(db_env, run)),
+            "QA_SMOKE_CREATE_READBACK")
+    if company is not None:
+        status, _ = admin_request(key, "POST", "/rest/v1/profiles",
+                                  {"id": uid, "role": "B2B_BUYER", "status": "approved",
+                                   "is_approved": True, "company_id": company, "price_tier": "B2B",
+                                   "email": email})
+        require(status in (200, 201, 204), "QA_SMOKE_PROFILE_FAILED")
+    status, session = neg.http(neg.BASE + "/auth/v1/token?grant_type=password",
+                              {"apikey": public}, {"email": email, "password": password}, method="POST")
+    require(status == 200 and isinstance(session, dict) and
+            isinstance(session.get("access_token"), str) and
+            type(session.get("expires_in")) is int and 1200 <= session["expires_in"] <= 3600,
+            "QA_SMOKE_SESSION_FAILED")
+    token = session["access_token"]
+    tokens[uid] = token
+    require(smoke.identity(public, token) == (uid, company), "QA_SMOKE_AUTHORITY_DRIFT")
+    return uid, token
+
+
+def check_isolation(public, identities):
+    for index, (_, token) in enumerate(identities):
+        status, rows = neg.http(neg.BASE + "/rest/v1/customer_order_drafts?select=id,company_id&order=id",
+                                smoke.headers(public, token))
+        expected = [] if index == 2 else [{"id": DRAFTS[index], "company_id": COMPANIES[index]}]
+        require(status == 200 and rows == expected, "QA_SMOKE_CART_ISOLATION_FAILED")
+        if index < 2:
+            status, rows = neg.http(neg.BASE + "/rest/v1/customer_order_drafts?select=id&id=eq." +
+                                    DRAFTS[1-index], smoke.headers(public, token))
+            require(status == 200 and rows == [], "QA_SMOKE_CROSS_COMPANY_READ_FAILED")
+    print("QA_SMOKE_TWO_BUYER_CART_ISOLATION_PASS", flush=True)
+
+
+def seed(db_env, run, ids, digests, expires):
+    validate_target(db_env["PGDATABASE"], mode="apply")
+    require(not any(k.startswith("PG") for k in os.environ), "AMBIENT_LIBPQ_ENV_DENIED")
+    import psycopg2
+    conn = psycopg2.connect(db_env["PGDATABASE"], sslmode="verify-full",
+                            sslrootcert=db_env["PGSSLROOTCERT"], connect_timeout=10,
+                            client_encoding="UTF8", options="-c statement_timeout=15000 -c lock_timeout=2000")
+    try:
+        conn.set_session(autocommit=False, readonly=False, isolation_level="SERIALIZABLE")
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_user, current_setting('transaction_read_only')")
+            require(cur.fetchone() == ("postgres", "off"), "QA_SMOKE_DB_AUTHORITY")
+            cur.execute(budget.SCHEMA_AFTER)
+            budget.validate_after(cur.fetchone()[0], budget.source_sql()[2])
+            cur.execute("""INSERT INTO genie_qa_parser_budget.run_window
+                (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,
+                 text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)
+                VALUES (%s,clock_timestamp(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (run, expires, ids[0], ids[1], COMPANIES[0], COMPANIES[1],
+                 *(digests[name] for name in ("text_sha","png_sha","pdf_sha","wav_sha","xlsx_sha"))))
+            require(cur.rowcount == 1, "QA_SMOKE_LEDGER_SEED_FAILED")
+            neg.assert_exact_main()
+            review(os.environ, 900)
+        conn.commit()
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def binding(run, ids, expires):
+    access = json.dumps({"users": ids[:2], "expires_at": expires}, sort_keys=True,
+                        separators=(",", ":"))
+    return {NAMES[0]: access, NAMES[1]: run}
+
+
+def value_digests(values):
+    return {name: hashlib.sha256(value.encode()).hexdigest() for name, value in values.items()}
+
+
+def revoke(values):
+    current = secrets_map()
+    expected = value_digests(values)
+    present = [name for name in NAMES if name in current]
+    require(all(name in expected and hmac.compare_digest(current[name], expected[name])
+                for name in present), "QA_SMOKE_FOREIGN_ACCESS_DO_NOT_DELETE")
+    if present:
+        mutate_secrets("DELETE", present)
+    require(not set(NAMES).intersection(secrets_map()), "QA_SMOKE_ACCESS_REMAINS")
+
+
+def cleanup(db_env, key, public, run, tokens):
+    failures = False
+    for row in markers(db_env, run):
+        uid = row["id"]
+        try:
+            # Authority removal first. No deletion of existing user/session rows.
+            status, _ = admin_request(key, "DELETE", "/rest/v1/profiles?id=eq." + uid)
+            require(status in (200, 204), "QA_SMOKE_PROFILE_CLEANUP")
+            if uid in tokens:
+                status, _ = neg.http(neg.BASE + "/auth/v1/logout?scope=global",
+                                     smoke.headers(public, tokens[uid]), method="POST")
+                require(status in (200, 204), "QA_SMOKE_LOGOUT_FAILED")
+            status, _ = admin_request(key, "DELETE", "/rest/v1/users?id=eq." + uid)
+            require(status in (200, 204), "QA_SMOKE_USER_CLEANUP")
+            status, _ = admin_request(key, "DELETE", "/auth/v1/admin/users/" + uid)
+            require(status in (200, 204), "QA_SMOKE_AUTH_CLEANUP")
+        except Exception:
+            failures = True
+    require(not failures and not markers(db_env, run), "QA_SMOKE_CLEANUP_REQUIRED")
+    neg.scope(db_env)
+    require(neg.snapshot(db_env) == neg.BASELINE, "QA_SMOKE_PRESERVATION_FAILED")
+
+
+def recover_values(db_env, run):
+    rows = ledger(db_env)
+    if not rows:
+        return {}
+    row = rows[0]
+    require(row.get("run_id") == run, "QA_SMOKE_FOREIGN_LEDGER")
+    expires = dt.datetime.fromisoformat(row["expires_at"]).astimezone(dt.timezone.utc)
+    return binding(run, [row["buyer_a"], row["buyer_b"]], expires.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def execute(db_env):
+    env = os.environ
+    context(env)
+    run = run_id(env)
+    public = neg.public_key()
+    key = service_key(env)
+    if env["QA_AUTHORIZATION"] == RECOVERY:
+        review(env, 120)
+        values = recover_values(db_env, run)
+        try:
+            revoke(values)
+        finally:
+            cleanup(db_env, key, public, run, {})
+        held_inventory()
+        print("QA_SMOKE_RECOVERY_PRESERVATION_PASS", flush=True)
+        return
+    require(env.get("GENIE_QA_SYNTHETIC_SMOKE_APPROVED") == "true", "QA_SMOKE_PROVIDER_NOT_APPROVED")
+    expiry = review(env, 1800)
+    neg.scope(db_env)
+    require(neg.snapshot(db_env) == neg.BASELINE and not markers(db_env, run)
+            and not ledger(db_env), "QA_SMOKE_BASELINE_CHANGED_OR_LEDGER_SPENT")
+    original_secrets = held_inventory()
+    budget.validate_after(json.loads(neg.db(budget.SCHEMA_AFTER, db_env)), budget.source_sql()[2])
+    fixture_dir = Path(env["QA_SYNTHETIC_FIXTURE_DIR"])
+    digests = smoke.approved_request_digests(fixture_dir, env["QA_APPROVED_MANIFEST_SHA256"])
+    # Leave time for mandatory cleanup; no extension or rerun of a consumed row.
+    expires = min(expiry - dt.timedelta(minutes=5), now() + dt.timedelta(minutes=23))
+    expires = expires.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tokens = {}
+    values = {}
+    attempted_create = False
+    try:
+        ids = []
+        sessions = []
+        for slot, company in zip(SLOTS, COMPANIES, strict=True):
+            neg.assert_exact_main()
+            review(env, 1500)
+            attempted_create = True
+            uid, token = provision(db_env, key, public, run, slot, company, tokens)
+            ids.append(uid)
+            sessions.append((uid, token))
+        require(len(set(ids)) == 3, "QA_SMOKE_IDENTITY_COLLISION")
+        check_isolation(public, sessions)
+        require((utc(expires)-now()).total_seconds() >= 1200, "QA_SMOKE_WINDOW_TOO_SHORT")
+        seed(db_env, run, ids, digests, expires)
+        rows = ledger(db_env)
+        require(len(rows) == 1 and rows[0]["run_id"] == run and
+                rows[0]["reserved_mask"] == 0 and rows[0]["buyer_a"] == ids[0] and
+                rows[0]["buyer_b"] == ids[1] and rows[0]["company_a"] == COMPANIES[0] and
+                rows[0]["company_b"] == COMPANIES[1] and all(rows[0][k] == v for k,v in digests.items()),
+                "QA_SMOKE_LEDGER_READBACK")
+        values = binding(run, ids, expires)
+        review(env, 1200)
+        neg.assert_exact_main()
+        require(secrets_map() == original_secrets, "QA_SMOKE_SECRET_DRIFT")
+        mutate_secrets("POST", [{"name": name, "value": values[name]} for name in NAMES])
+        require(secrets_map() == {**original_secrets, **value_digests(values)},
+                "QA_SMOKE_ACTIVATION_READBACK")
+        # A child gets only publishable key, temporary JWTs and fixture path.
+        # Never expose database, management, GitHub or service-role credentials.
+        child = {"QA_PUBLISHABLE_KEY": public, "QA_BUYER_A_JWT": sessions[0][1],
+                 "QA_BUYER_B_JWT": sessions[1][1], "QA_INELIGIBLE_JWT": sessions[2][1],
+                 "QA_APPROVED_MANIFEST_SHA256": env["QA_APPROVED_MANIFEST_SHA256"],
+                 "QA_SYNTHETIC_FIXTURE_DIR": str(fixture_dir), "GENIE_QA_SYNTHETIC_SMOKE_APPROVED": "true"}
+        remaining = int((utc(expires)-now()).total_seconds()) - 30
+        require(remaining >= 1000, "QA_SMOKE_WINDOW_TOO_SHORT")
+        subprocess.run(["/usr/bin/python3", "-u", str(neg.ROOT / "scripts/genie-qa/parser_authenticated_smoke.py")],
+                       env=child, check=True, timeout=min(1100, remaining))
+        check_isolation(public, sessions)
+        rows = ledger(db_env)
+        require(len(rows) == 1 and rows[0]["run_id"] == run and rows[0]["reserved_mask"] == 63,
+                "QA_SMOKE_SIX_SLOT_MASK_NOT_COMPLETE")
+        print("QA_SMOKE_SIX_SLOT_RESERVATION_MASK_63", flush=True)
+    finally:
+        try:
+            revoke(values)
+        finally:
+            if attempted_create:
+                cleanup(db_env, key, public, run, tokens)
+        require(held_inventory() == original_secrets, "QA_SMOKE_FINAL_SECRET_DRIFT")
+    neg.assert_exact_main()
+    print("QA_SMOKE_LIFECYCLE_PASS; all 17 protected fingerprints unchanged", flush=True)
+
+
+def interrupted(signum, frame):
+    raise Denied("QA_SMOKE_INTERRUPTED")
+
+
+def main():
+    signal.signal(signal.SIGTERM, interrupted)
+    with tempfile.TemporaryDirectory(prefix="genie-qa-smoke-") as tmp:
+        cert = Path(tmp) / "ca.pem"
+        cert.write_text(os.environ.get("QA_CA_CERT_PEM", ""), encoding="utf-8")
+        cert.chmod(0o600)
+        require(cert.stat().st_size > 0, "QA_SMOKE_CA_REQUIRED")
+        execute({"PGDATABASE": os.environ["QA_DATABASE_URL"], "PGSSLROOTCERT": str(cert)})
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Denied as exc:
+        print("QA_SMOKE_STOP:" + str(exc), flush=True)
+        raise SystemExit(1) from None
+    except (Exception, KeyboardInterrupt):
+        print("QA_SMOKE_STOP:RECONCILE_LIVE_STATE_BEFORE_RETRY", flush=True)
+        raise SystemExit(1) from None
