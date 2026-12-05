@@ -153,6 +153,9 @@ def validate_context(env):
             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_REPOSITORY") == "oasisbaklawa2006/oasis-supabase-core"
             and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_WORKFLOW_REF") ==
+                "oasisbaklawa2006/oasis-supabase-core/.github/workflows/genie-qa-parser-budget-upgrade.yml@refs/heads/main"
+            and env.get("GITHUB_WORKFLOW_SHA") == env.get("EXPECTED_SHA")
             and re.fullmatch(r"[0-9a-f]{40}", env.get("EXPECTED_SHA", ""))
             and env.get("GITHUB_SHA") == env.get("EXPECTED_SHA"), "QA_UPGRADE_SCOPE_DENIED")
 

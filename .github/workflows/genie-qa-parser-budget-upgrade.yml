@@ -245,6 +245,15 @@ jobs:
           cmp "$RUNNER_TEMP/state-before.json" "$RUNNER_TEMP/state-after.json"
           /usr/bin/python3 scripts/genie-qa/parser_budget_upgrade.py schema-after "$RUNNER_TEMP/schema-after.json"
           cmp "$RUNNER_TEMP/schema-applied.json" "$RUNNER_TEMP/schema-after.json"
+      - name: Recheck the original exclusive writer deadline after final database readback
+        if: inputs.upgrade == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+        run: |
+          set -euo pipefail
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-budget-deadline"
+          test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$EXPECTED_SHA"
       - name: Retain sanitized evidence even if upgrade failed
         if: always() && inputs.upgrade == true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

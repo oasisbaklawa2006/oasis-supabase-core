@@ -167,6 +167,16 @@ class ParserReleaseTests(unittest.TestCase):
             upgrade.validate_before({"schema": True, "rpc_count": 0})
         with self.assertRaises(Denied):
             upgrade.validate_context({"GITHUB_EVENT_NAME": "pull_request"})
+        sha = "a" * 40
+        ctx = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REPOSITORY": "oasisbaklawa2006/oasis-supabase-core",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": sha, "EXPECTED_SHA": sha,
+               "GITHUB_WORKFLOW_SHA": sha,
+               "GITHUB_WORKFLOW_REF": "oasisbaklawa2006/oasis-supabase-core/.github/workflows/genie-qa-parser-budget-upgrade.yml@refs/heads/main"}
+        upgrade.validate_context(ctx)
+        for name, value in (("GITHUB_WORKFLOW_REF", "another-workflow"), ("GITHUB_WORKFLOW_SHA", "b" * 40)):
+            with self.assertRaises(Denied):
+                upgrade.validate_context(dict(ctx, **{name: value}))
         with patch.object(upgrade, "assert_exact_main") as guard:
             with self.assertRaises(Denied):
                 upgrade.apply_schema({"PGDATABASE": "postgresql://postgres:x@db.skhpmltfjgqitntkmclb.supabase.co:5432/postgres"},
