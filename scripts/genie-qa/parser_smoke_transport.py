@@ -14,6 +14,12 @@ REPO = "oasisbaklawa2006/oasis-supabase-core"
 WORKFLOW = REPO + "/.github/workflows/genie-qa-parser-smoke.yml@refs/heads/main"
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 SHA = r"[0-9a-f]{40}"
+# The probe window gate. The lifecycle derives its commit-to-transport handoff
+# margin from these values, so the two cannot drift apart.
+PROBE_MIN_SECONDS = 1000
+DEADLINE_RESERVE = 30
+PROBE_MAX_WINDOW = 1380
+PROBE_ALARM_SECONDS = 1100
 PRIVILEGED = ("GH_TOKEN", "GITHUB_TOKEN", "SUPABASE_ACCESS_TOKEN", "QA_DATABASE_URL",
               "QA_CA_CERT_PEM", "QA_SMOKE_SERVICE_ROLE_JWT", "QA_GEMINI_APPROVED_DIGEST",
               "QA_CREDENTIAL_TAG_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY",
@@ -75,10 +81,10 @@ def main():
             "QA_SMOKE_TRANSPORT_CHECKOUT_DRIFT")
     path = state.directory(env)
     sessions, expiry = session_data(path, env)
-    remaining = int((expiry - dt.datetime.now(dt.timezone.utc)).total_seconds()) - 30
-    require(1000 <= remaining <= 1380, "QA_SMOKE_WINDOW_TOO_SHORT_OR_INVALID")
+    remaining = int((expiry - dt.datetime.now(dt.timezone.utc)).total_seconds()) - DEADLINE_RESERVE
+    require(PROBE_MIN_SECONDS <= remaining <= PROBE_MAX_WINDOW, "QA_SMOKE_WINDOW_TOO_SHORT_OR_INVALID")
     signal.signal(signal.SIGALRM, interrupted)
-    signal.alarm(min(1100, remaining))
+    signal.alarm(min(PROBE_ALARM_SECONDS, remaining))
     try:
         smoke.run_probes(env["QA_PUBLISHABLE_KEY"], tuple(row[1] for row in sessions),
                          Path(env["QA_SYNTHETIC_FIXTURE_DIR"]),

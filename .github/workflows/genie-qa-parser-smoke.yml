@@ -18,6 +18,14 @@ on:
         description: Successful exact-main held-v2 negative HTTP run (blank for cleanup)
         required: false
         type: string
+      revocation_record_run_id:
+        description: Cleanup only, optional. Original smoke run ID that uploaded the revocation digest record
+        required: false
+        type: string
+      revocation_record_artifact_id:
+        description: Cleanup only, optional. Artifact ID of that run's genie-qa-smoke-revocation record
+        required: false
+        type: string
       independent_review_comment_id:
         description: Fresh unedited independent Core 495 approval of this run and writer freeze
         required: true
@@ -41,6 +49,8 @@ jobs:
       QA_SMOKE_RUN_ID: ${{ inputs.run_id }}
       QA_NEGATIVE_RUN: ${{ inputs.negative_run_id }}
       QA_SMOKE_REVIEW_COMMENT: ${{ inputs.independent_review_comment_id }}
+      QA_RECORD_RUN: ${{ inputs.revocation_record_run_id }}
+      QA_RECORD_ARTIFACT: ${{ inputs.revocation_record_artifact_id }}
       QA_FIXTURE_RUN: ${{ vars.GENIE_QA_SMOKE_FIXTURE_RUN_ID }}
       QA_FIXTURE_ARTIFACT: ${{ vars.GENIE_QA_SMOKE_FIXTURE_ARTIFACT_ID }}
       QA_APPROVED_MANIFEST_SHA256: ${{ vars.GENIE_QA_SMOKE_MANIFEST_SHA256 }}
@@ -67,8 +77,15 @@ jobs:
           test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$EXPECTED_SHA"
           if [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SMOKE-CLEANUP ]]; then
             test -z "$QA_NEGATIVE_RUN"
+            if [[ -n "$QA_RECORD_RUN$QA_RECORD_ARTIFACT" ]]; then
+              [[ "$QA_RECORD_RUN" =~ ^[1-9][0-9]*$ ]]
+              [[ "$QA_RECORD_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+              timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_RECORD_ARTIFACT" | jq -e --argjson run "$QA_RECORD_RUN" '.expired==false and .workflow_run.id==$run and (.name|startswith("genie-qa-smoke-revocation-")) and .size_in_bytes<=65536' >/dev/null
+              timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RECORD_RUN" | jq -e '.status=="completed" and .path==".github/workflows/genie-qa-parser-smoke.yml" and .head_branch=="main"' >/dev/null
+            fi
             exit 0
           fi
+          test -z "$QA_RECORD_RUN$QA_RECORD_ARTIFACT"
           test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE
           test "$GENIE_QA_SYNTHETIC_SMOKE_APPROVED" = true
           [[ "$QA_NEGATIVE_RUN" =~ ^[1-9][0-9]*$ ]]
@@ -100,6 +117,15 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/reviewed-synthetic-fixtures
           merge-multiple: true
+      - name: Retrieve the original run's revocation digest record for recovery
+        if: inputs.authorization == 'AUTHORIZE-GENIE-QA-SMOKE-CLEANUP' && inputs.revocation_record_artifact_id != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.revocation_record_artifact_id }}
+          run-id: ${{ inputs.revocation_record_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/revocation-record
+          merge-multiple: true
       - name: Verify exact synthetic request plan without provider calls
         if: inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE'
         run: |
@@ -128,6 +154,7 @@ jobs:
           QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
           QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
           QA_SMOKE_PHASE: prepare
+          QA_SMOKE_REVOCATION_RECORD: ${{ inputs.revocation_record_artifact_id != '' && format('{0}/revocation-record/parser-smoke-revocation.json', runner.temp) || '' }}
         run: |
           set -euo pipefail
           read -r started < "$RUNNER_TEMP/parser-smoke-job-start"
@@ -164,6 +191,14 @@ jobs:
         run: |
           set -euo pipefail
           timeout --kill-after=60s 600s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee -a "$RUNNER_TEMP/parser-smoke-result.txt"
+      - name: Preserve run-bound revocation digest record for separately authorized recovery
+        if: always() && inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-smoke-revocation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parser-smoke-revocation.json
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Preserve sanitized lifecycle evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

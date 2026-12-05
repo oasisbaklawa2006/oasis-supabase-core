@@ -33,8 +33,19 @@ COMPANIES = ("a6150000-0000-4000-8000-000000000001", "a6150000-0000-4000-8000-00
 DRAFTS = ("97cbf42e-9446-4c61-ba42-8d80cbd5bf64", "06815873-f559-4fae-b77b-79ed5434d37d")
 SLOTS = ("a", "b", "denied")
 FINALIZE_MARGIN = 600
-PRESEED_MARGIN = 1280
-HANDOFF_MARGIN = 1150
+# Commit-to-transport handoff budget, derived from the transport's own gate so
+# the two cannot drift apart. The transport step (parser_smoke_transport) needs
+# PROBE_MIN_SECONDS + DEADLINE_RESERVE remaining when it reads the handoff.
+# HANDOFF_DELAY_BUDGET bounds everything between the pre-commit deadline check
+# and that read: the commit itself and the step transition. Slower than this
+# fails closed in the transport; the committed one-shot ledger is never reset.
+HANDOFF_DELAY_BUDGET = 120
+HANDOFF_MARGIN = (transport.PROBE_MIN_SECONDS + transport.DEADLINE_RESERVE
+                  + HANDOFF_DELAY_BUDGET)
+# Worst-case pre-commit work: ledger staging, review and main re-verification,
+# secret activation and inventory readback (each call has its own timeout).
+SETUP_BUDGET = 130
+PRESEED_MARGIN = HANDOFF_MARGIN + SETUP_BUDGET
 NAMES = ("GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID")
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 MARKERS = """SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'email',email,
@@ -351,19 +362,22 @@ def revoke_expected(expected):
 def write_revocation_proof(private, run, env, values):
     require(set(values) == set(NAMES) and values[NAMES[1]] == run,
             "QA_SMOKE_REVOCATION_PROOF_INVALID")
-    state.write(private, "revocation.json", {
+    record = {
         "run_id": run, "release_sha": env["EXPECTED_SHA"],
         "digests": value_digests(values),
-    })
+    }
+    state.write(private, "revocation.json", record)
+    # Digest-only copy outside the private directory. The workflow uploads it so
+    # a separately authorized recovery run can read it even when no ledger row
+    # was ever committed. It holds no secret value and no credential digest.
+    state.export_record(private, record)
 
 
-def local_revocation_proof(private, run, env):
-    if not (private / "revocation.json").exists():
-        # No recorded activation intent: any existing access is foreign.
-        return {}
-    record = state.read(private, "revocation.json")
+def valid_proof_digests(record, run, release_sha=None):
     require(set(record) == {"run_id", "release_sha", "digests"}
-            and record["run_id"] == run and record["release_sha"] == env["EXPECTED_SHA"],
+            and record["run_id"] == run and isinstance(record["release_sha"], str)
+            and re.fullmatch(r"[0-9a-f]{40}", record["release_sha"])
+            and (release_sha is None or record["release_sha"] == release_sha),
             "QA_SMOKE_REVOCATION_PROOF_INVALID")
     expected = record["digests"]
     require(isinstance(expected, dict) and set(expected) == set(NAMES)
@@ -372,6 +386,40 @@ def local_revocation_proof(private, run, env):
             and hmac.compare_digest(expected[NAMES[1]], hashlib.sha256(run.encode()).hexdigest()),
             "QA_SMOKE_REVOCATION_PROOF_INVALID")
     return expected
+
+
+def local_revocation_proof(private, run, env):
+    if not (private / "revocation.json").exists():
+        # No recorded activation intent: any existing access is foreign.
+        return {}
+    return valid_proof_digests(state.read(private, "revocation.json"), run, env["EXPECTED_SHA"])
+
+
+def recorded_revocation_proof(env, run):
+    # A record downloaded from the original run's artifact. It is bound to the
+    # original run UUID; its release SHA is the original release, which may
+    # differ from the current main used by the fresh cleanup approval.
+    path = env.get("QA_SMOKE_REVOCATION_RECORD", "")
+    if not path:
+        return None
+    return valid_proof_digests(state.read_record(path), run)
+
+
+def recovery_expected(db_env, env, run):
+    """Digests recovery may revoke: the exact record, never reconstructed by
+    committing, resetting or deleting a ledger row."""
+    recorded = recorded_revocation_proof(env, run)
+    try:
+        from_ledger = value_digests(recover_values(db_env, run))
+    except Exception:
+        if recorded is None:
+            raise
+        # A failing ledger read must not block revocation of exact recorded digests.
+        return recorded
+    if recorded is None:
+        return from_ledger
+    require(not from_ledger or from_ledger == recorded, "QA_SMOKE_REVOCATION_PROOF_MISMATCH")
+    return recorded
 
 
 def verified_logout(public, uid, token):
@@ -461,9 +509,9 @@ def execute(db_env):
             require(rows[0].get("run_id") == run and
                     dt.datetime.fromisoformat(rows[0]["expires_at"]) <= now(),
                     "QA_SMOKE_RECOVERY_REQUIRES_EXPIRED_OWN_WINDOW")
-        values = recover_values(db_env, run)
+        expected = recovery_expected(db_env, env, run)
         try:
-            revoke(values)
+            revoke_expected(expected)
         finally:
             cleanup(db_env, service_key(env), neg.public_key(), run, {})
         held_inventory()
@@ -573,6 +621,7 @@ def finalize(db_env, run, env):
     held_sha = bound_record(intent, run, env, "held_sha256")
     tokens = {}
     certified = False
+    revoked = False
     try:
         if (private / "sessions.json").exists():
             sessions, _ = transport.session_data(private, env)
@@ -599,12 +648,16 @@ def finalize(db_env, run, env):
         try:
             try:
                 revoke_expected(local_revocation_proof(private, run, env))
+                revoked = True
             finally:
                 cleanup(db_env, service_key(env), neg.public_key(), run, tokens)
             require(hmac.compare_digest(inventory_digest(held_inventory()), held_sha),
                     "QA_SMOKE_FINAL_SECRET_DRIFT")
         finally:
-            state.remove(private)
+            # Keep the run/release-bound digest proof if revocation did not
+            # complete: it is the only proof that lets recovery revoke exactly
+            # this run's settings (and refuse any foreign one) without a ledger.
+            state.remove(private, keep=() if revoked else ("revocation.json",))
     neg.assert_exact_main()
     require(certified, "QA_SMOKE_PROBE_NOT_CERTIFIED")
     approval_expiry = review(env, 1)

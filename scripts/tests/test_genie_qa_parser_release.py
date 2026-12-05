@@ -239,6 +239,147 @@ class ParserReleaseTests(unittest.TestCase):
                 conn.rollback.assert_called_once()
                 conn.close.assert_called_once()
 
+    def test_seed_does_not_commit_when_clock_crosses_handoff_margin_in_successful_setup(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        expires = "2026-12-05T11:30:00Z"
+        digests = {name: str(index) * 64 for index, name in enumerate(
+            ("text_sha", "png_sha", "pdf_sha", "wav_sha", "xlsx_sha"), 1)}
+        row = {"run_id": run, "reserved_mask": 0, "buyer_a": ids[0], "buyer_b": ids[1],
+               "company_a": lifecycle.COMPANIES[0], "company_b": lifecycle.COMPANIES[1], **digests}
+        driver = MagicMock()
+        conn = driver.connect.return_value
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect = [("postgres", "off"), ({},), ([row],)]
+        cur.rowcount = 1
+        clock = {"remaining": lifecycle.HANDOFF_MARGIN + 5}
+        completed = []
+
+        def finish_setup():
+            # Setup succeeds, but the slow calls inside it consume the slack.
+            conn.commit.assert_not_called()
+            clock["remaining"] = lifecycle.HANDOFF_MARGIN - 1
+            completed.append(True)
+
+        def current():
+            return lifecycle.utc(expires) - dt.timedelta(seconds=clock["remaining"])
+
+        self.assertGreater(clock["remaining"], lifecycle.HANDOFF_MARGIN)
+        with patch.dict(sys.modules, {"psycopg2": driver}), patch.dict(os.environ, {}, clear=True), patch.object(
+                lifecycle, "validate_target"), patch.object(upgrade, "validate_after"), patch.object(
+                upgrade, "source_sql", return_value=(None, None, None)), patch.object(
+                transport, "assert_exact_main"), patch.object(lifecycle, "review"), patch.object(
+                lifecycle, "now", side_effect=current):
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_WINDOW_TOO_SHORT_BEFORE_COMMIT"):
+                lifecycle.seed({"PGDATABASE": "synthetic", "PGSSLROOTCERT": "synthetic"},
+                               run, ids, digests, expires, finish_setup)
+        self.assertEqual(completed, [True])
+        conn.commit.assert_not_called()
+        conn.rollback.assert_called_once()
+        conn.close.assert_called_once()
+
+    def test_handoff_budget_is_derived_from_the_transport_gate(self):
+        self.assertEqual(lifecycle.HANDOFF_MARGIN,
+                         phase_transport.PROBE_MIN_SECONDS + phase_transport.DEADLINE_RESERVE
+                         + lifecycle.HANDOFF_DELAY_BUDGET)
+        self.assertEqual(lifecycle.PRESEED_MARGIN, lifecycle.HANDOFF_MARGIN + lifecycle.SETUP_BUDGET)
+        self.assertGreater(lifecycle.HANDOFF_DELAY_BUDGET, 0)
+        # A window opened at the handoff margin is still inside the transport gate.
+        self.assertLessEqual(lifecycle.PRESEED_MARGIN, phase_transport.PROBE_MAX_WINDOW)
+
+    def test_revocation_proof_is_exported_before_activation_without_secret_values(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        env = {"EXPECTED_SHA": "b" * 40}
+        values = lifecycle.binding(run, ids, "2026-12-05T11:30:00Z")
+        with tempfile.TemporaryDirectory() as tmp:
+            private = state.directory({"RUNNER_TEMP": tmp})
+            state.create(private)
+            lifecycle.write_revocation_proof(private, run, env, values)
+            exported = Path(tmp) / state.EXPORT
+            self.assertTrue(exported.is_file())
+            self.assertEqual(exported.stat().st_mode & 0o777, 0o600)
+            record = json.loads(exported.read_text())
+            self.assertEqual(record, {"run_id": run, "release_sha": "b" * 40,
+                                      "digests": lifecycle.value_digests(values)})
+            # The run UUID is a public record field; the access content is not.
+            self.assertNotIn(values[lifecycle.NAMES[0]], exported.read_text())
+            for uid in ids:
+                self.assertNotIn(uid, exported.read_text())
+            self.assertEqual(state.read_record(exported), record)
+            with self.assertRaises(Denied):
+                state.read_record(Path(tmp) / "elsewhere.json")
+
+    def test_finalizer_preserves_revocation_proof_when_revocation_fails(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        held = {"synthetic": "a" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"RUNNER_TEMP": tmp, "EXPECTED_SHA": "b" * 40,
+                   "QA_SMOKE_RUN_ID": run, "QA_SMOKE_PROBE_OUTCOME": "failure"}
+            private = state.directory(env)
+            state.create(private)
+            state.write(private, "intent.json", {"run_id": run, "release_sha": env["EXPECTED_SHA"],
+                        "held_sha256": lifecycle.inventory_digest(held)})
+            values = lifecycle.binding(run, ["00000000-0000-4000-8000-000000000002",
+                                             "00000000-0000-4000-8000-000000000003"],
+                                       "2026-12-05T11:30:00Z")
+            lifecycle.write_revocation_proof(private, run, env, values)
+            with patch.object(lifecycle, "revoke_expected", side_effect=Denied("QA_SMOKE_SECRET_MUTATION_FAILED")), patch.object(
+                    lifecycle, "cleanup") as cleanup, patch.object(
+                    lifecycle, "service_key", return_value="synthetic"), patch.object(
+                    transport, "public_key", return_value="synthetic"):
+                with self.assertRaisesRegex(Denied, "QA_SMOKE_SECRET_MUTATION_FAILED"):
+                    lifecycle.finalize({}, run, env)
+                cleanup.assert_called_once()
+            self.assertEqual(sorted(path.name for path in private.iterdir()), ["revocation.json"])
+            self.assertEqual(lifecycle.local_revocation_proof(private, run, env),
+                             lifecycle.value_digests(values))
+            self.assertTrue((Path(tmp) / state.EXPORT).is_file())
+
+    def test_recovery_reads_exact_record_without_a_ledger_row(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        values = lifecycle.binding(run, ids, "2026-12-05T11:30:00Z")
+        digests = lifecycle.value_digests(values)
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / state.EXPORT
+            record.write_text(json.dumps({"run_id": run, "release_sha": "a" * 40, "digests": digests}))
+            env = {"QA_SMOKE_REVOCATION_RECORD": str(record)}
+            # No committed ledger row: the record alone supplies the proof.
+            with patch.object(lifecycle, "ledger", return_value=[]):
+                self.assertEqual(lifecycle.recovery_expected({}, env, run), digests)
+            # A failing ledger read does not block revocation of the exact record.
+            with patch.object(lifecycle, "ledger", side_effect=Denied("synthetic DB outage")):
+                self.assertEqual(lifecycle.recovery_expected({}, env, run), digests)
+            # A ledger row that disagrees with the record is refused.
+            row = {"run_id": run, "buyer_a": ids[1], "buyer_b": ids[0],
+                   "expires_at": "2026-12-05T11:30:00+00:00", "reserved_mask": 0}
+            with patch.object(lifecycle, "ledger", return_value=[row]):
+                with self.assertRaisesRegex(Denied, "QA_SMOKE_REVOCATION_PROOF_MISMATCH"):
+                    lifecycle.recovery_expected({}, env, run)
+            # A record for another run, or a malformed one, is refused.
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_REVOCATION_PROOF_INVALID"):
+                lifecycle.recovery_expected({}, env, ids[0])
+            record.write_text(json.dumps({"run_id": run, "release_sha": "a" * 40,
+                                          "digests": {**digests, lifecycle.NAMES[0]: "z" * 64}}))
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_REVOCATION_PROOF_INVALID"):
+                lifecycle.recovery_expected({}, env, run)
+            # Without a record or ledger row the proof is empty: existing access is foreign.
+            with patch.object(lifecycle, "ledger", return_value=[]):
+                self.assertEqual(lifecycle.recovery_expected({}, {}, run), {})
+            with patch.object(lifecycle, "ledger", side_effect=Denied("synthetic DB outage")):
+                with self.assertRaisesRegex(Denied, "synthetic DB outage"):
+                    lifecycle.recovery_expected({}, {}, run)
+        # Revocation still refuses a current digest that differs from the record.
+        with patch.object(lifecycle, "secrets_map", return_value={lifecycle.NAMES[0]: "f" * 64}), patch.object(
+                lifecycle, "mutate_secrets") as change:
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_FOREIGN_ACCESS"):
+                lifecycle.revoke_expected(digests)
+            change.assert_not_called()
+
     def test_revocation_proof_rejects_foreign_run_or_release(self):
         run = "00000000-0000-4000-8000-000000000001"
         ids = ["00000000-0000-4000-8000-000000000002",
