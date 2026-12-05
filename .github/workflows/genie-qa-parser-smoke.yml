@@ -33,7 +33,7 @@ jobs:
   smoke:
     if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     environment: genie-qa-bootstrap
     env:
       EXPECTED_SHA: ${{ inputs.release_sha }}
@@ -49,6 +49,10 @@ jobs:
       QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
       QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
     steps:
+      - name: Record protected job start
+        run: |
+          set -euo pipefail
+          date +%s > "$RUNNER_TEMP/parser-smoke-job-start"
       - name: Verify exact main, negative evidence and independent fixture selection
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,7 +128,13 @@ jobs:
           QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
         run: |
           set -euo pipefail
-          timeout --kill-after=180s 1740s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
+          read -r started < "$RUNNER_TEMP/parser-smoke-job-start"
+          [[ "$started" =~ ^[0-9]{1,12}$ ]]
+          elapsed=$(( $(date +%s) - started ))
+          test "$elapsed" -ge 0
+          test "$elapsed" -le 300
+          # Reserve ten minutes for cooperative cleanup and additional runner headroom.
+          timeout --kill-after=600s 1740s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
       - name: Preserve sanitized lifecycle evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
