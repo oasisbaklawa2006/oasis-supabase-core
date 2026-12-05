@@ -1,0 +1,44 @@
+name: Genie QA synthetic fixture candidate (offline, no credentials)
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/genie-qa-parser-fixture-candidate.yml'
+      - 'scripts/genie-qa/build_parser_smoke_fixtures.py'
+permissions:
+  contents: read
+jobs:
+  fixture-candidate:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'qa/genie-parser-synthetic-fixture-staging' && github.event.pull_request.base.sha == '3328c1e4854dee201fdb955c5474c63dd5c631b1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install local synthetic fixture tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil python3-reportlab espeak fonts-dejavu-core poppler-utils
+      - name: Generate data-only candidate and verify document text
+        run: |
+          set -euo pipefail
+          test "$(git hash-object supabase/functions/_shared/fixtures/genie-xlsx/xlsxwriter_formulas.xlsx)" = dd8315ed44c420371df69b11142293ab72aec38a
+          /usr/bin/python3 -m py_compile scripts/genie-qa/build_parser_smoke_fixtures.py
+          /usr/bin/python3 scripts/genie-qa/build_parser_smoke_fixtures.py "$RUNNER_TEMP/fixture-candidate"
+          pdftotext "$RUNNER_TEMP/fixture-candidate/order.pdf" - | grep -Fx 'Synthetic Genie Cashew 9 kg'
+          test "$(find "$RUNNER_TEMP/fixture-candidate" -maxdepth 1 -type f | wc -l)" -eq 4
+      - name: Publish candidate using consumer-required artifact name (not approval)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-reviewed-synthetic-fixtures
+          path: |
+            ${{ runner.temp }}/fixture-candidate/order.png
+            ${{ runner.temp }}/fixture-candidate/order.pdf
+            ${{ runner.temp }}/fixture-candidate/order.wav
+            ${{ runner.temp }}/fixture-candidate/manifest.json
+          if-no-files-found: error
+          retention-days: 30
