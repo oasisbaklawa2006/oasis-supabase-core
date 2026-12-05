@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import sys
 import tempfile
 
 import negative_http_transport as neg

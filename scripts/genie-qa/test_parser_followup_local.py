@@ -89,8 +89,8 @@ def main():
         must_deny(cur, "DELETE FROM genie_qa_parser_budget.followup_window")
         must_deny(cur, "TRUNCATE genie_qa_parser_budget.followup_window")
         must_deny(cur, "INSERT INTO genie_qa_parser_budget.followup_window SELECT * FROM genie_qa_parser_budget.run_window")
-        for role in ("anon", "authenticated"):
-            cur.execute("SET ROLE " + role)
+        for statement in ("SET ROLE anon", "SET ROLE authenticated"):
+            cur.execute(statement)
             must_deny(cur, "SELECT * FROM genie_qa_parser_budget.followup_window")
             cur.execute("RESET ROLE")
         cur.execute("SET ROLE service_role")

@@ -49,6 +49,9 @@ the resulting hash is derived from actual disposable local PostgreSQL DDL:
 | Starting authority | `c46ee3b2ea8c120d0eb7683b5a0fceb5c0cd889e149a73b0663d8a9641065b8a` |
 | Empty follow-up authority | `e7fcc6e056918c186b77a6ca73dd0d7fb28f10afd4779baef7300641aa22b155` |
 
+The CI database proof installs PostgreSQL 17 to match hosted QA. PostgreSQL
+16 reports a different deparsed catalog and is not an accepted apply baseline.
+
 The local proof tests actual role denials, immutable original history, second
 row denial, one-slot concurrency, old-run denial, cross-buyer media denial,
 replay denial and complete six-slot consumption. Deliberately changed RLS,

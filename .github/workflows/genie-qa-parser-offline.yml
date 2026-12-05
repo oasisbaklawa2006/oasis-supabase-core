@@ -92,10 +92,13 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - name: Start disposable local PostgreSQL
+      - name: Start disposable PostgreSQL 17 matching hosted QA
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql python3-psycopg2
-          sudo systemctl start postgresql
+          bash scripts/genie-qa/install_pg17_client.sh
+          sudo apt-get install -y --no-install-recommends postgresql-17 python3-psycopg2
+          sudo systemctl stop postgresql
+          sudo pg_conftool 17 main set port 5432
+          sudo pg_ctlcluster 17 main start
+          sudo -u postgres psql -X -At -c 'SHOW server_version_num' | grep -E '^17[0-9]{4}$'
       - name: Prove history immutability and single-follow-up concurrency locally
         run: bash scripts/genie-qa/test_parser_followup_local.sh

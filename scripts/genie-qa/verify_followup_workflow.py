@@ -70,14 +70,16 @@ def validate(workflow):
     check([s.get("name") for s in (steps[0], steps[1], steps[3], steps[5], steps[7])] == order)
     check(all("if" not in steps[i] for i in (0, 1, 2, 3, 7)))
     check(all("env" not in steps[i] for i in (0, 2, 3, 4, 5, 6, 8, 9)))
-    secrets = {"QA_DATABASE_URL": "GENIE_QA_DATABASE_URL", "QA_CA_CERT_PEM": "GENIE_QA_CA_CERT_PEM",
-               "SUPABASE_ACCESS_TOKEN": "GENIE_QA_PARSER_MANAGEMENT_TOKEN",
-               "QA_GEMINI_APPROVED_DIGEST": "GENIE_QA_GEMINI_APPROVED_DIGEST", "QA_CREDENTIAL_TAG_KEY": "GENIE_QA_CREDENTIAL_TAG_KEY"}
+    secrets = {"QA_DATABASE_URL": expression("secrets.GENIE_QA_DATABASE_URL"),
+               "QA_CA_CERT_PEM": expression("secrets.GENIE_QA_CA_CERT_PEM"),
+               "SUPABASE_ACCESS_TOKEN": expression("secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN"),
+               "QA_GEMINI_APPROVED_DIGEST": expression("secrets.GENIE_QA_GEMINI_APPROVED_DIGEST"),
+               "QA_CREDENTIAL_TAG_KEY": expression("secrets.GENIE_QA_CREDENTIAL_TAG_KEY")}
     variables = {"QA_GEMINI_APPROVAL_REFERENCE": "GENIE_QA_GEMINI_APPROVAL_REFERENCE", "APPROVAL_REFERENCE": "GENIE_QA_GEMINI_APPROVAL_REFERENCE",
                  "QA_APPROVED_CREDENTIAL_TAG": "GENIE_QA_APPROVED_CREDENTIAL_TAG", "QA_APPROVED_PARSER_BUNDLE": "GENIE_QA_APPROVED_PARSER_BUNDLE",
                  "QA_WINDOW_APPROVER": "GENIE_QA_WINDOW_APPROVER"}
     check(steps[1]["env"] == {"GH_TOKEN": expression("github.token")})
-    check(steps[7]["env"] == {"GH_TOKEN": expression("github.token"), **{k: expression("secrets." + v) for k, v in secrets.items()},
+    check(steps[7]["env"] == {"GH_TOKEN": expression("github.token"), **secrets,
                              **{k: expression("vars." + v) for k, v in variables.items()}})
     for step, mode, name, filename, days in (
             (steps[8], "false", "genie-qa-followup-preflight-" + expression("inputs.release_sha") + "-" + expression("github.run_id"), "preflight.json", 7),

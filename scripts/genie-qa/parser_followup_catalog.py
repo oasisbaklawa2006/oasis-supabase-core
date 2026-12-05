@@ -35,7 +35,8 @@ CATALOG = """SELECT jsonb_build_object(
 
 # NOT NULL is captured through attnotnull. PG18 additionally represents those
 # same constraints as contype=n; exclude that duplicate representation above so
-# the same exact authority has a stable census on PG16/17/18.
+# the same authority can be compared on QA PG17 and local PG18. CI uses PG17;
+# PG16's deparser has a different representation and is not an apply baseline.
 # The before hash also matches independent live QA SELECT-only readback.
 # These source-candidate pins require independent review before hosted apply.
 BEFORE_SHA = "c46ee3b2ea8c120d0eb7683b5a0fceb5c0cd889e149a73b0663d8a9641065b8a"
