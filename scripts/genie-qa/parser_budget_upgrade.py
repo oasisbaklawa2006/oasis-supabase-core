@@ -8,10 +8,10 @@ import ast
 import datetime as dt
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -336,15 +336,35 @@ def verify_job_clock(env, now, minimum):
 
 
 def verify_live_writer(env, minimum):
-    # Re-fetch by numeric comment ID, with no shell or user-supplied command.
+    # Re-fetch by numeric comment ID via the fixed GitHub REST endpoint.
     reference = env.get("WINDOW_REFERENCE", "")
     require(re.fullmatch(r"[1-9][0-9]*", reference) is not None,
             "QA_UPGRADE_WINDOW_REFERENCE_INVALID")
+    token = env.get("GH_TOKEN", "")
+    require(isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_]+", token) is not None,
+            "QA_UPGRADE_WINDOW_TOKEN_REQUIRED")
+    # Fixed TLS-verified API origin; no executable lookup, shell, proxy or redirects.
     try:
-        raw = subprocess.check_output(
-            ["gh", "api", "repos/oasisbaklawa2006/oasis-supabase-core/issues/comments/" + reference],
-            timeout=30, stderr=subprocess.DEVNULL)
-        comment = json.loads(raw)
+        connection = http.client.HTTPSConnection("api.github.com", timeout=30)
+        try:
+            connection.request(
+                "GET",
+                "/repos/oasisbaklawa2006/oasis-supabase-core/issues/comments/" + reference,
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Accept": "application/vnd.github+json",
+                    "User-Agent": "oasis-genie-qa-budget-upgrade",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            response = connection.getresponse()
+            require(response.status == 200, "QA_UPGRADE_WINDOW_HTTP_DENIED")
+            raw = response.read(1_048_577)
+            require(len(raw) <= 1_048_576, "QA_UPGRADE_WINDOW_RESPONSE_TOO_LARGE")
+            comment = json.loads(raw)
+            require(isinstance(comment, dict), "QA_UPGRADE_WINDOW_RESPONSE_INVALID")
+        finally:
+            connection.close()
     except Exception:
         raise Denied("QA_UPGRADE_WINDOW_READ_FAILED") from None
     now = dt.datetime.now(dt.timezone.utc)
