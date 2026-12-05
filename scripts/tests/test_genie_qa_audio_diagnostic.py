@@ -198,13 +198,13 @@ class DiagnosticTests(unittest.TestCase):
             env={**self.env("diagnose"),"RUNNER_TEMP":tmp,"QA_AUDIO_PROBE_OUTCOME":"failure"}
             path=state.directory(env)
             private_io.create(path)
-            state.write(path,"intent.json",{**self.binding,"held_sha256":c.HELD_SECRET_SHA})
+            state.write(path,"intent.json",{**self.binding,"held_sha256":c.HELD_INVENTORY_SHA})
             state.write(path,"session.json",{"malformed":"no credentials"})
             state.write(path,"revocation.json",{"run_id":c.RUN})
             with patch.dict(os.environ,env,clear=True),patch.object(life,"revoke") as revoke,patch.object(
                     life.shared,"cleanup") as cleanup,patch.object(life.shared,"service_key",return_value="synthetic"),patch.object(
                     neg,"public_key",return_value="synthetic"),patch.object(life,"histories"),patch.object(life,"recycles",return_value=2),patch.object(
-                    life,"held",return_value={}),patch.object(life.shared,"inventory_digest",return_value=c.HELD_SECRET_SHA),patch.object(
+                    life,"held",return_value={}),patch.object(life.shared,"inventory_digest",return_value=c.HELD_INVENTORY_SHA),patch.object(
                     c,"catalog"),patch.object(neg,"db"),patch.object(neg,"assert_exact_main"):
                 with self.assertRaisesRegex(neg.Denied,"AUDIO_SESSION_DRIFT"):
                     life.finalize({},env)
@@ -313,7 +313,7 @@ class DiagnosticTests(unittest.TestCase):
             session={**binding,"uid":"00000000-0000-4000-8000-000000000002","token":"a.b.c","expires_at":"2030-01-01T00:29:00Z"}
             state.write(path,"session.json",session)
             state.write(path,"active.json",{**binding,"expires_at":session["expires_at"]})
-            state.write(path,"intent.json",{**binding,"held_sha256":c.HELD_SECRET_SHA})
+            state.write(path,"intent.json",{**binding,"held_sha256":c.HELD_INVENTORY_SHA})
             state.write(path,"revocation.json",{"run_id":c.RUN})
             body={"ok":True,"lines":[{"productName":"PRIVATE-OBSERVED-PRODUCT","quantity":9,"uom":"kg"}]}
             output=io.StringIO()
@@ -333,7 +333,7 @@ class DiagnosticTests(unittest.TestCase):
             with patch.dict(os.environ,env,clear=True),patch.object(life,"revoke") as revoke,patch.object(life.shared,"cleanup") as cleanup,patch.object(
                     life.shared,"service_key",return_value="synthetic"),patch.object(neg,"public_key",return_value="synthetic"),patch.object(
                     life,"histories"),patch.object(life,"recycles",return_value=2),patch.object(life,"held",return_value={}),patch.object(
-                    life.shared,"inventory_digest",return_value=c.HELD_SECRET_SHA),patch.object(c,"catalog"),patch.object(
+                    life.shared,"inventory_digest",return_value=c.HELD_INVENTORY_SHA),patch.object(c,"catalog"),patch.object(
                     neg,"db",side_effect=[b"catalog",json.dumps(rows).encode()]),patch.object(neg,"assert_exact_main"),contextlib.redirect_stdout(output):
                 life.finalize({},env)
                 revoke.assert_called_once()
@@ -411,7 +411,7 @@ class DiagnosticTests(unittest.TestCase):
                     neg,"db",side_effect=[b"true",json.dumps([row]).encode()]),patch.object(life,"revoke") as revoke,patch.object(
                     shared_mock:=recovery.shared,"cleanup") as cleanup,patch.object(shared_mock,"service_key",return_value="synthetic"),patch.object(
                     neg,"public_key",return_value="synthetic"),patch.object(life,"histories"),patch.object(life,"secret_map",return_value={}),patch.object(
-                    shared_mock,"inventory_digest",return_value=c.HELD_SECRET_SHA),patch.object(neg,"function_inventory",return_value=inventory),patch.object(
+                    shared_mock,"inventory_digest",return_value=c.HELD_INVENTORY_SHA),patch.object(neg,"function_inventory",return_value=inventory),patch.object(
                     neg,"http") as http,patch.object(life,"connect") as connect,contextlib.redirect_stdout(io.StringIO()):
                 recovery.execute({},env)
                 revoke.assert_called_once()

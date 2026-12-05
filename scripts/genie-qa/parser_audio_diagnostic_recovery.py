@@ -65,7 +65,7 @@ def execute(db_env,env):
             shared.cleanup(db_env,shared.service_key(env),neg.public_key(),c.RUN,{})
         life.histories(db_env)
         values = life.secret_map()
-        neg.require(shared.inventory_digest(values)==c.HELD_SECRET_SHA and not set(shared.NAMES).intersection(values),"AUDIO_RECOVERY_HELD_STATE_DRIFT")
+        neg.require(shared.inventory_digest(values)==c.HELD_INVENTORY_SHA and not set(shared.NAMES).intersection(values),"AUDIO_RECOVERY_HELD_STATE_DRIFT")
         inventory = neg.function_inventory()
         observed = next((count for count in (0,1,2) if all(inventory.get(slug,{}).get("version")==start[1]+count
                             for slug,start in c.START.items())),None)

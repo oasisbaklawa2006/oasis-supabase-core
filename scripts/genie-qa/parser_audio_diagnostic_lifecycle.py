@@ -41,7 +41,7 @@ def secret_map():
 def held(count):
     values = secret_map()
     neg.require(not set(shared.NAMES).intersection(values), "AUDIO_MUST_BE_HELD")
-    neg.require(shared.inventory_digest(values)==c.HELD_SECRET_SHA,"AUDIO_HELD_SECRET_DRIFT")
+    neg.require(shared.inventory_digest(values)==c.HELD_INVENTORY_SHA,"AUDIO_HELD_SECRET_DRIFT")
     c.functions(neg.function_inventory(),count)
     return values
 
