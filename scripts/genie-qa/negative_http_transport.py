@@ -80,11 +80,22 @@ def management(path):
     require(status == 200, "MANAGEMENT_READ_FAILED")
     return body
 
-def inventory():
+def inventory(recycles=None):
     secrets = management("secrets")
     require(isinstance(secrets, list) and all(isinstance(s, dict) and isinstance(s.get("name"), str) for s in secrets), "SECRET_INVENTORY_INVALID")
     names = {s["name"] for s in secrets}
     require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY", "GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
+    # The independently reviewed recycle-aware parser pin selects a separate
+    # exact starting inventory. Historical commissioning paths stay unchanged.
+    from parser_function_versions import PIN, START, validate
+    if os.environ.get("QA_APPROVED_PARSER_BUNDLE") == PIN:
+        rows = function_inventory()
+        # Like the historical per-slug check, permit the owned scratch function
+        # while full_probes is executing. exact_function_set still rejects any
+        # extra function at the before/after lifecycle boundaries.
+        validate({slug: rows.get(slug) for slug in START}, 0 if recycles is None else recycles)
+        return
+    require(recycles is None, "QA_RECYCLE_PIN_REQUIRED")
     for slug, (version, digest) in BUNDLES.items():
         meta = management("functions/" + slug)
         # Report only code-owned slug/field labels; never log returned values.
@@ -256,8 +267,13 @@ def function_inventory():
     require(len({row["slug"] for row in rows}) == len(rows), "FUNCTION_INVENTORY_INVALID")
     return {row["slug"]: row for row in rows}
 
-def exact_function_set():
+def exact_function_set(recycles=None):
     rows = function_inventory()
+    from parser_function_versions import PIN, validate
+    if os.environ.get("QA_APPROVED_PARSER_BUNDLE") == PIN:
+        validate(rows, 0 if recycles is None else recycles)
+        return
+    require(recycles is None, "QA_RECYCLE_PIN_REQUIRED")
     # Default remains the original three-function inventory. A fourth is
     # admitted only after separate owner review of its deployment evidence,
     # with protected environment variables pinning the exact live identity.
