@@ -10,7 +10,8 @@ import stat
 
 from negative_http_transport import require
 
-FILES = ("intent.json", "sessions.json", "active.json", "revocation.json")
+FILES = ("intent.json", "sessions.json", "active.json", "revocation.json",
+         "version-post-attempt.json", "version-post.json", "version-delete.json")
 # Digest-only copy of revocation.json, written beside (never inside) the private
 # directory so the workflow can upload it for separately authorized recovery.
 EXPORT = "parser-smoke-revocation.json"

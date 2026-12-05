@@ -13,6 +13,7 @@ on:
       - 'scripts/genie-qa/verify_qa_target.py'
       - 'scripts/genie-qa/forward_preservation.sql'
       - 'scripts/tests/test_genie_qa_parser_release.py'
+      - 'scripts/tests/test_genie_qa_function_versions.py'
       - '.github/workflows/genie-qa-parser*.yml'
   workflow_dispatch:
 permissions:
@@ -29,6 +30,8 @@ jobs:
       - run: |
           python3 -m py_compile scripts/genie-qa/parser_release_inventory.py scripts/genie-qa/parser_authenticated_smoke.py scripts/genie-qa/parser_preservation.py scripts/genie-qa/parser_window.py scripts/genie-qa/parser_smoke_lifecycle.py scripts/genie-qa/parser_smoke_state.py scripts/genie-qa/parser_smoke_transport.py
           python3 -m unittest discover -s scripts/tests -p test_genie_qa_parser_release.py -v
+          python3 -m py_compile scripts/genie-qa/parser_function_versions.py
+          python3 -m unittest discover -s scripts/tests -p test_genie_qa_function_versions.py -v
       - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
         with:
           deno-version: v2.x
@@ -53,7 +56,7 @@ jobs:
       - name: Verify atomic budget and role boundary on local PostgreSQL
         run: bash scripts/genie-qa/test_parser_budget_local.sh
   fixture-plan:
-    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'qa/genie-bounded-parser-budget-candidate' || github.head_ref == 'qa/genie-v2-disposable-smoke-lifecycle')
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'qa/genie-bounded-parser-budget-candidate' || github.head_ref == 'qa/genie-v2-disposable-smoke-lifecycle' || github.head_ref == 'fix/qa-smoke-secret-version-recycles')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

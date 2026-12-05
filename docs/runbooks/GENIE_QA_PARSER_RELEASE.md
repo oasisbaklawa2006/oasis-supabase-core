@@ -52,3 +52,67 @@ The protected main-only workflow `genie-qa-parser-smoke.yml` now proposes two di
 The candidate provisions three run-tagged synthetic Auth identities in the two fixed QA companies (A/B) and an ineligible principal, verifies actual authority and RLS cart visibility, seeds the single immutable run window with exact five serialized request digests, activates only the two approved principals, executes six bounded positives and the negative/replay/cross-buyer checks, then removes access and temporary identities in an unconditional finalization step. The workflow separates protected preparation and finalization from a fixed unprivileged smoke transport step: only the latter receives the public key and three disposable buyer sessions, never the management, database, service-role or GitHub credentials. The handoff is bound to the exact run and release in a bounded owner-only runner-temporary directory (0700, files 0600), is excluded from artifacts and logs, and is removed during finalization. Preparation stages and verifies the immutable row, completes activation readback and private handoff, and rechecks the deadline before committing as the last remote setup operation. The handoff budget is explicit and derived from the transport gate: the probe step needs 1,000 seconds plus a 30-second reserve (1,030 seconds) remaining when it reads the handoff, and preparation requires 1,150 seconds remaining immediately before commit, leaving 120 seconds for the commit and the step transition. Preparation also requires 1,280 seconds at the start of seeding (1,150 plus a 130-second budget for staging, review and main re-verification, secret activation and inventory readback), and a clock that crosses 1,150 seconds during an otherwise successful setup rolls the uncommitted row back. Slower than the 120-second handoff fails closed in the transport after commit; the committed singleton is retained as evidence and never reset, so start a new reviewed run. Before commit, the row is invisible to the reservation RPC; the existing provider gate denies every request. Setup failure rolls back only the uncommitted insert, never a committed or ambiguous row. A separate run/release-bound owner-only digest record is written before activation, enabling management revocation in finalization without a database read. It contains only SHA-256 digests of this lifecycle's own run-bound `GENIE_QA_*` settings (not provider or credential digests) plus the run ID and release SHA. A digest-only copy is uploaded as the `genie-qa-smoke-revocation-<run_id>-<attempt>` artifact even when preparation or finalization fails, so separately authorized recovery can read it when no ledger row was ever committed. If revocation fails, finalization keeps the local record rather than destroying it. Preparation failures attempt immediate compensation; finalization also reconciles failed probes and validates the original held-inventory fingerprint. If hard runner termination loses the local proof before commit, independently reconcile the exact run-owned access binding before recovery; never delete foreign secrets or reset a ledger. A 50-minute job reserves time for preparation, a maximum 1,100-second probe window and a separate 600-second finalization budget. No child-process execution from the lifecycle script. The consumed singleton ledger is retained as evidence; no retry, reset or refund of slots. Cancellation or ambiguous remote outcomes require independent review and scoped recovery, not a blind rerun. Cleanup authorization must match original run markers and only delete matching access digests. A hard runner termination may prevent automatic cleanup; reconcile and use the separate recovery procedure before any further release.
 
 The independent review comment must include exact lines `QA-PARSER-EXCLUSIVE-WINDOW`, `MAIN-MERGE-FREEZE`, `QA-GENIE-SIX-SLOT-SMOKE-APPROVED`, `release_sha=<current-main>`, `run_id=<uuid>`, `negative_run=<id>`, `fixture_run=<id>`, `fixture_artifact=<id>`, `manifest_sha256=<digest>`, `provider_cap_inr=100`, `gemini_only=true`, `synthetic_only=true`, `provider_retention_reviewed=true`, and `expires_at=<UTC timestamp>` no more than one hour from posting. These declarations are permitted only after actual independent verification; a budget alert is not a hard cap. Cleanup uses `QA-GENIE-SMOKE-CLEANUP-APPROVED` in place of the paid-smoke line, binds the original run UUID and current main SHA, and omits the negative/fixture/provider lines. Before obtaining fresh cleanup approval and dispatching recovery, verify by read-only inspection that the original ledger window has expired (or no ledger row exists). An unexpired original ledger blocks separate recovery; the in-run finalizer remains responsible for immediate revocation. Leave negative_run_id blank for recovery. When the original run left access settings behind but no ledger row, also supply `revocation_record_run_id` (the original run's ID) and `revocation_record_artifact_id` (its `genie-qa-smoke-revocation-*` artifact). Recovery verifies the record is for that exact run UUID, then revokes only the `GENIE_QA_*` settings whose current digests match that record, and refuses any other value as foreign. A ledger row that disagrees with the record is also refused. Recovery never commits, resets or deletes a ledger row to reconstruct proof, and without a record or ledger row it revokes no settings. No real provider timeout or quota depletion is induced by this candidate: injected timeout and quota tests exercise the exact handler and adapter source offline, distinct from hosted provider behavior. Final acceptance requires independently verified live smoke and cleanup, not just source/CI success.
+
+## Secret-induced function version recycles — reviewed repair candidate
+
+Supabase documents that changing project secrets recycles every deployed Edge
+Function and increments all version counters without changing source:
+https://supabase.com/kb/troubleshooting/edge-function-versions-increment-across-all-functions-after-updating-secrets-cabff3
+Run 47534506607 exposed the old lifecycle's contradictory assumptions: it
+created its two temporary access settings, then demanded the pre-write versions.
+The compensating deletion increments all counters again. No paid probes ran.
+
+This candidate's starting metadata is explicitly source-pinned in
+`parser_function_versions.py`: buyer-login-gateway 14, msg91-otp 22,
+msg91-session-bridge 20, ai-order-parse 4. All function IDs, content SHA-256s,
+ACTIVE states and JWT flags match the independently observed QA metadata after
+the failed attempt. Version 4 still contains the approved budget-v2 parser code;
+platform version and application protocol revision are different concepts.
+These observations are an evidence submission, not independent approval.
+
+Do not merge under the Core freeze or change protected variables merely because
+these offline tests pass. Independent review must reconcile the actual held
+inventory, all 17 table fingerprints, absence of access/run secrets and empty
+budget window, and approve this exact starting metadata and unchanged source
+closures. After an owner-authorized merge/refreeze, set the protected parser pin
+to the independently reviewed starting pin from this module, run fresh negative
+HTTP certification on the new exact main (using the separately approved
+held-parser principal), and only then obtain a fresh paid-smoke writer window.
+Historical version-1/2 release and negative paths retain their exact old pins;
+this new starting inventory is selected only by the exact reviewed version-4 pin.
+No parser deployment is needed or authorized by this repair.
+
+Within a run, successful POST and DELETE responses each permit exactly one
+counter increment across the same four code identities. Private no-follow,
+owner-only records bind those operations to the original run UUID and release
+SHA. POST intent is recorded before the request; an uncertain outcome never
+counts as success. The active snapshot requires exactly one completed POST,
+exact run-secret digests, the independently approved provider credential tag,
+and identical function identities/hashes/JWT flags before and after readback.
+Cleanup still revokes only exact run-owned digests and removes its verified
+identities even if the code/version readback fails. Final held certification
+requires the exact recorded counter delta, no active settings, and the original
+secret inventory and protected database baseline. No arbitrary increase,
+version reset, hash-only acceptance, or disabled drift guard is permitted.
+
+A failed/ambiguous POST, hard interruption, changed code, extra recycle or lost
+private phase proof remains a NO-GO even when revocation itself succeeds.
+Separate recovery can still revoke proven own settings without guessed version
+history, but must not report a complete preservation certificate if the reviewed
+version history cannot be reconciled. Preserve its existing digest-only artifact
+and inspect the held metadata before any further run. A completed POST/DELETE
+changes the starting versions permanently: never blindly retry or update a pin
+from observed values without new independent review. The singleton ledger is
+never reset, deleted or refunded by this repair.
+
+Protected environment secret `GENIE_QA_PARSER_MANAGEMENT_TOKEN` must have Edge
+function secrets read/write on the isolated QA project only; project settings
+remain read-only and existing function-management permissions stay unchanged.
+`GENIE_QA_SMOKE_SERVICE_ROLE_JWT` must be the isolated QA legacy service_role
+JWT, not a JWT signing secret, anon key, modern sb_secret key or production key.
+The source checks both credentials before temporary access is enabled. Actual
+permissions and key custody still belong to the protected independent review.
+
+Track 1 acceptance still requires real six-slot results, denials/replay/company
+isolation, revocation, identity cleanup and preservation evidence. This source
+repair does not clear Track 2 WhatsApp production or Buyer build/device UAT.

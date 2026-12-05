@@ -23,12 +23,13 @@ import parser_budget_upgrade as budget
 import parser_release_inventory as inv
 import parser_smoke_state as state
 import parser_smoke_transport as transport
+import parser_function_versions as versions
 from verify_qa_target import validate_target
 
 AUTH = "AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE"
 RECOVERY = "AUTHORIZE-GENIE-QA-SMOKE-CLEANUP"
 WORKFLOW = "oasisbaklawa2006/oasis-supabase-core/.github/workflows/genie-qa-parser-smoke.yml@refs/heads/main"
-PIN = "06a7ce0c-6c54-4198-a915-021d63549a2f:2:87e9df117c7f65172f7a4e484fdc2e9820981b9e35233bb96e1e80556b8a4e1e"
+PIN = versions.PIN
 COMPANIES = ("a6150000-0000-4000-8000-000000000001", "a6150000-0000-4000-8000-000000000002", None)
 DRAFTS = ("97cbf42e-9446-4c61-ba42-8d80cbd5bf64", "06815873-f559-4fae-b77b-79ed5434d37d")
 SLOTS = ("a", "b", "denied")
@@ -182,9 +183,38 @@ def secrets_map():
     return result
 
 
+def recycle_count():
+    private = state.directory(os.environ)
+    if not private.exists():
+        return 0
+    state.validate_directory(private)
+    present = {}
+    for name, operation in (("version-post-attempt.json", "POST-ATTEMPT"),
+                            ("version-post.json", "POST"), ("version-delete.json", "DELETE")):
+        if (private / name).exists():
+            row = state.read(private, name)
+            require(row == {"run_id": os.environ["QA_SMOKE_RUN_ID"],
+                            "release_sha": os.environ["EXPECTED_SHA"], "operation": operation},
+                    "QA_RECYCLE_RECORD_BINDING_INVALID")
+            present[operation] = True
+    require(bool(present.get("POST-ATTEMPT")) == bool(present.get("POST")),
+            "QA_RECYCLE_POST_OUTCOME_UNCERTAIN")
+    require(not present.get("DELETE") or present.get("POST"), "QA_RECYCLE_DELETE_WITHOUT_POST")
+    return int(bool(present.get("POST"))) + int(bool(present.get("DELETE")))
+
+
+def record_recycle(operation):
+    private = state.directory(os.environ)
+    name = {"POST-ATTEMPT": "version-post-attempt.json", "POST": "version-post.json",
+            "DELETE": "version-delete.json"}[operation]
+    state.write(private, name, {"run_id": os.environ["QA_SMOKE_RUN_ID"],
+                               "release_sha": os.environ["EXPECTED_SHA"], "operation": operation})
+
+
 def held_inventory():
-    neg.inventory()
-    neg.exact_function_set()
+    count = recycle_count()
+    neg.inventory(count)
+    neg.exact_function_set(count)
     _, tag = inv.approved_credential(neg.management("secrets"))
     require(hmac.compare_digest(tag, os.environ.get("QA_APPROVED_CREDENTIAL_TAG", "")),
             "QA_SMOKE_CREDENTIAL_DRIFT")
@@ -194,18 +224,19 @@ def held_inventory():
 def active_inventory(original, values):
     require(secrets_map() == {**original, **value_digests(values)},
             "QA_SMOKE_ACTIVATION_READBACK")
-    # Reuse the reviewed v2 smoke snapshot rather than weakening the pin,
-    # access digest or provider credential check for generated sessions.
-    name = "QA_APPROVED_ACCESS_DIGEST"
-    previous = os.environ.get(name)
-    try:
-        os.environ[name] = value_digests(values)[NAMES[0]]
-        return inv.smoke_snapshot()
-    finally:
-        if previous is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = previous
+    require(os.environ.get("QA_APPROVED_PARSER_BUNDLE") == PIN and recycle_count() == 1,
+            "QA_RECYCLE_ACTIVE_PHASE_INVALID")
+    # Exact code identities, JWT flags, hashes and the one recorded POST bump;
+    # no provider credential or run-bound access digest is relaxed.
+    functions = versions.validate(neg.function_inventory(), 1)
+    approval, tag = inv.approved_credential(neg.management("secrets"))
+    require(hmac.compare_digest(tag, os.environ.get("QA_APPROVED_CREDENTIAL_TAG", "")),
+            "QA_SMOKE_CREDENTIAL_DRIFT")
+    require(secrets_map() == {**original, **value_digests(values)} and
+            versions.validate(neg.function_inventory(), 1) == functions,
+            "QA_SMOKE_ACTIVATION_READBACK_RACE")
+    return {"project_ref": neg.REF, "credential_approval": approval,
+            "credential_tag": tag, "functions": functions}
 
 
 def mutate_secrets(method, body):
@@ -214,10 +245,23 @@ def mutate_secrets(method, body):
             (method == "DELETE" and isinstance(body, list) and body and
              len(set(body)) == len(body) and set(body) <= set(NAMES)),
             "QA_SMOKE_SECRET_MUTATION_SCOPE")
+    private = state.directory(os.environ)
+    # Never block digest-scoped emergency revocation on a function drift check.
+    # Missing/uncertain POST evidence prevents certification after cleanup.
+    if method == "POST":
+        require(recycle_count() == 0, "QA_RECYCLE_POST_ALREADY_USED")
+        versions.validate(neg.function_inventory(), 0)
+        record_recycle("POST-ATTEMPT")
+    require(not (private / ("version-post.json" if method == "POST" else
+                            "version-delete.json")).exists(), "QA_RECYCLE_OPERATION_ALREADY_USED")
     status, _ = neg.http(neg.MGMT + "secrets",
                          {"Authorization": "Bearer " + os.environ["SUPABASE_ACCESS_TOKEN"]},
                          body, method=method, timeout=25)
     require(status in (200, 201, 204), "QA_SMOKE_SECRET_MUTATION_FAILED")
+    # A separate recovery job has no private lifecycle directory. It may revoke
+    # only its verified digests, but cannot certify a guessed version advance.
+    if private.exists():
+        record_recycle(method)
 
 
 def admin_headers(key):
