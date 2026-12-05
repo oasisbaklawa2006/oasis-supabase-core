@@ -4,6 +4,7 @@ Never execute a provider request. No Auth or commercial records are written.
 The direct QA database target, reviewed old bundle, frozen main and original
 protected fingerprint are mandatory. No fallback to a production endpoint.
 """
+import ast
 import datetime as dt
 import hashlib
 import hmac
@@ -88,12 +89,157 @@ SCHEMA_AFTER = """SELECT jsonb_build_object(
 )"""
 
 
+def execute_protected_census(cur):
+    # Fixed repository-reviewed statement; never compose SQL from runtime data.
+    cur.execute("""SELECT jsonb_build_object(
+  'auth.users', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM auth.users t),
+  'auth.identities', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM auth.identities t),
+  'auth.sessions', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM auth.sessions t),
+  'auth.refresh_tokens', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM auth.refresh_tokens t),
+  'auth.audit_log_entries', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM auth.audit_log_entries t),
+  'public.users', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.users t),
+  'public.profiles', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.profiles t),
+  'public.companies', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.companies t),
+  'public.b2b_applications', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.b2b_applications t),
+  'public.customer_order_drafts', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.customer_order_drafts t),
+  'public.customer_order_draft_lines', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.customer_order_draft_lines t),
+  'public.customer_order_draft_audit_log', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.customer_order_draft_audit_log t),
+  'public.products', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.products t),
+  'public.product_pricing_rules', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.product_pricing_rules t),
+  'public.product_moq_rules', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.product_moq_rules t),
+  'public.orders', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM public.orders t),
+  'storage.objects', (SELECT jsonb_build_object('count', count(*), 'sha256', encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text, '[]'), 'UTF8')), 'hex')) FROM storage.objects t)
+)::text;""")
+    row = cur.fetchone()
+    require(isinstance(row, tuple) and len(row) == 1 and isinstance(row[0], str),
+            "QA_CENSUS_INVALID")
+    return hashlib.sha256((row[0] + "\n").encode("utf-8")).hexdigest()
+
+
+def execute_budget_ddl(cur):
+    # Fixed DDL, executed within the caller's serializable QA transaction.
+    cur.execute("""CREATE SCHEMA genie_qa_parser_budget;
+REVOKE ALL ON SCHEMA genie_qa_parser_budget FROM PUBLIC, anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA genie_qa_parser_budget TO service_role;
+
+-- One immutable run, five distinct raw-body digests, six user-bound slots.
+-- Only the mask can be changed by the server role; no insert/delete/refund RPC.
+CREATE TABLE genie_qa_parser_budget.run_window (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  run_id uuid NOT NULL UNIQUE,
+  issued_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  buyer_a uuid NOT NULL,
+  buyer_b uuid NOT NULL,
+  company_a uuid NOT NULL,
+  company_b uuid NOT NULL,
+  text_sha text NOT NULL CHECK (text_sha ~ '^[0-9a-f]{64}$'),
+  png_sha text NOT NULL CHECK (png_sha ~ '^[0-9a-f]{64}$'),
+  pdf_sha text NOT NULL CHECK (pdf_sha ~ '^[0-9a-f]{64}$'),
+  wav_sha text NOT NULL CHECK (wav_sha ~ '^[0-9a-f]{64}$'),
+  xlsx_sha text NOT NULL CHECK (xlsx_sha ~ '^[0-9a-f]{64}$'),
+  reserved_mask integer NOT NULL DEFAULT 0 CHECK (reserved_mask BETWEEN 0 AND 63),
+  CHECK (buyer_a <> buyer_b AND company_a <> company_b),
+  CHECK (expires_at > issued_at AND expires_at <= issued_at + interval '1 hour'),
+  CHECK (text_sha NOT IN (png_sha,pdf_sha,wav_sha,xlsx_sha)
+    AND png_sha NOT IN (pdf_sha,wav_sha,xlsx_sha)
+    AND pdf_sha NOT IN (wav_sha,xlsx_sha) AND wav_sha <> xlsx_sha)
+);
+ALTER TABLE genie_qa_parser_budget.run_window ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON genie_qa_parser_budget.run_window FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, UPDATE (reserved_mask) ON genie_qa_parser_budget.run_window TO service_role;
+CREATE POLICY budget_server_only ON genie_qa_parser_budget.run_window
+  FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+-- The server role can reserve bits but cannot clear or reset a consumed slot.
+-- No mutable counters in Edge memory are relied on for the aggregate bound.
+CREATE FUNCTION genie_qa_parser_budget.enforce_monotonic_mask()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $body$
+BEGIN
+  IF (OLD.reserved_mask | NEW.reserved_mask) <> NEW.reserved_mask
+     OR (OLD.reserved_mask # NEW.reserved_mask) NOT IN (1,2,4,8,16,32)
+  THEN RAISE EXCEPTION 'QA reservation must add exactly one unused slot';
+  END IF;
+  RETURN NEW;
+END;
+$body$;
+REVOKE ALL ON FUNCTION genie_qa_parser_budget.enforce_monotonic_mask()
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION genie_qa_parser_budget.enforce_monotonic_mask() TO service_role;
+CREATE TRIGGER monotonic_reservation_mask BEFORE UPDATE OF reserved_mask
+ON genie_qa_parser_budget.run_window FOR EACH ROW
+EXECUTE FUNCTION genie_qa_parser_budget.enforce_monotonic_mask();
+
+CREATE FUNCTION public.genie_qa_reserve_parser_request_v1(
+  p_run_id uuid, p_user_id uuid, p_company_id uuid,
+  p_request_sha256 text, p_expires_at timestamptz
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+SET lock_timeout = '2s'
+AS $body$
+DECLARE
+  w genie_qa_parser_budget.run_window%ROWTYPE;
+  slot integer;
+BEGIN
+  IF current_user <> 'service_role' THEN RETURN false; END IF;
+  IF p_run_id IS NULL OR p_user_id IS NULL OR p_company_id IS NULL
+     OR p_request_sha256 IS NULL OR p_expires_at IS NULL THEN RETURN false; END IF;
+  SELECT * INTO w FROM genie_qa_parser_budget.run_window
+    WHERE singleton = true AND run_id = p_run_id FOR UPDATE;
+  IF NOT FOUND OR w.expires_at <> p_expires_at
+     OR clock_timestamp() < w.issued_at
+     OR clock_timestamp() >= w.expires_at THEN RETURN false; END IF;
+  IF p_user_id = w.buyer_a AND p_company_id = w.company_a THEN
+    slot := CASE p_request_sha256 WHEN w.text_sha THEN 1
+      WHEN w.png_sha THEN 4 WHEN w.pdf_sha THEN 8 WHEN w.wav_sha THEN 16
+      WHEN w.xlsx_sha THEN 32 ELSE 0 END;
+  ELSIF p_user_id = w.buyer_b AND p_company_id = w.company_b THEN
+    slot := CASE p_request_sha256 WHEN w.text_sha THEN 2 ELSE 0 END;
+  ELSE RETURN false;
+  END IF;
+  IF slot = 0 OR (w.reserved_mask & slot) <> 0 THEN RETURN false; END IF;
+  UPDATE genie_qa_parser_budget.run_window SET reserved_mask = w.reserved_mask | slot
+    WHERE singleton = true AND run_id = p_run_id
+      AND expires_at > clock_timestamp();
+  RETURN FOUND;
+END;
+$body$;
+REVOKE ALL ON FUNCTION public.genie_qa_reserve_parser_request_v1(uuid,uuid,uuid,text,timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.genie_qa_reserve_parser_request_v1(uuid,uuid,uuid,text,timestamptz)
+  TO service_role;""")
+
+
+def literal_statement(function_name):
+    # Verify the SQL mirror against the actual literal passed to execute().
+    # AST inspection is data-only; it never evaluates or executes source.
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    functions = [node for node in tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name == function_name]
+    require(len(functions) == 1, "QA_SQL_LITERAL_MISSING")
+    calls = [node for node in ast.walk(functions[0])
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and isinstance(node.func.value, ast.Name) and node.func.value.id == "cur"
+             and node.func.attr == "execute"]
+    require(len(calls) == 1 and len(calls[0].args) == 1 and not calls[0].keywords
+            and isinstance(calls[0].args[0], ast.Constant)
+            and isinstance(calls[0].args[0].value, str), "QA_SQL_LITERAL_REQUIRED")
+    return calls[0].args[0].value
+
+
 def source_sql():
     data = SQL_PATH.read_bytes()
     text = data.decode("utf-8")
     require(text.count("BEGIN;\n") == 1 and text.endswith("\nCOMMIT;\n"),
             "QA_BUDGET_SQL_ENVELOPE_INVALID")
     ddl = text.split("BEGIN;\n", 1)[1].removesuffix("\nCOMMIT;\n")
+    require(ddl == literal_statement("execute_budget_ddl"),
+            "QA_BUDGET_SQL_MIRROR_DRIFT")
+    require(census_select() == literal_statement("execute_protected_census"),
+            "QA_CENSUS_SQL_MIRROR_DRIFT")
     bodies = re.findall(r"AS \$body\$(.*?)\$body\$;", ddl, flags=re.S)
     require(len(bodies) == 2, "QA_BUDGET_SQL_FUNCTION_COUNT")
     return ddl, hashlib.sha256(data).hexdigest(), bodies
@@ -171,7 +317,8 @@ def verify_deadline(env, now, minimum):
     require(minimum <= (expires - now).total_seconds() <= 3600, "QA_UPGRADE_WINDOW_EXPIRED")
 
 
-def apply_schema(env, reviewed, ddl, digest, bodies):
+def apply_schema(env, reviewed):
+    _, digest, bodies = source_sql()
     # No credentials passed on argv or printed. Exact direct QA DSN and TLS.
     validate_target(env["PGDATABASE"], mode="apply")
     require(not any(k.startswith("PG") for k in os.environ), "AMBIENT_LIBPQ_ENV_DENIED")
@@ -191,14 +338,11 @@ def apply_schema(env, reviewed, ddl, digest, bodies):
             require(cur.fetchone() == ("postgres", "off"), "QA_BUDGET_DB_AUTHORITY")
             cur.execute(SCHEMA_BEFORE)
             validate_before(cur.fetchone()[0])
-            census = "SELECT encode(sha256(convert_to(t.census::text||chr(10),'UTF8')),'hex') FROM (" + census_select() + ") AS t(census)"
-            cur.execute(census)
-            require(cur.fetchone() == (BASELINE,), "QA_BASELINE_CHANGED")
-            cur.execute(ddl)
+            require(execute_protected_census(cur) == BASELINE, "QA_BASELINE_CHANGED")
+            execute_budget_ddl(cur)
             cur.execute(SCHEMA_AFTER)
             evidence = validate_after(cur.fetchone()[0], bodies)
-            cur.execute(census)
-            require(cur.fetchone() == (BASELINE,), "QA_PROTECTED_STATE_CHANGED")
+            require(execute_protected_census(cur) == BASELINE, "QA_PROTECTED_STATE_CHANGED")
             verify_deadline(os.environ, dt.datetime.now(dt.timezone.utc), 900)
             assert_exact_main()
         conn.commit()
@@ -227,7 +371,7 @@ def main():
         require(phase in ("schema-before", "schema-apply", "schema-after"), "INVALID_PHASE")
         dsn = os.environ.get("QA_DATABASE_URL", "")
         validate_target(dsn, mode="apply")
-        ddl, digest, bodies = source_sql()
+        _, digest, bodies = source_sql()
         with tempfile.TemporaryDirectory(prefix="qa-budget-") as tmp:
             ca = Path(tmp) / "ca.pem"
             ca.write_text(os.environ.get("QA_CA_CERT_PEM", ""), encoding="utf-8")
@@ -242,8 +386,7 @@ def main():
                 result = {**value, "sql_sha256": digest, "protected_state_sha256": BASELINE}
             elif phase == "schema-apply":
                 require(len(sys.argv) == 4, "QA_BUDGET_PREFLIGHT_REQUIRED")
-                result = apply_schema(env, json.loads(Path(sys.argv[3]).read_text()),
-                                      ddl, digest, bodies)
+                result = apply_schema(env, json.loads(Path(sys.argv[3]).read_text()))
             else:
                 result = validate_after(json.loads(db(SCHEMA_AFTER, env)), bodies)
             require(snapshot(env) == BASELINE, "QA_PROTECTED_STATE_CHANGED")

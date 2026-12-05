@@ -14,7 +14,18 @@ CREATE ROLE anon NOLOGIN;
 CREATE ROLE authenticated NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
 SQL
-pg < scripts/genie-qa/parser_budget_candidate.sql
+# Exercise the same fixed-literal DDL as the protected transaction, locally.
+sudo -u postgres /usr/bin/python3 - <<'PY'
+import sys
+import psycopg2
+sys.path.insert(0, "scripts/genie-qa")
+import parser_budget_upgrade as u
+u.source_sql()
+with psycopg2.connect(dbname="genie_qa_budget_offline", user="postgres") as conn:
+    with conn.cursor() as cur:
+        u.execute_budget_ddl(cur)
+print("QA_BUDGET_LITERAL_DDL_LOCAL_PASS")
+PY
 # Compare the actual catalog with the same validator used by protected apply.
 /usr/bin/python3 - <<'PY'
 import json, subprocess, sys

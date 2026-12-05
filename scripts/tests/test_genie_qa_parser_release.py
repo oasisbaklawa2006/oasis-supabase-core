@@ -157,6 +157,30 @@ class ParserReleaseTests(unittest.TestCase):
             with self.assertRaises(Denied):
                 upgrade.validate_inventory(rows, entries, 2, dict(env, QA_APPROVED_PARSER_BUNDLE="wrong"))
 
+    def test_budget_upgrade_literal_sql_and_exact_fingerprint(self):
+        from unittest.mock import MagicMock
+        ddl, _, _ = upgrade.source_sql()
+        cursor = MagicMock()
+        cursor.fetchone.return_value = ('{"synthetic":true}',)
+        fingerprint = upgrade.execute_protected_census(cursor)
+        cursor.execute.assert_called_once_with(transport.census_select())
+        self.assertEqual(fingerprint, hashlib.sha256(b'{"synthetic":true}\n').hexdigest())
+        cursor.reset_mock()
+        upgrade.execute_budget_ddl(cursor)
+        cursor.execute.assert_called_once_with(ddl)
+        # A tampered runtime SQL mirror cannot be executed by the upgrade.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "budget.sql"
+            path.write_text(upgrade.SQL_PATH.read_text().replace(
+                "CREATE SCHEMA genie_qa_parser_budget;",
+                "CREATE SCHEMA unexpected_schema;"))
+            with patch.object(upgrade, "SQL_PATH", path), self.assertRaisesRegex(
+                    Denied, "QA_BUDGET_SQL_MIRROR_DRIFT"):
+                upgrade.source_sql()
+        with patch.object(upgrade, "census_select", return_value="SELECT 1"), self.assertRaisesRegex(
+                Denied, "QA_CENSUS_SQL_MIRROR_DRIFT"):
+            upgrade.source_sql()
+
     def test_budget_upgrade_preflight_and_context_denials(self):
         ddl, digest, bodies = upgrade.source_sql()
         self.assertIn("CREATE SCHEMA genie_qa_parser_budget", ddl)
@@ -180,7 +204,7 @@ class ParserReleaseTests(unittest.TestCase):
         with patch.object(upgrade, "assert_exact_main") as guard:
             with self.assertRaises(Denied):
                 upgrade.apply_schema({"PGDATABASE": "postgresql://postgres:x@db.skhpmltfjgqitntkmclb.supabase.co:5432/postgres"},
-                                     {}, ddl, digest, bodies)
+                                     {})
             guard.assert_not_called()
 
     def test_denial_layer_is_verified(self):

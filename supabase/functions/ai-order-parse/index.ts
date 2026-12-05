@@ -124,15 +124,28 @@ async function reserveQaProvider(
         signal: AbortSignal.timeout(5000),
       },
     );
-    if (!response.ok || await response.json() !== true) return null;
-    return () =>
-      Date.now() < expiryMs &&
-      getEnv("SUPABASE_URL") === GENIE_QA_PARSER_URL &&
-      getEnv("GENIE_QA_SMOKE_RUN_ID") === runId &&
-      getEnv("GENIE_QA_PARSER_ACCESS") === access &&
-      genieParserTargetAllowsBuyer(GENIE_QA_PARSER_URL, buyer.userId, access);
+    if (!response.ok) return null;
+    const reserved: unknown = await response.json();
+    if (reserved !== true) return null;
+    return () => {
+      try {
+        return Date.now() < expiryMs &&
+          getEnv("SUPABASE_URL") === GENIE_QA_PARSER_URL &&
+          getEnv("GENIE_QA_SMOKE_RUN_ID") === runId &&
+          getEnv("GENIE_QA_PARSER_ACCESS") === access &&
+          genieParserTargetAllowsBuyer(
+            GENIE_QA_PARSER_URL,
+            buyer.userId,
+            access,
+          );
+      } catch {
+        // A later policy read must also fail closed, including on retries.
+        return false;
+      }
+    };
   } catch {
     // An ambiguous reservation consumes the slot if committed; never retry it.
+    console.error("ai-order-parse QA reservation failed (redacted)");
     return null;
   }
 }
@@ -200,13 +213,20 @@ export async function handleGenieOrderRequest(
   if (req.method !== "POST") {
     return json({ ok: false, error: "method not allowed" }, 405);
   }
-  const target = getEnv("SUPABASE_URL");
-  if (
-    target !== GENIE_QA_PARSER_URL && target !== GENIE_PRODUCTION_PARSER_URL
-  ) {
+  let target: string | undefined;
+  let buyer: Buyer | null;
+  try {
+    target = getEnv("SUPABASE_URL");
+    if (
+      target !== GENIE_QA_PARSER_URL && target !== GENIE_PRODUCTION_PARSER_URL
+    ) {
+      return json({ ok: false, error: "unauthorized" }, 401);
+    }
+    buyer = await requireEligibleBuyer(req, getEnv, fetchImpl);
+  } catch {
+    console.error("ai-order-parse buyer authority failed (redacted)");
     return json({ ok: false, error: "unauthorized" }, 401);
   }
-  const buyer = await requireEligibleBuyer(req, getEnv, fetchImpl);
   if (!buyer) {
     return json({ ok: false, error: "unauthorized" }, 401);
   }
@@ -235,7 +255,13 @@ export async function handleGenieOrderRequest(
     );
   }
 
-  const apiKey = getEnv("GEMINI_API_KEY")?.trim();
+  let apiKey: string | undefined;
+  try {
+    apiKey = getEnv("GEMINI_API_KEY")?.trim();
+  } catch {
+    console.error("ai-order-parse provider configuration failed (redacted)");
+    return json({ ok: false, error: "AI service is not configured" }, 503);
+  }
   if (!apiKey) {
     return json({ ok: false, error: "AI service is not configured" }, 503);
   }

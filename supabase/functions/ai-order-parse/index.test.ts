@@ -22,10 +22,13 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   let revokeDuringProvider = false;
   let accessActive = true;
   let reservationBindingValid = false;
+  let reservationFailure = "";
+  let throwPolicyRead = false;
   const getEnv = (name: string): string | undefined => {
     if (name === "SUPABASE_URL") return target;
     if (name === "SUPABASE_ANON_KEY") return "synthetic-publishable-fixture";
     if (name === "GENIE_QA_PARSER_ACCESS") {
+      if (throwPolicyRead) throw new Error("synthetic policy read failure");
       return accessActive
         ? JSON.stringify({ users: approved, expires_at: expiry })
         : undefined;
@@ -64,6 +67,13 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
       if (!reservationBindingValid) {
         throw new Error("wrong reservation binding");
       }
+      if (reservationFailure === "transport") {
+        return Promise.reject(new Error("synthetic reservation timeout"));
+      }
+      if (reservationFailure === "malformed") {
+        return Promise.resolve(new Response("invalid json"));
+      }
+      if (reservationFailure === "policy") throwPolicyRead = true;
       return Promise.resolve(Response.json(reserve));
     }
     if (url.startsWith("https://generativelanguage.googleapis.com/")) {
@@ -168,6 +178,21 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     throw new Error("oversized body consumed a reservation");
   }
   reserve = true;
+  for (const failure of ["transport", "malformed", "policy"]) {
+    reservationFailure = failure;
+    const beforeFailure = reservations;
+    const response = await handleGenieOrderRequest(
+      request(),
+      getEnv,
+      fakeFetch,
+    );
+    if (
+      response.status !== 429 || Number(providerCalls) !== 1 ||
+      reservations !== beforeFailure + 1
+    ) throw new Error("reservation exception did not fail closed");
+    throwPolicyRead = false;
+  }
+  reservationFailure = "";
   providerStatus = 503;
   revokeDuringProvider = true;
   const interrupted = await handleGenieOrderRequest(
