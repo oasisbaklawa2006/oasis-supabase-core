@@ -81,7 +81,8 @@ jobs:
               [[ "$QA_RECORD_RUN" =~ ^[1-9][0-9]*$ ]]
               [[ "$QA_RECORD_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
               timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_RECORD_ARTIFACT" | jq -e --argjson run "$QA_RECORD_RUN" '.expired==false and .workflow_run.id==$run and (.name|startswith("genie-qa-smoke-revocation-")) and .size_in_bytes<=65536' >/dev/null
-              timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RECORD_RUN" | jq -e '.status=="completed" and .path==".github/workflows/genie-qa-parser-smoke.yml" and .head_branch=="main"' >/dev/null
+              record_sha=$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RECORD_RUN" | jq -er 'select(.status=="completed" and .path==".github/workflows/genie-qa-parser-smoke.yml" and .head_branch=="main") | .head_sha | select(type=="string" and test("^[0-9a-f]{40}$"))')
+              printf 'QA_SMOKE_REVOCATION_RELEASE_SHA=%s\n' "$record_sha" >> "$GITHUB_ENV"
             fi
             exit 0
           fi

@@ -373,11 +373,11 @@ def write_revocation_proof(private, run, env, values):
     state.export_record(private, record)
 
 
-def valid_proof_digests(record, run, release_sha=None):
+def valid_proof_digests(record, run, release_sha):
     require(set(record) == {"run_id", "release_sha", "digests"}
             and record["run_id"] == run and isinstance(record["release_sha"], str)
             and re.fullmatch(r"[0-9a-f]{40}", record["release_sha"])
-            and (release_sha is None or record["release_sha"] == release_sha),
+            and record["release_sha"] == release_sha,
             "QA_SMOKE_REVOCATION_PROOF_INVALID")
     expected = record["digests"]
     require(isinstance(expected, dict) and set(expected) == set(NAMES)
@@ -402,7 +402,8 @@ def recorded_revocation_proof(env, run):
     path = env.get("QA_SMOKE_REVOCATION_RECORD", "")
     if not path:
         return None
-    return valid_proof_digests(state.read_record(path), run)
+    return valid_proof_digests(state.read_record(path), run,
+                               env.get("QA_SMOKE_REVOCATION_RELEASE_SHA"))
 
 
 def recovery_expected(db_env, env, run):

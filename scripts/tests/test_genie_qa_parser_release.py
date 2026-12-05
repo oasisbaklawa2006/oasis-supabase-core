@@ -347,10 +347,19 @@ class ParserReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             record = Path(tmp) / state.EXPORT
             record.write_text(json.dumps({"run_id": run, "release_sha": "a" * 40, "digests": digests}))
-            env = {"QA_SMOKE_REVOCATION_RECORD": str(record)}
+            env = {"QA_SMOKE_REVOCATION_RECORD": str(record),
+                   "QA_SMOKE_REVOCATION_RELEASE_SHA": "a" * 40,
+                   "EXPECTED_SHA": "b" * 40}
             # No committed ledger row: the record alone supplies the proof.
             with patch.object(lifecycle, "ledger", return_value=[]):
                 self.assertEqual(lifecycle.recovery_expected({}, env, run), digests)
+            # The original workflow SHA is required, even when cleanup uses newer main.
+            for source_sha in ("", env["EXPECTED_SHA"]):
+                with self.subTest(source_sha=source_sha), patch.object(lifecycle, "ledger") as read:
+                    with self.assertRaisesRegex(Denied, "QA_SMOKE_REVOCATION_PROOF_INVALID"):
+                        lifecycle.recovery_expected(
+                            {}, {**env, "QA_SMOKE_REVOCATION_RELEASE_SHA": source_sha}, run)
+                    read.assert_not_called()
             # A failing ledger read does not block revocation of the exact record.
             with patch.object(lifecycle, "ledger", side_effect=Denied("synthetic DB outage")):
                 self.assertEqual(lifecycle.recovery_expected({}, env, run), digests)
