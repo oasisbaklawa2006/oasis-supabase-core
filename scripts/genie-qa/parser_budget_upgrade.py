@@ -440,13 +440,26 @@ def apply_schema(env, reviewed):
                 conn.close()
 
 
-def observe_schema(env, bodies):
+def observe_schema(env, bodies, output, digest):
     # Failed apply may mean no commit or an ambiguous commit. Read the catalog
     # first; never query nonexistent tables or perform automatic recovery writes.
     before = json.loads(db(SCHEMA_BEFORE, env))
-    if before == {"schema": False, "rpc_count": 0}:
+    # Persist a bounded, sanitized observation before any rejection or deeper
+    # catalog query. Never archive arbitrary database output or assert that
+    # preservation passed until the final independent snapshot is checked.
+    schema = before.get("schema") if isinstance(before, dict) else None
+    rpc_count = before.get("rpc_count") if isinstance(before, dict) else None
+    observed = {
+        "schema_state": "PARTIAL_OR_UNKNOWN",
+        "schema": schema if type(schema) is bool else None,
+        "rpc_count": rpc_count if type(rpc_count) is int and rpc_count >= 0 else None,
+        "sql_sha256": digest,
+    }
+    Path(output).write_text(json.dumps(observed, sort_keys=True) + "\n", encoding="utf-8")
+    if before == {"schema": False, "rpc_count": 0} and observed["schema"] is False and observed["rpc_count"] == 0:
         return {"schema_state": "ABSENT", **before}
-    require(before == {"schema": True, "rpc_count": 1},
+    require(before == {"schema": True, "rpc_count": 1}
+            and observed["schema"] is True and observed["rpc_count"] == 1,
             "QA_BUDGET_SCHEMA_PARTIAL_OR_UNKNOWN")
     return {"schema_state": "INSTALLED", **validate_after(json.loads(db(SCHEMA_AFTER, env)), bodies)}
 
@@ -484,7 +497,7 @@ def main():
             elif phase == "schema-after":
                 result = validate_after(json.loads(db(SCHEMA_AFTER, env)), bodies)
             else:
-                result = observe_schema(env, bodies)
+                result = observe_schema(env, bodies, output, digest)
             require(snapshot(env) == BASELINE, "QA_PROTECTED_STATE_CHANGED")
             result = {**result, "sql_sha256": digest, "protected_state_sha256": BASELINE}
     Path(output).write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
