@@ -60,7 +60,9 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
         payload.p_expires_at === expiry &&
         /^[0-9a-f]{64}$/.test(payload.p_request_sha256) &&
         init?.redirect === "error";
-      if (!reservationBindingValid) throw new Error("wrong reservation binding");
+      if (!reservationBindingValid) {
+        throw new Error("wrong reservation binding");
+      }
       return Promise.resolve(Response.json(reserve));
     }
     if (url.startsWith("https://generativelanguage.googleapis.com/")) {
