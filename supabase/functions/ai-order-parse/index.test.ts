@@ -180,7 +180,7 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   reserve = true;
   for (const failure of ["transport", "malformed", "policy"]) {
     reservationFailure = failure;
-    const beforeFailure = reservations;
+    const beforeFailure: number = reservations;
     const response = await handleGenieOrderRequest(
       request(),
       getEnv,
