@@ -10,7 +10,7 @@ import stat
 
 from negative_http_transport import require
 
-FILES = ("intent.json", "sessions.json", "active.json")
+FILES = ("intent.json", "sessions.json", "active.json", "revocation.json")
 MAX_BYTES = 32768
 
 

@@ -6,7 +6,7 @@ import tempfile
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "genie-qa"))
 import parser_release_inventory as inv
@@ -161,14 +161,18 @@ class ParserReleaseTests(unittest.TestCase):
             state.create(private)
             state.write(private, "intent.json", {"run_id": run, "release_sha": env["EXPECTED_SHA"],
                         "held_sha256": lifecycle.inventory_digest(held)})
-            values = {"synthetic": "own-binding"}
-            with patch.object(lifecycle, "recover_values", return_value=values), patch.object(
-                    lifecycle, "revoke") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
+            values = lifecycle.binding(run, ["00000000-0000-4000-8000-000000000002",
+                                             "00000000-0000-4000-8000-000000000003"],
+                                       "2026-12-05T11:30:00Z")
+            lifecycle.write_revocation_proof(private, run, env, values)
+            with patch.object(lifecycle, "recover_values", side_effect=Denied("synthetic DB outage")) as db, patch.object(
+                    lifecycle, "revoke_expected") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
                     lifecycle, "held_inventory", return_value=held), patch.object(transport, "assert_exact_main"):
                 with self.assertRaisesRegex(Denied, "QA_SMOKE_PROBE_NOT_CERTIFIED"):
                     with patch.object(lifecycle, "service_key", return_value="synthetic"), patch.object(transport, "public_key", return_value="synthetic"):
                         lifecycle.finalize({}, run, env)
-                revoke.assert_called_once_with(values)
+                revoke.assert_called_once_with(lifecycle.value_digests(values))
+                db.assert_not_called()
                 cleanup.assert_called_once_with({}, "synthetic", "synthetic", run, {})
                 self.assertFalse(private.exists())
 
@@ -181,15 +185,79 @@ class ParserReleaseTests(unittest.TestCase):
             state.create(private)
             state.write(private, "intent.json", {"run_id": run, "release_sha": env["EXPECTED_SHA"],
                         "held_sha256": "a" * 64})
-            values = {"synthetic": "own-binding"}
-            with patch.object(lifecycle, "recover_values", return_value=values), patch.object(
-                    lifecycle, "revoke") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
+            values = lifecycle.binding(run, ["00000000-0000-4000-8000-000000000002",
+                                             "00000000-0000-4000-8000-000000000003"],
+                                       "2026-12-05T11:30:00Z")
+            lifecycle.write_revocation_proof(private, run, env, values)
+            with patch.object(lifecycle, "recover_values", side_effect=Denied("synthetic DB outage")) as db, patch.object(
+                    lifecycle, "revoke_expected") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
                     lifecycle, "service_key", side_effect=Denied("QA_SMOKE_SERVICE_KEY_SCOPE")):
                 with self.assertRaisesRegex(Denied, "QA_SMOKE_SERVICE_KEY_SCOPE"):
                     lifecycle.finalize({}, run, env)
-                revoke.assert_called_once_with(values)
+                revoke.assert_called_once_with(lifecycle.value_digests(values))
+                db.assert_not_called()
                 cleanup.assert_not_called()
                 self.assertFalse(private.exists())
+
+    def test_seed_commits_only_after_setup_and_deadline_checks(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        expires = "2026-12-05T11:30:00Z"
+        digests = {name: str(index) * 64 for index, name in enumerate(
+            ("text_sha", "png_sha", "pdf_sha", "wav_sha", "xlsx_sha"), 1)}
+        row = {"run_id": run, "reserved_mask": 0, "buyer_a": ids[0], "buyer_b": ids[1],
+               "company_a": lifecycle.COMPANIES[0], "company_b": lifecycle.COMPANIES[1], **digests}
+        for remaining, setup_fails in ((lifecycle.HANDOFF_MARGIN - 1, False),
+                                       (lifecycle.HANDOFF_MARGIN + 1, True),
+                                       (lifecycle.HANDOFF_MARGIN + 1, False)):
+            with self.subTest(remaining=remaining, setup_fails=setup_fails):
+                driver = MagicMock()
+                conn = driver.connect.return_value
+                cur = conn.cursor.return_value.__enter__.return_value
+                cur.fetchone.side_effect = [("postgres", "off"), {}, ([row],)]
+                cur.rowcount = 1
+                def finish_setup():
+                    conn.commit.assert_not_called()
+                    if setup_fails:
+                        raise Denied("synthetic setup failure")
+                current = lifecycle.utc(expires) - dt.timedelta(seconds=remaining)
+                with patch.dict(sys.modules, {"psycopg2": driver}), patch.dict(os.environ, {}, clear=True), patch.object(
+                        lifecycle, "validate_target"), patch.object(upgrade, "validate_after"), patch.object(
+                        upgrade, "source_sql", return_value=(None, None, None)), patch.object(
+                        transport, "assert_exact_main"), patch.object(lifecycle, "review"), patch.object(
+                        lifecycle, "now", return_value=current):
+                    if setup_fails or remaining < lifecycle.HANDOFF_MARGIN:
+                        with self.assertRaises(Denied):
+                            lifecycle.seed({"PGDATABASE": "synthetic", "PGSSLROOTCERT": "synthetic"},
+                                           run, ids, digests, expires, finish_setup)
+                        conn.commit.assert_not_called()
+                    else:
+                        lifecycle.seed({"PGDATABASE": "synthetic", "PGSSLROOTCERT": "synthetic"},
+                                       run, ids, digests, expires, finish_setup)
+                        conn.commit.assert_called_once()
+                conn.rollback.assert_called_once()
+                conn.close.assert_called_once()
+
+    def test_revocation_proof_rejects_foreign_run_or_release(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        env = {"EXPECTED_SHA": "b" * 40}
+        values = lifecycle.binding(run, ids, "2026-12-05T11:30:00Z")
+        with tempfile.TemporaryDirectory() as tmp:
+            private = state.directory({"RUNNER_TEMP": tmp})
+            state.create(private)
+            lifecycle.write_revocation_proof(private, run, env, values)
+            expected = lifecycle.local_revocation_proof(private, run, env)
+            self.assertEqual(expected, lifecycle.value_digests(values))
+            for foreign_run, foreign_env in ((ids[0], env), (run, {"EXPECTED_SHA": "c" * 40})):
+                with self.assertRaises(Denied):
+                    lifecycle.local_revocation_proof(private, foreign_run, foreign_env)
+            with patch.object(lifecycle, "secrets_map", side_effect=[expected, {}]), patch.object(
+                    lifecycle, "mutate_secrets") as change:
+                lifecycle.revoke_expected(expected)
+                change.assert_called_once_with("DELETE", list(lifecycle.NAMES))
 
     def test_smoke_lifecycle_exact_binding_and_recovery(self):
         run = "00000000-0000-4000-8000-000000000001"

@@ -34,7 +34,7 @@ DRAFTS = ("97cbf42e-9446-4c61-ba42-8d80cbd5bf64", "06815873-f559-4fae-b77b-79ed5
 SLOTS = ("a", "b", "denied")
 FINALIZE_MARGIN = 600
 PRESEED_MARGIN = 1280
-HANDOFF_MARGIN = 1090
+HANDOFF_MARGIN = 1150
 NAMES = ("GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID")
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 MARKERS = """SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'email',email,
@@ -277,7 +277,7 @@ def check_isolation(public, identities):
     print("QA_SMOKE_TWO_BUYER_CART_ISOLATION_PASS", flush=True)
 
 
-def seed(db_env, run, ids, digests, expires):
+def seed(db_env, run, ids, digests, expires, before_commit):
     validate_target(db_env["PGDATABASE"], mode="apply")
     require(not any(k.startswith("PG") for k in os.environ), "AMBIENT_LIBPQ_ENV_DENIED")
     import psycopg2
@@ -298,8 +298,23 @@ def seed(db_env, run, ids, digests, expires):
                 (run, expires, ids[0], ids[1], COMPANIES[0], COMPANIES[1],
                  *(digests[name] for name in ("text_sha","png_sha","pdf_sha","wav_sha","xlsx_sha"))))
             require(cur.rowcount == 1, "QA_SMOKE_LEDGER_SEED_FAILED")
+            cur.execute(LEDGER)
+            rows = cur.fetchone()[0]
+            require(isinstance(rows, list) and len(rows) == 1 and
+                    rows[0]["run_id"] == run and rows[0]["reserved_mask"] == 0 and
+                    rows[0]["buyer_a"] == ids[0] and rows[0]["buyer_b"] == ids[1] and
+                    rows[0]["company_a"] == COMPANIES[0] and rows[0]["company_b"] == COMPANIES[1] and
+                    all(rows[0][name] == digest for name, digest in digests.items()),
+                    "QA_SMOKE_LEDGER_READBACK")
+            # A staged row is invisible to other transactions, so no QA
+            # provider reservation can succeed until this transaction commits.
+            # Every slow setup check, including activation readback, must finish
+            # before commit. Failure rolls back only the uncommitted insert.
+            before_commit()
             neg.assert_exact_main()
             review(os.environ, 900)
+            require((utc(expires)-now()).total_seconds() >= HANDOFF_MARGIN,
+                    "QA_SMOKE_WINDOW_TOO_SHORT_BEFORE_COMMIT")
         conn.commit()
     finally:
         conn.rollback()
@@ -317,14 +332,46 @@ def value_digests(values):
 
 
 def revoke(values):
+    revoke_expected(value_digests(values))
+
+
+def revoke_expected(expected):
+    require(isinstance(expected, dict) and set(expected) <= set(NAMES)
+            and all(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                    for digest in expected.values()), "QA_SMOKE_REVOCATION_PROOF_INVALID")
     current = secrets_map()
-    expected = value_digests(values)
     present = [name for name in NAMES if name in current]
     require(all(name in expected and hmac.compare_digest(current[name], expected[name])
                 for name in present), "QA_SMOKE_FOREIGN_ACCESS_DO_NOT_DELETE")
     if present:
         mutate_secrets("DELETE", present)
     require(not set(NAMES).intersection(secrets_map()), "QA_SMOKE_ACCESS_REMAINS")
+
+
+def write_revocation_proof(private, run, env, values):
+    require(set(values) == set(NAMES) and values[NAMES[1]] == run,
+            "QA_SMOKE_REVOCATION_PROOF_INVALID")
+    state.write(private, "revocation.json", {
+        "run_id": run, "release_sha": env["EXPECTED_SHA"],
+        "digests": value_digests(values),
+    })
+
+
+def local_revocation_proof(private, run, env):
+    if not (private / "revocation.json").exists():
+        # No recorded activation intent: any existing access is foreign.
+        return {}
+    record = state.read(private, "revocation.json")
+    require(set(record) == {"run_id", "release_sha", "digests"}
+            and record["run_id"] == run and record["release_sha"] == env["EXPECTED_SHA"],
+            "QA_SMOKE_REVOCATION_PROOF_INVALID")
+    expected = record["digests"]
+    require(isinstance(expected, dict) and set(expected) == set(NAMES)
+            and all(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                    for digest in expected.values())
+            and hmac.compare_digest(expected[NAMES[1]], hashlib.sha256(run.encode()).hexdigest()),
+            "QA_SMOKE_REVOCATION_PROOF_INVALID")
+    return expected
 
 
 def verified_logout(public, uid, token):
@@ -467,24 +514,25 @@ def execute(db_env):
             "run_id": run, "release_sha": env["EXPECTED_SHA"],
             "expires_at": expires, "sessions": sessions,
         })
-        seed(db_env, run, ids, digests, expires)
-        rows = ledger(db_env)
-        require(len(rows) == 1 and rows[0]["run_id"] == run and
-                rows[0]["reserved_mask"] == 0 and rows[0]["buyer_a"] == ids[0] and
-                rows[0]["buyer_b"] == ids[1] and rows[0]["company_a"] == COMPANIES[0] and
-                rows[0]["company_b"] == COMPANIES[1] and all(rows[0][k] == v for k,v in digests.items()),
-                "QA_SMOKE_LEDGER_READBACK")
         values = binding(run, ids, expires)
-        review(env, 1200)
-        neg.assert_exact_main()
-        require(secrets_map() == original_secrets, "QA_SMOKE_SECRET_DRIFT")
-        mutate_secrets("POST", [{"name": name, "value": values[name]} for name in NAMES])
-        active_before = active_inventory(original_secrets, values)
-        require((utc(expires)-now()).total_seconds() >= HANDOFF_MARGIN, "QA_SMOKE_WINDOW_TOO_SHORT")
-        state.write(private, "active.json", {
-            "run_id": run, "release_sha": env["EXPECTED_SHA"],
-            "snapshot_sha256": inventory_digest(active_before),
-        })
+        # Persist only exact run-owned digests before the Management API can
+        # mutate anything. Finalization can use this proof without a DB read.
+        write_revocation_proof(private, run, env, values)
+
+        def finish_setup():
+            review(env, 1200)
+            neg.assert_exact_main()
+            require(secrets_map() == original_secrets, "QA_SMOKE_SECRET_DRIFT")
+            mutate_secrets("POST", [{"name": name, "value": values[name]} for name in NAMES])
+            active_before = active_inventory(original_secrets, values)
+            state.write(private, "active.json", {
+                "run_id": run, "release_sha": env["EXPECTED_SHA"],
+                "snapshot_sha256": inventory_digest(active_before),
+            })
+
+        # Commit is the last remote setup operation. Do not reset or delete a
+        # committed or ambiguously committed ledger, even if dispatch fails.
+        seed(db_env, run, ids, digests, expires, finish_setup)
         prepared = True
         print("QA_SMOKE_PREPARE_PASS", flush=True)
     finally:
@@ -550,7 +598,7 @@ def finalize(db_env, run, env):
     finally:
         try:
             try:
-                revoke(recover_values(db_env, run))
+                revoke_expected(local_revocation_proof(private, run, env))
             finally:
                 cleanup(db_env, service_key(env), neg.public_key(), run, tokens)
             require(hmac.compare_digest(inventory_digest(held_inventory()), held_sha),
