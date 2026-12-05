@@ -17,6 +17,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   offline:
     runs-on: ubuntu-24.04
@@ -51,3 +52,22 @@ jobs:
           sudo systemctl start postgresql
       - name: Verify atomic budget and role boundary on local PostgreSQL
         run: bash scripts/genie-qa/test_parser_budget_local.sh
+  fixture-plan:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qa/genie-bounded-parser-budget-candidate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Retrieve pinned synthetic fixture candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '15857093375'
+          run-id: '47368799420'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/synthetic-fixture-candidate
+          merge-multiple: true
+      - name: Derive exact five request hashes without network calls
+        run: |
+          python3 scripts/genie-qa/parser_request_plan.py "$RUNNER_TEMP/synthetic-fixture-candidate" ab93b082de284bcb73b1b604eb7413bce5aa0ca89fa852b4f8d057c4e836773e

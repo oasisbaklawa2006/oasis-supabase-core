@@ -158,6 +158,15 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   if (bad.status !== 400 || reservations !== before) {
     throw new Error("invalid payload consumed a reservation");
   }
+  const oversized = new Request(qa + "/functions/v1/ai-order-parse", {
+    method: "POST",
+    headers: { Authorization: "Bearer synthetic.session.fixture" },
+    body: "a".repeat(1_500_001),
+  });
+  const large = await handleGenieOrderRequest(oversized, getEnv, fakeFetch);
+  if (large.status !== 400 || reservations !== before) {
+    throw new Error("oversized body consumed a reservation");
+  }
   reserve = true;
   providerStatus = 503;
   revokeDuringProvider = true;

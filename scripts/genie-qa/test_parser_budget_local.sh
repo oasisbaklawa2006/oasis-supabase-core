@@ -56,11 +56,21 @@ for digest in b c d e; do test "$(probe 2 4 "$digest")" = t; done
 for digest in a b c d e; do test "$(probe 2 4 "$digest")" = f; done
 test "$(probe 3 5 a)" = f
 test "$(pg -Atq -c 'SELECT reserved_mask FROM genie_qa_parser_budget.run_window')" = 63
-# In this disposable local database only, replace the window state to test
-# expiry with a previously unused slot. Runtime service role cannot seed rows.
+# A direct server-role UPDATE must not restore any consumed slot.
+if pg -q -c "SET ROLE service_role; UPDATE genie_qa_parser_budget.run_window SET reserved_mask=0" >"$tmp/reset" 2>&1; then
+  echo QA_BUDGET_RESET_UNEXPECTEDLY_ALLOWED >&2
+  exit 1
+fi
+grep -Fq 'QA reservation must add exactly one unused slot' "$tmp/reset"
+test "$(pg -Atq -c 'SELECT reserved_mask FROM genie_qa_parser_budget.run_window')" = 63
+# Replace the row only as the owner of this disposable local database, to
+# test expiry against an unused slot. Runtime service role cannot seed rows.
 pg -q <<'SQL'
-UPDATE genie_qa_parser_budget.run_window SET issued_at=clock_timestamp()-interval '2 minutes',
+CREATE TEMP TABLE saved_window AS SELECT * FROM genie_qa_parser_budget.run_window;
+DELETE FROM genie_qa_parser_budget.run_window;
+UPDATE saved_window SET issued_at=clock_timestamp()-interval '2 minutes',
   expires_at=clock_timestamp()-interval '1 minute', reserved_mask=0;
+INSERT INTO genie_qa_parser_budget.run_window SELECT * FROM saved_window;
 SQL
 test "$(probe 2 4 a)" = f
 echo QA_ATOMIC_RESERVATION_LOCAL_PASS

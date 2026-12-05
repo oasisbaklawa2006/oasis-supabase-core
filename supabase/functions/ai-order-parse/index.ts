@@ -137,6 +137,28 @@ async function reserveQaProvider(
   }
 }
 
+async function readBoundedQaBody(req: Request): Promise<ArrayBuffer> {
+  if (!req.body) return new ArrayBuffer(0);
+  const reader = req.body.getReader();
+  const buffer = new Uint8Array(QA_MAX_BODY_BYTES);
+  let offset = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > buffer.length - offset) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("QA request exceeds approved size");
+      }
+      buffer.set(value, offset);
+      offset += value.byteLength;
+    }
+    return buffer.buffer.slice(0, offset);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function decodeBase64(value: string): Uint8Array {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
@@ -194,10 +216,7 @@ export async function handleGenieOrderRequest(
   let input: GenieOrderParseRequest;
   try {
     if (qa) {
-      rawEvidence = await req.arrayBuffer();
-      if (rawEvidence.byteLength > QA_MAX_BODY_BYTES) {
-        throw new Error("QA request exceeds approved size");
-      }
+      rawEvidence = await readBoundedQaBody(req);
       input = parseGenieOrderRequest(
         JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(rawEvidence),
@@ -244,13 +263,15 @@ export async function handleGenieOrderRequest(
     if (!allowed || !allowed()) {
       return json({ ok: false, error: "QA request not authorized" }, 429);
     }
+    let attempts = 0;
     providerFetch = (url, init) => {
       if (
         url !== GEMINI_GENERATE_CONTENT_URL || init?.method !== "POST" ||
-        !allowed()
+        attempts >= 3 || !allowed()
       ) {
         throw new Error("QA_PROVIDER_EGRESS_DENIED");
       }
+      attempts += 1;
       return fetchImpl(url, { ...init, redirect: "error" });
     };
   }

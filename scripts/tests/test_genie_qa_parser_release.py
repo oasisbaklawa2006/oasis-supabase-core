@@ -181,6 +181,34 @@ class ParserReleaseTests(unittest.TestCase):
             with self.assertRaises(Denied):
                 smoke.verified_media(directory, hashlib.sha256(data).hexdigest())
 
+    def test_exact_request_encoding_and_transport_binding(self):
+        first = {"text": "सिंथेटिक", "mode": "text"}
+        second = {"mode": "text", "text": "सिंथेटिक"}
+        self.assertEqual(smoke.request_bytes(first), smoke.request_bytes(second))
+        self.assertEqual(json.loads(smoke.request_bytes(first)), first)
+        with patch.object(smoke, "http", return_value=(200, {"ok": True, "lines": []})) as http:
+            smoke.probe("synthetic-public", "text", "synthetic-token", first, 200, [])
+            http.assert_called_once_with(smoke.ENDPOINT, smoke.headers("synthetic-public", "synthetic-token"),
+                                         raw=smoke.request_bytes(first), method="POST", timeout=110)
+        with self.assertRaises(Denied):
+            smoke.request_bytes({"text": "x" * smoke.MAX_QA_REQUEST_BYTES})
+        with self.assertRaises(ValueError):
+            smoke.request_bytes({"quantity": float("nan")})
+
+    def test_approved_request_plan_is_data_only(self):
+        cases = [(name, smoke.media_request(name, mode, mime, name.encode()), [])
+                 for name, mode, mime in smoke.MEDIA]
+        with patch.object(smoke, "verified_media", return_value=cases) as verified, patch.object(smoke, "http") as http:
+            plan = smoke.approved_request_digests(Path("/synthetic"), "a" * 64)
+            verified.assert_called_once_with(Path("/synthetic"), "a" * 64)
+            http.assert_not_called()
+            self.assertEqual(set(plan), {"text_sha", "png_sha", "pdf_sha", "wav_sha", "xlsx_sha"})
+            self.assertEqual(plan["text_sha"], hashlib.sha256(smoke.request_bytes(smoke.ORDER)).hexdigest())
+            self.assertEqual(len(set(plan.values())), 5)
+            with patch.object(smoke, "verified_media", return_value=[cases[0]] * 4):
+                with self.assertRaises(Denied):
+                    smoke.approved_request_digests(Path("/synthetic"), "a" * 64)
+
     def test_smoke_bundle_requires_exact_reviewed_pin(self):
         identity = "12345678-1234-1234-1234-123456789abc"
         digest = "a" * 64

@@ -34,6 +34,26 @@ GRANT SELECT, UPDATE (reserved_mask) ON genie_qa_parser_budget.run_window TO ser
 CREATE POLICY budget_server_only ON genie_qa_parser_budget.run_window
   FOR ALL TO service_role USING (true) WITH CHECK (true);
 
+-- The server role can reserve bits but cannot clear or reset a consumed slot.
+-- No mutable counters in Edge memory are relied on for the aggregate bound.
+CREATE FUNCTION genie_qa_parser_budget.enforce_monotonic_mask()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $body$
+BEGIN
+  IF (OLD.reserved_mask | NEW.reserved_mask) <> NEW.reserved_mask
+     OR (OLD.reserved_mask # NEW.reserved_mask) NOT IN (1,2,4,8,16,32)
+  THEN RAISE EXCEPTION 'QA reservation must add exactly one unused slot';
+  END IF;
+  RETURN NEW;
+END;
+$body$;
+REVOKE ALL ON FUNCTION genie_qa_parser_budget.enforce_monotonic_mask()
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION genie_qa_parser_budget.enforce_monotonic_mask() TO service_role;
+CREATE TRIGGER monotonic_reservation_mask BEFORE UPDATE OF reserved_mask
+ON genie_qa_parser_budget.run_window FOR EACH ROW
+EXECUTE FUNCTION genie_qa_parser_budget.enforce_monotonic_mask();
+
 CREATE FUNCTION public.genie_qa_reserve_parser_request_v1(
   p_run_id uuid, p_user_id uuid, p_company_id uuid,
   p_request_sha256 text, p_expires_at timestamptz
