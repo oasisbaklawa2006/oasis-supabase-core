@@ -432,7 +432,7 @@ class ParserReleaseTests(unittest.TestCase):
                        "status": "ACTIVE", "verify_jwt": False}
                 for slug, (version, checksum) in inv.BUNDLES.items()}
         rows["ai-order-parse"] = {"id": "12345678-1234-1234-1234-123456789abc",
-                                  "slug": "ai-order-parse", "version": 1, "status": "ACTIVE",
+                                  "slug": "ai-order-parse", "version": 2, "status": "ACTIVE",
                                   "verify_jwt": True, "ezbr_sha256": "d" * 64}
         with patch.dict(os.environ, env), patch.object(inv, "management", return_value=entries), patch.object(inv, "function_inventory", return_value=rows):
             for phase in ("before", "after", "smoke"):
@@ -446,6 +446,36 @@ class ParserReleaseTests(unittest.TestCase):
                 with patch.dict(os.environ, {"QA_APPROVED_ACCESS_DIGEST": "e" * 64}):
                     with self.assertRaises(Denied):
                         inv.snapshot("smoke")
+
+    def test_snapshot_phase_enforces_parser_version_after_hold_and_smoke_checks(self):
+        digest = "a" * 64
+        access = "b" * 64
+        reference = "Core#495:QA-PARSER-APPROVED:123"
+        entries = [{"name": "GEMINI_API_KEY", "value": digest}]
+        env = {"QA_GEMINI_APPROVAL_REFERENCE": reference, "APPROVAL_REFERENCE": reference,
+               "QA_GEMINI_APPROVED_DIGEST": digest, "QA_CREDENTIAL_TAG_KEY": "c" * 64,
+               "QA_APPROVED_ACCESS_DIGEST": access}
+        rows = {slug: {"slug": slug, "version": version, "ezbr_sha256": checksum,
+                       "status": "ACTIVE", "verify_jwt": False}
+                for slug, (version, checksum) in inv.BUNDLES.items()}
+        parser = {"id": "12345678-1234-1234-1234-123456789abc",
+                  "slug": "ai-order-parse", "version": 1, "status": "ACTIVE",
+                  "verify_jwt": True, "ezbr_sha256": "d" * 64}
+        rows["ai-order-parse"] = parser
+        with patch.dict(os.environ, env), patch.object(
+                inv, "management", return_value=entries), patch.object(
+                inv, "function_inventory", return_value=rows):
+            self.assertIn(parser, inv.snapshot("after")["functions"])
+            parser["version"] = 2
+            with self.assertRaisesRegex(Denied, "PARSER_FIRST_VERSION_INVALID"):
+                inv.snapshot("after")
+            entries.append({"name": "GENIE_QA_PARSER_ACCESS", "value": access})
+            _, tag = inv.approved_credential(entries)
+            with patch.dict(os.environ, {"QA_APPROVED_CREDENTIAL_TAG": tag}):
+                self.assertIn(parser, inv.snapshot("smoke")["functions"])
+                parser["version"] = 1
+                with self.assertRaisesRegex(Denied, "PARSER_VERSION_INVALID"):
+                    inv.snapshot("smoke")
 
     def test_xlsx_requires_approved_manifest_before_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -491,17 +521,36 @@ class ParserReleaseTests(unittest.TestCase):
     def test_smoke_bundle_requires_exact_reviewed_pin(self):
         identity = "12345678-1234-1234-1234-123456789abc"
         digest = "a" * 64
-        parser = {"id": identity, "slug": "ai-order-parse", "version": 1,
+        parser = {"id": identity, "slug": "ai-order-parse", "version": 2,
                   "status": "ACTIVE", "verify_jwt": True, "ezbr_sha256": digest}
         inventory = {"functions": [parser]}
-        with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": identity + ":1:" + digest}), patch.object(inv, "snapshot", return_value=inventory):
+        with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": identity + ":2:" + digest}), patch.object(inv, "snapshot", return_value=inventory):
             self.assertEqual(inv.smoke_snapshot()["parser"], parser)
-            for field, value in (("id", "wrong"), ("ezbr_sha256", "b" * 64), ("verify_jwt", False)):
+            for field, value in (("id", "wrong"), ("ezbr_sha256", "b" * 64),
+                                 ("verify_jwt", False), ("status", "INACTIVE"),
+                                 ("version", 1), ("version", 3), ("version", 2.0)):
                 original = parser[field]
                 parser[field] = value
                 with self.assertRaises(Denied):
                     inv.smoke_snapshot()
                 parser[field] = original
+        for version in ("1", "3", "02"):
+            with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": identity + ":" + version + ":" + digest}), patch.object(inv, "snapshot") as read:
+                with self.assertRaisesRegex(Denied, "QA_PARSER_PIN_INVALID"):
+                    inv.smoke_snapshot()
+                read.assert_not_called()
+
+    def test_first_release_and_bounded_smoke_versions_are_distinct(self):
+        parser = {"id": "12345678-1234-1234-1234-123456789abc",
+                  "slug": "ai-order-parse", "version": 1, "status": "ACTIVE",
+                  "verify_jwt": True, "ezbr_sha256": "d" * 64}
+        inv.validate_parser(parser)
+        with self.assertRaises(Denied):
+            inv.validate_parser(parser, expected_version=2)
+        parser["version"] = 2
+        inv.validate_parser(parser, expected_version=2)
+        with self.assertRaises(Denied):
+            inv.validate_parser(parser)
 
     def test_observe_retains_failed_parser_metadata(self):
         with patch.object(inv, "function_inventory", return_value={"ai-order-parse": {

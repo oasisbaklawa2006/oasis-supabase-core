@@ -49,14 +49,16 @@ def validate_existing(slug, row, version, digest):
             "EXISTING_QA_FUNCTION_DRIFT:" + slug)
 
 
-def validate_parser(row):
+def validate_parser(row, expected_version=1):
     require(isinstance(row.get("id"), str) and
             re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["id"]) is not None,
             "PARSER_ID_INVALID")
     require(row.get("status") == "ACTIVE", "PARSER_STATUS_INVALID")
     require(row.get("verify_jwt") is True, "PARSER_JWT_INVALID")
-    require(type(row.get("version")) is int and row["version"] == 1,
-            "PARSER_FIRST_VERSION_INVALID")
+    require(type(expected_version) is int and expected_version in (1, 2),
+            "PARSER_EXPECTED_VERSION_INVALID")
+    require(type(row.get("version")) is int and row["version"] == expected_version,
+            "PARSER_VERSION_INVALID" if expected_version == 2 else "PARSER_FIRST_VERSION_INVALID")
     require(re.fullmatch(r"[0-9a-f]{64}", str(row.get("ezbr_sha256"))) is not None,
             "PARSER_DIGEST_INVALID")
 
@@ -85,7 +87,7 @@ def snapshot(phase):
     for slug, (version, digest) in BUNDLES.items():
         validate_existing(slug, rows[slug], version, digest)
     if phase in ("after", "smoke"):
-        validate_parser(rows["ai-order-parse"])
+        validate_parser(rows["ai-order-parse"], expected_version=2 if phase == "smoke" else 1)
     return {"project_ref": REF, "credential_approval": approval, "credential_tag": credential_tag,
             "functions": [{key: rows[slug].get(key) for key in
                            (FIELDS + ("id",) if slug == "ai-order-parse" else FIELDS)}
@@ -110,15 +112,16 @@ def observed_parser():
 def smoke_snapshot():
     require(REF == "skhpmltfjgqitntkmclb", "WRONG_QA_TARGET")
     pin = os.environ.get("QA_APPROVED_PARSER_BUNDLE", "")
-    require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:1:[0-9a-f]{64}", pin) is not None,
+    require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:2:[0-9a-f]{64}", pin) is not None,
             "QA_PARSER_PIN_INVALID")
     evidence = snapshot("smoke")
     parsers = [row for row in evidence["functions"] if row.get("slug") == "ai-order-parse"]
     require(len(parsers) == 1, "QA_PARSER_ABSENT")
     parser = parsers[0]
     identity, _, digest = pin.split(":")
-    require(parser == {"id": identity, "slug": "ai-order-parse", "status": "ACTIVE",
-                       "version": 1, "verify_jwt": True, "ezbr_sha256": digest},
+    require(type(parser.get("version")) is int and parser == {
+                "id": identity, "slug": "ai-order-parse", "status": "ACTIVE",
+                "version": 2, "verify_jwt": True, "ezbr_sha256": digest},
             "QA_APPROVED_PARSER_DRIFT")
     return {"inventory": evidence, "parser": parser}
 
