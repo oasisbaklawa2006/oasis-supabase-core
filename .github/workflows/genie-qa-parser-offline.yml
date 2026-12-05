@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          python3 -m py_compile scripts/genie-qa/parser_release_inventory.py scripts/genie-qa/parser_authenticated_smoke.py scripts/genie-qa/parser_preservation.py scripts/genie-qa/parser_window.py scripts/genie-qa/parser_smoke_lifecycle.py
+          python3 -m py_compile scripts/genie-qa/parser_release_inventory.py scripts/genie-qa/parser_authenticated_smoke.py scripts/genie-qa/parser_preservation.py scripts/genie-qa/parser_window.py scripts/genie-qa/parser_smoke_lifecycle.py scripts/genie-qa/parser_smoke_state.py scripts/genie-qa/parser_smoke_transport.py
           python3 -m unittest discover -s scripts/tests -p test_genie_qa_parser_release.py -v
       - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
         with:
