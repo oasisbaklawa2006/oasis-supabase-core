@@ -221,7 +221,11 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     quota.status !== 502 || quotaBody.ok !== false ||
     quotaBody.error !== "AI provider response was invalid" ||
     "lines" in quotaBody || Number(providerCalls) !== quotaBefore + 3
-  ) throw new Error("quota exhaustion did not fail closed within three attempts");
+  ) {
+    throw new Error(
+      "quota exhaustion did not fail closed within three attempts",
+    );
+  }
   providerTimeout = true;
   const timeoutBefore = Number(providerCalls);
   const timeout = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
