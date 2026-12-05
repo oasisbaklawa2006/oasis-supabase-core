@@ -1,0 +1,288 @@
+name: Genie QA one-case encrypted audio diagnostic (protected manual)
+run-name: QA audio ${{ inputs.mode }}
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact reviewed current Core main SHA
+        type: string
+        required: true
+      mode:
+        description: Read-only preflight, separately approved one-case diagnosis, or cleanup only
+        type: choice
+        options: [preflight, diagnose, recover]
+        default: preflight
+        required: true
+      authorization:
+        description: Blank preflight; AUTHORIZE-GENIE-QA-AUDIO-ONE-CASE-DIAGNOSTIC or AUTHORIZE-GENIE-QA-AUDIO-DIAGNOSTIC-CLEANUP
+        type: string
+        default: ''
+      provider_review_comment_id:
+        description: Independent exact credential-project binding and enforceable cap evidence (not a spend alert)
+        type: string
+        default: ''
+      independent_review_comment_id:
+        description: Blank preflight; fresh independent exact execution or cleanup approval
+        type: string
+        default: ''
+      approved_preflight_run_id:
+        description: Diagnosis only; successful same-main read-only preflight
+        type: string
+        default: ''
+      approved_preflight_artifact_id:
+        description: Diagnosis only; exact immutable approved preflight artifact
+        type: string
+        default: ''
+      recovery_run_id:
+        description: Cleanup only; original terminal diagnosis run
+        type: string
+        default: ''
+      recovery_revocation_artifact_id:
+        description: Cleanup only; retained original digest proof if seed did not commit
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+  issues: read
+concurrency:
+  group: genie-qa-msg91-edge-commission
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main' && github.actor == 'oasisbaklawa2006'
+    environment: genie-qa-bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      EXPECTED_SHA: ${{ inputs.release_sha }}
+      QA_AUDIO_MODE: ${{ inputs.mode }}
+      QA_AUTHORIZATION: ${{ inputs.authorization }}
+      QA_SMOKE_RUN_ID: f1c90625-0153-4e59-a896-5d3cc2a5112d
+      QA_AUDIO_REVIEW: ${{ inputs.independent_review_comment_id }}
+      QA_AUDIO_PROVIDER_REVIEW: ${{ inputs.provider_review_comment_id }}
+      PRIOR_RUN: ${{ inputs.approved_preflight_run_id }}
+      PRIOR_ARTIFACT: ${{ inputs.approved_preflight_artifact_id }}
+      RECOVERY_RUN: ${{ inputs.recovery_run_id }}
+      RECOVERY_ARTIFACT: ${{ inputs.recovery_revocation_artifact_id }}
+      QA_AUDIO_RECIPIENT_PEM: ${{ vars.GENIE_QA_AUDIO_DIAGNOSTIC_RECIPIENT_PUBLIC_KEY }}
+      QA_AUDIO_RECIPIENT_SHA: ${{ vars.GENIE_QA_AUDIO_DIAGNOSTIC_RECIPIENT_SHA256 }}
+      QA_APPROVED_AUDIO_PARSER_BUNDLE: ${{ vars.GENIE_QA_AUDIO_DIAGNOSTIC_PARSER_BUNDLE }}
+      QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+      QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+      APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+      QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+      QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-audio-fixture
+    steps:
+      - name: Record bounded job start
+        run: date +%s > "$RUNNER_TEMP/qa-audio-start"
+      - name: Bind immutable source and fixed artifact inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTOR" = oasisbaklawa2006
+          test "$GITHUB_TRIGGERING_ACTOR" = oasisbaklawa2006
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          if [[ "$QA_AUDIO_MODE" == diagnose ]]; then
+            [[ "$PRIOR_RUN" =~ ^[1-9][0-9]*$ ]]
+            [[ "$PRIOR_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+            timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR_RUN" | jq -e --arg sha "$EXPECTED_SHA" '.head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and .status=="completed" and .conclusion=="success" and .run_attempt==1 and .path==".github/workflows/genie-qa-parser-audio-diagnostic.yml" and .display_title=="QA audio preflight" and .actor.login=="oasisbaklawa2006"' >/dev/null
+            timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PRIOR_ARTIFACT" | jq -e --argjson run "$PRIOR_RUN" --arg name "genie-qa-audio-preflight-$EXPECTED_SHA-$PRIOR_RUN" '.expired==false and .workflow_run.id==$run and .name==$name and .size_in_bytes<=65536' >/dev/null
+          fi
+          if [[ "$QA_AUDIO_MODE" == recover && -n "$RECOVERY_ARTIFACT" ]]; then
+            [[ "$RECOVERY_RUN" =~ ^[1-9][0-9]*$ ]]
+            [[ "$RECOVERY_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+            timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$RECOVERY_ARTIFACT" | jq -e --argjson run "$RECOVERY_RUN" --arg name "genie-qa-audio-revocation-$RECOVERY_RUN" '.expired==false and .workflow_run.id==$run and .name==$name and .size_in_bytes<=65536' >/dev/null
+          fi
+          if [[ "$QA_AUDIO_MODE" != recover ]]; then
+            test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$EXPECTED_SHA"
+            timeout 30s gh api repos/oasisbaklawa2006/oasis-supabase-core/actions/artifacts/15857093375 | jq -e '.expired==false and .workflow_run.id==47368799420 and .name=="genie-qa-reviewed-synthetic-fixtures" and .size_in_bytes<=5242880' >/dev/null
+            timeout 30s gh api repos/oasisbaklawa2006/oasis-supabase-core/actions/runs/47368799420 | jq -e '.status=="completed" and .conclusion=="success" and .head_sha=="a436b60062f4dc15ac7b105e8043f38c95b6576d"' >/dev/null
+          fi
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install distribution drivers without credentials
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-psycopg2 python3-cryptography
+      - name: Download exact approved synthetic fixture
+        if: inputs.mode != 'recover'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '15857093375'
+          run-id: '47368799420'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/reviewed-audio-fixture
+          merge-multiple: true
+      - name: Download reviewed preflight JSON data
+        if: inputs.mode == 'diagnose'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.approved_preflight_artifact_id }}
+          run-id: ${{ inputs.approved_preflight_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prior-audio
+          merge-multiple: true
+      - name: Download original digest proof for cleanup only
+        if: inputs.mode == 'recover' && inputs.recovery_revocation_artifact_id != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.recovery_revocation_artifact_id }}
+          run-id: ${{ inputs.recovery_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/recovery-audio
+          merge-multiple: true
+      - name: Create harmless retention proof
+        if: inputs.mode != 'recover'
+        run: printf '%s\n' '{"purpose":"retention-policy-test-no-provider-data"}' > "$RUNNER_TEMP/qa-audio-retention.json"
+      - name: Prove native one-day artifact retention before possible provider use
+        id: retention
+        if: inputs.mode != 'recover'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-audio-retention-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-audio-retention.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Preserve durable possible-write intent
+        if: inputs.mode == 'diagnose'
+        run: |
+          set -euo pipefail
+          jq -n --arg sha "$EXPECTED_SHA" --arg review "$QA_AUDIO_REVIEW" --arg prior "$PRIOR_RUN" --arg artifact "$PRIOR_ARTIFACT" '{release_sha:$sha,execution_review:$review,preflight_run:$prior,preflight_artifact:$artifact,diagnostic_run:"f1c90625-0153-4e59-a896-5d3cc2a5112d",contract_sha256:"b418a71386ea6e27c2f612581428ca9ccf02d45d0faf7736c4f515e991006abc",request_sha256:"6c2444ff8e12c5b3bb9a2788b0f6f4821660f6cad57571ef946e8a06ee7b0567"}' > "$RUNNER_TEMP/qa-audio-intent.json"
+      - name: Retain possible-write intent before any QA mutation
+        if: inputs.mode == 'diagnose'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-audio-intent-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-audio-intent.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Read-only preflight or separately authorized authority and identity preparation
+        id: prepare
+        if: inputs.mode != 'recover'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_SMOKE_SERVICE_ROLE_JWT: ${{ inputs.mode == 'diagnose' && secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT || '' }}
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_AUDIO_RETENTION_ARTIFACT: ${{ steps.retention.outputs.artifact-id }}
+          QA_AUDIO_PHASE: prepare
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          read -r started < "$RUNNER_TEMP/qa-audio-start"
+          [[ "$started" =~ ^[0-9]{1,12}$ ]]
+          elapsed=$(( $(date +%s) - started ))
+          test "$elapsed" -ge 0
+          test "$elapsed" -le 300
+          timeout --kill-after=60s 900s /usr/bin/python3 -u scripts/genie-qa/parser_audio_diagnostic_lifecycle.py
+      - name: Retain exact successful read-only preflight
+        if: inputs.mode == 'preflight'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-audio-preflight-${{ inputs.release_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/preflight.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Retain digest revocation proof before activation
+        id: revocation
+        if: inputs.mode == 'diagnose'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-audio-revocation-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-audio-revocation.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Activate and commit the single-case reservation
+        id: activate
+        if: inputs.mode == 'diagnose'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_SMOKE_SERVICE_ROLE_JWT: ${{ secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT }}
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_AUDIO_RETENTION_ARTIFACT: ${{ steps.retention.outputs.artifact-id }}
+          QA_AUDIO_REVOCATION_ARTIFACT: ${{ steps.revocation.outputs.artifact-id }}
+          QA_AUDIO_PHASE: activate
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          timeout --kill-after=60s 600s /usr/bin/python3 -u scripts/genie-qa/parser_audio_diagnostic_lifecycle.py
+      - name: One unprivileged WAV request and in-memory encrypted capture
+        id: probe
+        if: inputs.mode == 'diagnose'
+        env:
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          timeout --kill-after=10s 420s /usr/bin/python3 -u scripts/genie-qa/parser_audio_diagnostic_transport.py
+      - name: Always revoke own settings and reconcile own identities
+        id: finalize
+        if: always() && inputs.mode == 'diagnose' && (steps.prepare.outcome == 'success' || steps.prepare.outcome == 'failure' || steps.prepare.outcome == 'cancelled')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_SMOKE_SERVICE_ROLE_JWT: ${{ secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT }}
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_AUDIO_PROBE_OUTCOME: ${{ steps.probe.outcome }}
+          QA_AUDIO_PHASE: finalize
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          timeout --kill-after=60s 600s /usr/bin/python3 -u scripts/genie-qa/parser_audio_diagnostic_lifecycle.py
+      - name: Retain ciphertext only with one-day expiry
+        id: encrypted
+        if: always() && inputs.mode == 'diagnose' && steps.probe.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-audio-encrypted-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-audio-result.enc.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify encrypted artifact provenance and actual expiry
+        if: always() && inputs.mode == 'diagnose' && steps.encrypted.outputs.artifact-id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_AUDIO_OUTPUT_ARTIFACT: ${{ steps.encrypted.outputs.artifact-id }}
+        run: /usr/bin/python3 -u scripts/genie-qa/parser_audio_diagnostic_evidence.py
+      - name: Retain sanitized successful cleanup proof
+        if: inputs.mode == 'diagnose'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-audio-final-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/qa-audio-final.json
+            ${{ runner.temp }}/qa-audio-artifact-retention.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Separately approved expired-run cleanup only
+        if: inputs.mode == 'recover'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_SMOKE_SERVICE_ROLE_JWT: ${{ secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT }}
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+        run: timeout --kill-after=60s 600s /usr/bin/python3 -u scripts/genie-qa/parser_audio_diagnostic_recovery.py
