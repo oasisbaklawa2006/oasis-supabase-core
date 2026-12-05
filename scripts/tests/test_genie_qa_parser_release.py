@@ -1,5 +1,7 @@
 import datetime as dt
 import hashlib
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -22,6 +24,50 @@ from negative_http_transport import Denied
 
 
 class ParserReleaseTests(unittest.TestCase):
+    def test_reviewed_kilogram_speech_aliases_preserve_exact_name_and_quantity(self):
+        expected = [("synthetic genie cashew", 9, "kg")]
+        for unit in ("kg", "kilogram", "kilograms", " KILOGRAMS "):
+            smoke.verify_response(200, {"ok": True, "lines": [
+                {"productName": "Synthetic Genie Cashew", "quantity": 9, "uom": unit}
+            ]}, 200, expected, "order.wav")
+        for name, quantity, unit in (("Synthetic Genie Cashew", 9000, "g"),
+                                      ("Synthetic Genie Cashew", 8, "kg"),
+                                      ("Synthetic Genie Cashew", 9, "g"),
+                                      ("Synthetic Genie Cashew", 9, "kgs"),
+                                      ("Synthetic Genie Cashew", 9, "kilogramme"),
+                                      ("Synthetic Genie Almond", 9, "kg")):
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(Denied, "UNEXPECTED_LINES:order.wav"):
+                smoke.verify_response(200, {"ok": True, "lines": [
+                    {"productName": name, "quantity": quantity, "uom": unit}
+                ]}, 200, expected, "order.wav")
+
+    def test_synthetic_mismatch_diagnostics_are_bounded_and_never_emit_content(self):
+        expected = [("synthetic genie cashew", 9, "kg")]
+        cases = [([{"productName": "PRIVATE-NAME", "quantity": 9, "uom": "kg"}], "product"),
+                 ([{"productName": "synthetic genie cashew", "quantity": 17, "uom": "kg"}], "quantity"),
+                 ([{"productName": "synthetic genie cashew", "quantity": 9, "uom": "PRIVATE-UNIT"}], "unit"),
+                 ([], "product,quantity,unit,count")]
+        for lines, fields in cases:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), self.assertRaises(Denied):
+                smoke.verify_response(200, {"ok": True, "lines": lines}, 200, expected, "order.wav")
+            self.assertEqual(output.getvalue(), "QA_SYNTHETIC_LINES_MISMATCH:order.wav:" + fields +
+                             ":actual_count=" + str(len(lines)) + ":expected_count=1\n")
+            self.assertNotIn("PRIVATE", output.getvalue())
+            self.assertNotIn("cashew", output.getvalue())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(Denied):
+            smoke.verify_expected_lines(cases[0][0], expected, "arbitrary-label")
+        self.assertEqual(output.getvalue(), "")
+        # Matching independent field multisets must not hide wrong associations.
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(Denied):
+            smoke.verify_expected_lines([
+                {"productName": "a", "quantity": 2, "uom": "kg"},
+                {"productName": "b", "quantity": 1, "uom": "kg"}],
+                [("a", 1, "kg"), ("b", 2, "kg")], "order.wav")
+        self.assertIn(":association:", output.getvalue())
+
     def test_private_smoke_state_rejects_overwrite_and_unsafe_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             private = state.directory({"RUNNER_TEMP": tmp})
