@@ -15,10 +15,18 @@ CREATE ROLE authenticated NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
 SQL
 # Exercise the same fixed-literal DDL as the protected transaction, locally.
-sudo -u postgres /usr/bin/python3 - <<'PY'
+# The postgres OS user cannot traverse the runner checkout's home directory.
+# Copy only reviewed Python/SQL sources and their required fixture into a
+# disposable, accessible directory; no repository secrets are copied.
+local_src=$(mktemp -d)
+chmod 755 "$local_src"
+trap 'rm -rf "$local_src"; sudo -u postgres dropdb "$db"' EXIT
+mkdir -p "$local_src/scripts/genie-qa"
+cp scripts/genie-qa/{parser_budget_upgrade.py,parser_release_inventory.py,negative_http_transport.py,verify_qa_target.py,parser_budget_candidate.sql,forward_preservation.sql} "$local_src/scripts/genie-qa/"
+sudo -u postgres /usr/bin/python3 - "$local_src/scripts/genie-qa" <<'PY'
 import sys
 import psycopg2
-sys.path.insert(0, "scripts/genie-qa")
+sys.path.insert(0, sys.argv[1])
 import parser_budget_upgrade as u
 u.source_sql()
 with psycopg2.connect(dbname="genie_qa_budget_offline", user="postgres") as conn:
@@ -63,7 +71,7 @@ probe() {
     repeat('$3',64),(SELECT expires_at FROM genie_qa_parser_budget.run_window));"
 }
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"; sudo -u postgres dropdb "$db"' EXIT
+trap 'rm -rf "$tmp" "$local_src"; sudo -u postgres dropdb "$db"' EXIT
 probe 2 4 a > "$tmp/a" & p1=$!
 probe 2 4 a > "$tmp/b" & p2=$!
 wait "$p1"; wait "$p2"
