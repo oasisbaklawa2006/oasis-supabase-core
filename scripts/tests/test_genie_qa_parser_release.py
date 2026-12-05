@@ -447,6 +447,36 @@ class ParserReleaseTests(unittest.TestCase):
                     with self.assertRaises(Denied):
                         inv.snapshot("smoke")
 
+    def test_snapshot_phase_enforces_parser_version_after_hold_and_smoke_checks(self):
+        digest = "a" * 64
+        access = "b" * 64
+        reference = "Core#495:QA-PARSER-APPROVED:123"
+        entries = [{"name": "GEMINI_API_KEY", "value": digest}]
+        env = {"QA_GEMINI_APPROVAL_REFERENCE": reference, "APPROVAL_REFERENCE": reference,
+               "QA_GEMINI_APPROVED_DIGEST": digest, "QA_CREDENTIAL_TAG_KEY": "c" * 64,
+               "QA_APPROVED_ACCESS_DIGEST": access}
+        rows = {slug: {"slug": slug, "version": version, "ezbr_sha256": checksum,
+                       "status": "ACTIVE", "verify_jwt": False}
+                for slug, (version, checksum) in inv.BUNDLES.items()}
+        parser = {"id": "12345678-1234-1234-1234-123456789abc",
+                  "slug": "ai-order-parse", "version": 1, "status": "ACTIVE",
+                  "verify_jwt": True, "ezbr_sha256": "d" * 64}
+        rows["ai-order-parse"] = parser
+        with patch.dict(os.environ, env), patch.object(
+                inv, "management", return_value=entries), patch.object(
+                inv, "function_inventory", return_value=rows):
+            self.assertIn(parser, inv.snapshot("after")["functions"])
+            parser["version"] = 2
+            with self.assertRaisesRegex(Denied, "PARSER_FIRST_VERSION_INVALID"):
+                inv.snapshot("after")
+            entries.append({"name": "GENIE_QA_PARSER_ACCESS", "value": access})
+            _, tag = inv.approved_credential(entries)
+            with patch.dict(os.environ, {"QA_APPROVED_CREDENTIAL_TAG": tag}):
+                self.assertIn(parser, inv.snapshot("smoke")["functions"])
+                parser["version"] = 1
+                with self.assertRaisesRegex(Denied, "PARSER_VERSION_INVALID"):
+                    inv.snapshot("smoke")
+
     def test_xlsx_requires_approved_manifest_before_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
