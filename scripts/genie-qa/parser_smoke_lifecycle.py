@@ -216,7 +216,8 @@ def admin_headers(key):
 def admin_request(key, method, path, data=None):
     allowed = (method == "POST" and path in ("/auth/v1/admin/users", "/rest/v1/profiles")) or (
         method == "DELETE" and (re.fullmatch(r"/auth/v1/admin/users/" + UUID, path) or
-         re.fullmatch(r"/rest/v1/(?:profiles|users)\?id=eq\." + UUID, path)))
+         re.fullmatch(r"/rest/v1/(?:profiles|users)\?id=eq\." + UUID, path))) or (
+        method == "GET" and re.fullmatch(r"/rest/v1/(?:profiles|users)\?id=eq\." + UUID + r"&select=id", path))
     require(allowed, "QA_SMOKE_ADMIN_SCOPE")
     return neg.http(neg.BASE + path, admin_headers(key), data, method=method)
 
@@ -338,30 +339,47 @@ def verified_logout(public, uid, token):
     return neg.http(neg.BASE + "/auth/v1/logout?scope=global", headers, method="POST")
 
 
+def cleanup_operation(failures, label, operation, *, readback=False):
+    try:
+        status, body = operation()
+        if readback:
+            require(status == 200 and body == [], "QA_SMOKE_CLEANUP_READBACK_FAILED")
+        else:
+            require(status in (200, 204), "QA_SMOKE_CLEANUP_OPERATION_FAILED")
+        return True
+    except Exception:
+        failures.append(label)
+        print("QA_SMOKE_CLEANUP_OPERATION_FAILED:" + label, flush=True)
+        return False
+
+
 def cleanup(db_env, key, public, run, tokens):
     failures = []
     # Enumeration must succeed: never infer ownership from an unverified ID.
     for row in markers(db_env, run):
         uid = row["id"]
-        # Every operation is independently attempted on this verified identity.
-        # In particular, an expired session must not skip identity removal.
-        operations = [
-            ("profile", lambda: admin_request(key, "DELETE", "/rest/v1/profiles?id=eq." + uid)),
-        ]
+        profile_path = "/rest/v1/profiles?id=eq." + uid
+        user_path = "/rest/v1/users?id=eq." + uid
+        profile_removed = cleanup_operation(
+            failures, "profile", lambda: admin_request(key, "DELETE", profile_path))
         if uid in tokens:
-            operations.append(("logout", lambda: verified_logout(public, uid, tokens[uid])))
-        operations.extend([
-            ("user", lambda: admin_request(key, "DELETE", "/rest/v1/users?id=eq." + uid)),
-            ("auth", lambda: admin_request(key, "DELETE", "/auth/v1/admin/users/" + uid)),
-        ])
-        for label, operation in operations:
-            try:
-                status, _ = operation()
-                require(status in (200, 204), "QA_SMOKE_CLEANUP_OPERATION_FAILED")
-            except Exception:
-                failures.append(label)
-                print("QA_SMOKE_CLEANUP_OPERATION_FAILED:" + label, flush=True)
-    # Attempt preservation readback even after a failed operation.
+            cleanup_operation(failures, "logout", lambda: verified_logout(public, uid, tokens[uid]))
+        user_removed = cleanup_operation(
+            failures, "user", lambda: admin_request(key, "DELETE", user_path))
+        profile_absent = cleanup_operation(
+            failures, "profile_readback", lambda: admin_request(key, "GET", profile_path + "&select=id"),
+            readback=True)
+        user_absent = cleanup_operation(
+            failures, "user_readback", lambda: admin_request(key, "GET", user_path + "&select=id"),
+            readback=True)
+        # Retain the Auth marker if either public row might remain. A subsequent
+        # scoped cleanup can retry it without guessing the identity's ownership.
+        if profile_removed and user_removed and profile_absent and user_absent:
+            cleanup_operation(failures, "auth", lambda: admin_request(
+                key, "DELETE", "/auth/v1/admin/users/" + uid))
+        else:
+            failures.append("auth_marker_retained")
+            print("QA_SMOKE_AUTH_MARKER_RETAINED", flush=True)
     remaining = markers(db_env, run)
     neg.scope(db_env)
     require(neg.snapshot(db_env) == neg.BASELINE, "QA_SMOKE_PRESERVATION_FAILED")
@@ -385,11 +403,9 @@ def execute(db_env):
     require(phase in ("prepare", "finalize"), "QA_SMOKE_PHASE_INVALID")
     context(env, live_main=phase != "finalize")
     run = run_id(env)
-    public = neg.public_key()
-    key = service_key(env)
     if phase == "finalize":
         require(env["QA_AUTHORIZATION"] == AUTH, "QA_SMOKE_FINALIZE_SCOPE")
-        finalize(db_env, key, public, run, env)
+        finalize(db_env, run, env)
         return
     if env["QA_AUTHORIZATION"] == RECOVERY:
         review(env, 120)
@@ -402,10 +418,12 @@ def execute(db_env):
         try:
             revoke(values)
         finally:
-            cleanup(db_env, key, public, run, {})
+            cleanup(db_env, service_key(env), neg.public_key(), run, {})
         held_inventory()
         print("QA_SMOKE_RECOVERY_PRESERVATION_PASS", flush=True)
         return
+    public = neg.public_key()
+    key = service_key(env)
     require(env.get("GENIE_QA_SYNTHETIC_SMOKE_APPROVED") == "true", "QA_SMOKE_PROVIDER_NOT_APPROVED")
     expiry = review(env, 2100)
     neg.scope(db_env)
@@ -495,7 +513,7 @@ def bound_record(record, run, env, field):
     return record[field]
 
 
-def finalize(db_env, key, public, run, env):
+def finalize(db_env, run, env):
     private = state.directory(env)
     if not private.exists():
         require(env.get("QA_SMOKE_PROBE_OUTCOME") != "success",
@@ -523,7 +541,7 @@ def finalize(db_env, key, public, run, env):
                     "QA_SMOKE_ACTIVE_SECRET_DRIFT")
             require(hmac.compare_digest(inventory_digest(active_inventory(original, values)),
                                         active_sha), "QA_SMOKE_ACTIVE_INVENTORY_DRIFT")
-            check_isolation(public, sessions)
+            check_isolation(neg.public_key(), sessions)
             rows = ledger(db_env)
             require(len(rows) == 1 and rows[0]["run_id"] == run and
                     rows[0]["reserved_mask"] == 63, "QA_SMOKE_SIX_SLOT_MASK_NOT_COMPLETE")
@@ -534,7 +552,7 @@ def finalize(db_env, key, public, run, env):
             try:
                 revoke(recover_values(db_env, run))
             finally:
-                cleanup(db_env, key, public, run, tokens)
+                cleanup(db_env, service_key(env), neg.public_key(), run, tokens)
             require(hmac.compare_digest(inventory_digest(held_inventory()), held_sha),
                     "QA_SMOKE_FINAL_SECRET_DRIFT")
         finally:
