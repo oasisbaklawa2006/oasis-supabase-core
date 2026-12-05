@@ -56,7 +56,7 @@ jobs:
       - name: Verify atomic budget and role boundary on local PostgreSQL
         run: bash scripts/genie-qa/test_parser_budget_local.sh
   fixture-plan:
-    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'qa/genie-bounded-parser-budget-candidate' || github.head_ref == 'qa/genie-v2-disposable-smoke-lifecycle' || github.head_ref == 'fix/qa-smoke-secret-version-recycles')
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'qa/genie-bounded-parser-budget-candidate' || github.head_ref == 'qa/genie-v2-disposable-smoke-lifecycle' || github.head_ref == 'fix/qa-smoke-secret-version-recycles' || github.head_ref == 'fix/qa-parser-audio-certification')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

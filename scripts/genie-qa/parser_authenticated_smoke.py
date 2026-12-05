@@ -20,6 +20,16 @@ MEDIA = (("order.png", "image", "image/png"),
          ("order.wav", "audio", "audio/wav"),
          ("xlsxwriter_formulas.xlsx", "document", MIME_XLSX))
 EXPECTED_XLSX = [("kaju katli", 4, "kg"), ("बादाम बकलावा", 1.5, "kg")]
+# The reviewed WAV says "kilograms"; the text/image/PDF fixture says "kg".
+# This oracle accepts that exact unit equivalence, never quantity conversion,
+# product-name aliases, transliteration or fuzzy matching.
+UNIT_ALIASES = {"kg": "kg", "kilogram": "kg", "kilograms": "kg"}
+SYNTHETIC_LABELS = {"text_a", "text_b", *(row[0] for row in MEDIA)}
+
+
+def canonical_unit(value):
+    value = value.strip().casefold()
+    return UNIT_ALIASES.get(value, value)
 
 
 def headers(key, token=None):
@@ -60,8 +70,27 @@ def canonical_lines(lines):
                 "INVALID_RESULT_QUANTITY")
         name, unit = line["productName"], line["uom"]
         require(isinstance(name, str) and isinstance(unit, str), "INVALID_RESULT_TEXT")
-        normalized.append((name.strip().casefold(), quantity, unit.strip().casefold()))
+        normalized.append((name.strip().casefold(), quantity, canonical_unit(unit)))
     return sorted(normalized)
+
+
+def verify_expected_lines(lines, expected_lines, label):
+    actual = canonical_lines(lines)
+    expected = sorted((name.strip().casefold(), quantity, canonical_unit(unit))
+                      for name, quantity, unit in expected_lines)
+    if actual != expected and label in SYNTHETIC_LABELS:
+        # Bounded diagnostic metadata only. Never print names, quantities,
+        # provider bodies, evidence, credentials or a buyer's returned text.
+        fields = ("product", "quantity", "unit")
+        mismatch = [name for index, name in enumerate(fields)
+                    if sorted(row[index] for row in actual) != sorted(row[index] for row in expected)]
+        if len(actual) != len(expected):
+            mismatch.append("count")
+        if not mismatch:
+            mismatch.append("association")
+        print("QA_SYNTHETIC_LINES_MISMATCH:" + label + ":" + ",".join(mismatch) +
+              ":actual_count=" + str(len(actual)) + ":expected_count=" + str(len(expected)), flush=True)
+    require(actual == expected, "UNEXPECTED_LINES:" + label)
 
 
 def verify_response(status, body, expected_status, expected_lines, label):
@@ -94,8 +123,7 @@ def verify_response(status, body, expected_status, expected_lines, label):
                     "PARSER_VALIDATION_NOT_PROVEN:" + label)
     else:
         require(body.get("ok") is True, "INVALID_RESULT:" + label)
-        require(canonical_lines(body.get("lines")) == sorted(expected_lines),
-                "UNEXPECTED_LINES:" + label)
+        verify_expected_lines(body.get("lines"), expected_lines, label)
 
 
 MAX_QA_REQUEST_BYTES = 1_500_000
