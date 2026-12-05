@@ -302,26 +302,36 @@ def revoke(values):
 
 
 def cleanup(db_env, key, public, run, tokens):
-    failures = False
+    failures = []
+    # Enumeration must succeed: never infer ownership from an unverified ID.
     for row in markers(db_env, run):
         uid = row["id"]
-        try:
-            # Authority removal first. No deletion of existing user/session rows.
-            status, _ = admin_request(key, "DELETE", "/rest/v1/profiles?id=eq." + uid)
-            require(status in (200, 204), "QA_SMOKE_PROFILE_CLEANUP")
-            if uid in tokens:
-                status, _ = neg.http(neg.BASE + "/auth/v1/logout?scope=global",
-                                     smoke.headers(public, tokens[uid]), method="POST")
-                require(status in (200, 204), "QA_SMOKE_LOGOUT_FAILED")
-            status, _ = admin_request(key, "DELETE", "/rest/v1/users?id=eq." + uid)
-            require(status in (200, 204), "QA_SMOKE_USER_CLEANUP")
-            status, _ = admin_request(key, "DELETE", "/auth/v1/admin/users/" + uid)
-            require(status in (200, 204), "QA_SMOKE_AUTH_CLEANUP")
-        except Exception:
-            failures = True
-    require(not failures and not markers(db_env, run), "QA_SMOKE_CLEANUP_REQUIRED")
+        # Every operation is independently attempted on this verified identity.
+        # In particular, an expired session must not skip identity removal.
+        operations = [
+            ("profile", lambda: admin_request(key, "DELETE", "/rest/v1/profiles?id=eq." + uid)),
+        ]
+        if uid in tokens:
+            operations.append(("logout", lambda: neg.http(
+                neg.BASE + "/auth/v1/logout?scope=global",
+                smoke.headers(public, tokens[uid]), method="POST")))
+        operations.extend([
+            ("user", lambda: admin_request(key, "DELETE", "/rest/v1/users?id=eq." + uid)),
+            ("auth", lambda: admin_request(key, "DELETE", "/auth/v1/admin/users/" + uid)),
+        ])
+        for label, operation in operations:
+            try:
+                status, _ = operation()
+                require(status in (200, 204), "QA_SMOKE_CLEANUP_OPERATION_FAILED")
+            except Exception:
+                failures.append(label)
+                print("QA_SMOKE_CLEANUP_OPERATION_FAILED:" + label, flush=True)
+    # Attempt preservation readback even after a failed operation.
+    remaining = markers(db_env, run)
     neg.scope(db_env)
     require(neg.snapshot(db_env) == neg.BASELINE, "QA_SMOKE_PRESERVATION_FAILED")
+    require(not failures and not remaining, "QA_SMOKE_CLEANUP_REQUIRED")
+
 
 
 def recover_values(db_env, run):
