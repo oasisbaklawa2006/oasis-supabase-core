@@ -22,7 +22,7 @@ local_src=$(mktemp -d)
 chmod 755 "$local_src"
 trap 'rm -rf "$local_src"; sudo -u postgres dropdb "$db"' EXIT
 mkdir -p "$local_src/scripts/genie-qa"
-cp scripts/genie-qa/{parser_budget_upgrade.py,parser_release_inventory.py,negative_http_transport.py,verify_qa_target.py,parser_budget_candidate.sql,forward_preservation.sql} "$local_src/scripts/genie-qa/"
+cp scripts/genie-qa/{parser_budget_upgrade.py,parser_release_inventory.py,parser_window.py,negative_http_transport.py,verify_qa_target.py,parser_budget_candidate.sql,forward_preservation.sql} "$local_src/scripts/genie-qa/"
 sudo -u postgres /usr/bin/python3 - "$local_src/scripts/genie-qa" <<'PY'
 import sys
 import psycopg2
