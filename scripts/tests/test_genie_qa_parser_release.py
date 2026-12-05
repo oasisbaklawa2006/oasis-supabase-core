@@ -93,18 +93,53 @@ class ParserReleaseTests(unittest.TestCase):
     def test_cleanup_attempts_later_operations_after_individual_failure(self):
         uid = "00000000-0000-4000-8000-000000000002"
         run = "00000000-0000-4000-8000-000000000001"
-        with patch.object(lifecycle, "markers", side_effect=[[{"id": uid}], []]), patch.object(
-                lifecycle, "admin_request", side_effect=[Denied("synthetic profile failure"), (204, None), (204, None)]) as admin, patch.object(
-                lifecycle, "verified_logout", side_effect=Denied("synthetic logout failure")) as logout, patch.object(
-                transport, "scope") as scope, patch.object(transport, "snapshot", return_value=transport.BASELINE) as snapshot:
-            with self.assertRaisesRegex(Denied, "QA_SMOKE_CLEANUP_REQUIRED"):
-                lifecycle.cleanup({}, "synthetic", "synthetic", run, {uid: "synthetic-token"})
-            self.assertEqual([call.args[2] for call in admin.call_args_list],
-                             ["/rest/v1/profiles?id=eq." + uid,
-                              "/rest/v1/users?id=eq." + uid, "/auth/v1/admin/users/" + uid])
-            logout.assert_called_once()
-            scope.assert_called_once()
-            snapshot.assert_called_once()
+        marker = {"id": uid}
+        for failed in ("profile", "user", "profile_readback", "user_readback"):
+            with self.subTest(failed=failed):
+                responses = [(204, None), (204, None), (200, []), (200, [])]
+                responses[("profile", "user", "profile_readback", "user_readback").index(failed)] = Denied("synthetic failure")
+                with patch.object(lifecycle, "markers", side_effect=[[marker], [marker]]), patch.object(
+                        lifecycle, "admin_request", side_effect=responses) as admin, patch.object(
+                        lifecycle, "verified_logout", side_effect=Denied("synthetic logout failure")) as logout, patch.object(
+                        transport, "scope") as scope, patch.object(transport, "snapshot", return_value=transport.BASELINE) as snapshot:
+                    with self.assertRaisesRegex(Denied, "QA_SMOKE_CLEANUP_REQUIRED"):
+                        lifecycle.cleanup({}, "synthetic", "synthetic", run, {uid: "synthetic-token"})
+                    self.assertEqual([call.args[2] for call in admin.call_args_list],
+                                     ["/rest/v1/profiles?id=eq." + uid,
+                                      "/rest/v1/users?id=eq." + uid,
+                                      "/rest/v1/profiles?id=eq." + uid + "&select=id",
+                                      "/rest/v1/users?id=eq." + uid + "&select=id"])
+                    logout.assert_called_once()
+                    scope.assert_called_once()
+                    snapshot.assert_called_once()
+
+    def test_cleanup_removes_auth_only_after_empty_public_readbacks(self):
+        uid = "00000000-0000-4000-8000-000000000002"
+        run = "00000000-0000-4000-8000-000000000001"
+        for body, should_delete in (([], True), ([{"id": uid}], False)):
+            with self.subTest(should_delete=should_delete), patch.object(
+                    lifecycle, "markers", side_effect=[[{"id": uid}], [] if should_delete else [{"id": uid}]]), patch.object(
+                    lifecycle, "admin_request", side_effect=[(204, None), (204, None), (200, []), (200, body), (204, None)]) as admin, patch.object(
+                    transport, "scope"), patch.object(transport, "snapshot", return_value=transport.BASELINE):
+                if should_delete:
+                    lifecycle.cleanup({}, "synthetic", "synthetic", run, {})
+                    self.assertEqual(admin.call_args.args[2], "/auth/v1/admin/users/" + uid)
+                else:
+                    with self.assertRaises(Denied):
+                        lifecycle.cleanup({}, "synthetic", "synthetic", run, {})
+                    self.assertEqual(admin.call_count, 4)
+
+    def test_session_window_reserves_finalize_time(self):
+        expiry = "2026-12-05T11:30:00Z"
+        boundary = lifecycle.utc(expiry) + dt.timedelta(seconds=lifecycle.FINALIZE_MARGIN)
+        later = boundary + dt.timedelta(seconds=1)
+        lifecycle.require_session_window([later] * 3, expiry)
+        for invalid in ([later, later, boundary], [later, later], [later, later, boundary - dt.timedelta(seconds=1)]):
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_SESSION_WINDOW_TOO_SHORT"):
+                lifecycle.require_session_window(invalid, expiry)
+        with self.assertRaisesRegex(Denied, "QA_SMOKE_EXPIRY_INVALID"):
+            lifecycle.utc("2026-02-30T11:30:00Z")
+
 
     def test_verified_logout_never_revokes_a_different_identity(self):
         uid = "00000000-0000-4000-8000-000000000002"
@@ -131,9 +166,29 @@ class ParserReleaseTests(unittest.TestCase):
                     lifecycle, "revoke") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
                     lifecycle, "held_inventory", return_value=held), patch.object(transport, "assert_exact_main"):
                 with self.assertRaisesRegex(Denied, "QA_SMOKE_PROBE_NOT_CERTIFIED"):
-                    lifecycle.finalize({}, "synthetic", "synthetic", run, env)
+                    with patch.object(lifecycle, "service_key", return_value="synthetic"), patch.object(transport, "public_key", return_value="synthetic"):
+                        lifecycle.finalize({}, run, env)
                 revoke.assert_called_once_with(values)
                 cleanup.assert_called_once_with({}, "synthetic", "synthetic", run, {})
+                self.assertFalse(private.exists())
+
+    def test_finalizer_revokes_even_if_service_credential_is_invalid(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"RUNNER_TEMP": tmp, "EXPECTED_SHA": "b" * 40,
+                   "QA_SMOKE_RUN_ID": run, "QA_SMOKE_PROBE_OUTCOME": "failure"}
+            private = state.directory(env)
+            state.create(private)
+            state.write(private, "intent.json", {"run_id": run, "release_sha": env["EXPECTED_SHA"],
+                        "held_sha256": "a" * 64})
+            values = {"synthetic": "own-binding"}
+            with patch.object(lifecycle, "recover_values", return_value=values), patch.object(
+                    lifecycle, "revoke") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
+                    lifecycle, "service_key", side_effect=Denied("QA_SMOKE_SERVICE_KEY_SCOPE")):
+                with self.assertRaisesRegex(Denied, "QA_SMOKE_SERVICE_KEY_SCOPE"):
+                    lifecycle.finalize({}, run, env)
+                revoke.assert_called_once_with(values)
+                cleanup.assert_not_called()
                 self.assertFalse(private.exists())
 
     def test_smoke_lifecycle_exact_binding_and_recovery(self):
