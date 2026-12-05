@@ -32,6 +32,9 @@ PIN = "06a7ce0c-6c54-4198-a915-021d63549a2f:2:87e9df117c7f65172f7a4e484fdc2e9820
 COMPANIES = ("a6150000-0000-4000-8000-000000000001", "a6150000-0000-4000-8000-000000000002", None)
 DRAFTS = ("97cbf42e-9446-4c61-ba42-8d80cbd5bf64", "06815873-f559-4fae-b77b-79ed5434d37d")
 SLOTS = ("a", "b", "denied")
+FINALIZE_MARGIN = 600
+PRESEED_MARGIN = 1280
+HANDOFF_MARGIN = 1090
 NAMES = ("GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID")
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 MARKERS = """SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'email',email,
@@ -51,7 +54,10 @@ def now():
 def utc(value):
     require(isinstance(value, str) and re.fullmatch(
         r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value), "QA_SMOKE_EXPIRY_INVALID")
-    return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    try:
+        return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        raise Denied("QA_SMOKE_EXPIRY_INVALID") from None
 
 
 def context(env, *, live_main=True):
@@ -233,6 +239,7 @@ def provision(db_env, key, public, run, slot, company, tokens):
                                    "is_approved": True, "company_id": company, "price_tier": "B2B",
                                    "email": email})
         require(status in (200, 201, 204), "QA_SMOKE_PROFILE_FAILED")
+    issued_before = now()
     status, session = neg.http(neg.BASE + "/auth/v1/token?grant_type=password",
                               {"apikey": public}, {"email": email, "password": password}, method="POST")
     require(status == 200 and isinstance(session, dict) and
@@ -242,7 +249,18 @@ def provision(db_env, key, public, run, slot, company, tokens):
     token = session["access_token"]
     tokens[uid] = token
     require(smoke.identity(public, token) == (uid, company), "QA_SMOKE_AUTHORITY_DRIFT")
-    return uid, token
+    absolute_expiry = issued_before + dt.timedelta(seconds=session["expires_in"])
+    if "expires_at" in session:
+        require(type(session["expires_at"]) is int and session["expires_at"] > 0,
+                "QA_SMOKE_SESSION_EXPIRY_INVALID")
+        absolute_expiry = min(absolute_expiry, dt.datetime.fromtimestamp(
+            session["expires_at"], tz=dt.timezone.utc))
+    return uid, token, absolute_expiry
+
+
+def require_session_window(expiries, expires):
+    require(len(expiries) == 3 and all(value > utc(expires) + dt.timedelta(seconds=FINALIZE_MARGIN)
+                                      for value in expiries), "QA_SMOKE_SESSION_WINDOW_TOO_SHORT")
 
 
 def check_isolation(public, identities):
@@ -389,7 +407,7 @@ def execute(db_env):
         print("QA_SMOKE_RECOVERY_PRESERVATION_PASS", flush=True)
         return
     require(env.get("GENIE_QA_SYNTHETIC_SMOKE_APPROVED") == "true", "QA_SMOKE_PROVIDER_NOT_APPROVED")
-    expiry = review(env, 1800)
+    expiry = review(env, 2100)
     neg.scope(db_env)
     require(neg.snapshot(db_env) == neg.BASELINE and not markers(db_env, run)
             and not ledger(db_env), "QA_SMOKE_BASELINE_CHANGED_OR_LEDGER_SPENT")
@@ -397,9 +415,6 @@ def execute(db_env):
     budget.validate_after(json.loads(neg.db(budget.SCHEMA_AFTER, db_env)), budget.source_sql()[2])
     fixture_dir = Path(env["QA_SYNTHETIC_FIXTURE_DIR"])
     digests = smoke.approved_request_digests(fixture_dir, env["QA_APPROVED_MANIFEST_SHA256"])
-    # Leave time for mandatory cleanup; no extension or rerun of a consumed row.
-    expires = min(expiry - dt.timedelta(minutes=5), now() + dt.timedelta(minutes=23))
-    expires = expires.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
     private = state.directory(env)
     state.create(private)
     state.write(private, "intent.json", {
@@ -413,16 +428,23 @@ def execute(db_env):
     try:
         ids = []
         sessions = []
+        session_expiries = []
         for slot, company in zip(SLOTS, COMPANIES, strict=True):
             neg.assert_exact_main()
             review(env, 1500)
             attempted_create = True
-            uid, token = provision(db_env, key, public, run, slot, company, tokens)
+            uid, token, session_expiry = provision(db_env, key, public, run, slot, company, tokens)
             ids.append(uid)
             sessions.append((uid, token))
+            session_expiries.append(session_expiry)
         require(len(set(ids)) == 3, "QA_SMOKE_IDENTITY_COLLISION")
         check_isolation(public, sessions)
-        require((utc(expires)-now()).total_seconds() >= 1200, "QA_SMOKE_WINDOW_TOO_SHORT")
+        # Choose the one-shot window only after provisioning; reserve finalization
+        # time within the original approval, and verify all session lifetimes.
+        expires = min(expiry - dt.timedelta(seconds=FINALIZE_MARGIN), now() + dt.timedelta(minutes=23))
+        expires = expires.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+        require_session_window(session_expiries, expires)
+        require((utc(expires)-now()).total_seconds() >= PRESEED_MARGIN, "QA_SMOKE_WINDOW_TOO_SHORT")
         state.write(private, "sessions.json", {
             "run_id": run, "release_sha": env["EXPECTED_SHA"],
             "expires_at": expires, "sessions": sessions,
@@ -440,7 +462,7 @@ def execute(db_env):
         require(secrets_map() == original_secrets, "QA_SMOKE_SECRET_DRIFT")
         mutate_secrets("POST", [{"name": name, "value": values[name]} for name in NAMES])
         active_before = active_inventory(original_secrets, values)
-        require((utc(expires)-now()).total_seconds() >= 1030, "QA_SMOKE_WINDOW_TOO_SHORT")
+        require((utc(expires)-now()).total_seconds() >= HANDOFF_MARGIN, "QA_SMOKE_WINDOW_TOO_SHORT")
         state.write(private, "active.json", {
             "run_id": run, "release_sha": env["EXPECTED_SHA"],
             "snapshot_sha256": inventory_digest(active_before),
@@ -519,6 +541,8 @@ def finalize(db_env, key, public, run, env):
             state.remove(private)
     neg.assert_exact_main()
     require(certified, "QA_SMOKE_PROBE_NOT_CERTIFIED")
+    approval_expiry = review(env, 1)
+    require(now() < approval_expiry, "QA_SMOKE_FINALIZE_APPROVAL_EXPIRED")
     print("QA_SMOKE_LIFECYCLE_PASS; all 17 protected fingerprints unchanged", flush=True)
 
 
