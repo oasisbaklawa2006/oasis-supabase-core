@@ -6,9 +6,34 @@ on:
         description: Exact reviewed current Core main SHA
         required: true
         type: string
+      authorization:
+        description: AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE or AUTHORIZE-GENIE-QA-SMOKE-CLEANUP
+        required: true
+        type: string
+      run_id:
+        description: Independently reviewed unique UUID; use original UUID for cleanup only
+        required: true
+        type: string
+      negative_run_id:
+        description: Successful exact-main held-v2 negative HTTP run (blank for cleanup)
+        required: false
+        type: string
+      revocation_record_run_id:
+        description: Cleanup only, optional. Original smoke run ID that uploaded the revocation digest record
+        required: false
+        type: string
+      revocation_record_artifact_id:
+        description: Cleanup only, optional. Artifact ID of that run's genie-qa-smoke-revocation record
+        required: false
+        type: string
+      independent_review_comment_id:
+        description: Fresh unedited independent Core 495 approval of this run and writer freeze
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
+  issues: read
 concurrency:
   group: genie-qa-msg91-edge-commission
   cancel-in-progress: false
@@ -16,36 +41,76 @@ jobs:
   smoke:
     if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 50
     environment: genie-qa-bootstrap
     env:
-      RELEASE_SHA: ${{ inputs.release_sha }}
+      EXPECTED_SHA: ${{ inputs.release_sha }}
+      QA_AUTHORIZATION: ${{ inputs.authorization }}
+      QA_SMOKE_RUN_ID: ${{ inputs.run_id }}
+      QA_NEGATIVE_RUN: ${{ inputs.negative_run_id }}
+      QA_SMOKE_REVIEW_COMMENT: ${{ inputs.independent_review_comment_id }}
+      QA_RECORD_RUN: ${{ inputs.revocation_record_run_id }}
+      QA_RECORD_ARTIFACT: ${{ inputs.revocation_record_artifact_id }}
+      QA_FIXTURE_RUN: ${{ vars.GENIE_QA_SMOKE_FIXTURE_RUN_ID }}
+      QA_FIXTURE_ARTIFACT: ${{ vars.GENIE_QA_SMOKE_FIXTURE_ARTIFACT_ID }}
+      QA_APPROVED_MANIFEST_SHA256: ${{ vars.GENIE_QA_SMOKE_MANIFEST_SHA256 }}
+      GENIE_QA_SYNTHETIC_SMOKE_APPROVED: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
       APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+      QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+      QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
     steps:
-      - name: Verify exact main and reviewed fixture artifact
+      - name: Record protected job start
+        run: |
+          set -euo pipefail
+          date +%s > "$RUNNER_TEMP/parser-smoke-job-start"
+      - name: Verify exact main, negative evidence and independent fixture selection
         env:
           GH_TOKEN: ${{ github.token }}
-          FIXTURE_RUN: ${{ vars.GENIE_QA_SMOKE_FIXTURE_RUN_ID }}
-          FIXTURE_ARTIFACT: ${{ vars.GENIE_QA_SMOKE_FIXTURE_ARTIFACT_ID }}
-          MANIFEST_HASH: ${{ vars.GENIE_QA_SMOKE_MANIFEST_SHA256 }}
-          SMOKE_APPROVAL: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = oasisbaklawa2006/oasis-supabase-core
           test "$GITHUB_REF" = refs/heads/main
-          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$GITHUB_SHA" = "$RELEASE_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
-          test "$SMOKE_APPROVAL" = true
-          [[ "$FIXTURE_RUN" =~ ^[1-9][0-9]*$ ]]
-          [[ "$FIXTURE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
-          [[ "$MANIFEST_HASH" =~ ^[0-9a-f]{64}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$FIXTURE_ARTIFACT" | jq -e --argjson run "$FIXTURE_RUN" '.expired==false and .workflow_run.id==$run and .name=="genie-qa-reviewed-synthetic-fixtures" and .size_in_bytes<=5242880' >/dev/null
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$QA_SMOKE_RUN_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          [[ "$QA_SMOKE_REVIEW_COMMENT" =~ ^[1-9][0-9]*$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$EXPECTED_SHA"
+          if [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SMOKE-CLEANUP ]]; then
+            test -z "$QA_NEGATIVE_RUN"
+            if [[ -n "$QA_RECORD_RUN$QA_RECORD_ARTIFACT" ]]; then
+              [[ "$QA_RECORD_RUN" =~ ^[1-9][0-9]*$ ]]
+              [[ "$QA_RECORD_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+              timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_RECORD_ARTIFACT" | jq -e --argjson run "$QA_RECORD_RUN" '.expired==false and .workflow_run.id==$run and (.name|startswith("genie-qa-smoke-revocation-")) and .size_in_bytes<=65536' >/dev/null
+              record_sha=$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RECORD_RUN" | jq -er 'select(.status=="completed" and .path==".github/workflows/genie-qa-parser-smoke.yml" and .head_branch=="main") | .head_sha | select(type=="string" and test("^[0-9a-f]{40}$"))')
+              printf 'QA_SMOKE_REVOCATION_RELEASE_SHA=%s\n' "$record_sha" >> "$GITHUB_ENV"
+            fi
+            exit 0
+          fi
+          test -z "$QA_RECORD_RUN$QA_RECORD_ARTIFACT"
+          test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE
+          test "$GENIE_QA_SYNTHETIC_SMOKE_APPROVED" = true
+          [[ "$QA_NEGATIVE_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$QA_FIXTURE_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$QA_FIXTURE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$QA_APPROVED_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_NEGATIVE_RUN" | jq -e --arg sha "$EXPECTED_SHA" '.head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and .status=="completed" and .conclusion=="success" and .run_attempt==1 and .path==".github/workflows/genie-qa-negative-http.yml"' >/dev/null
+          timeout 60s gh run view "$QA_NEGATIVE_RUN" --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/negative-run.log"
+          grep -Fq 'QA_AUTHENTICATED_DISPOSABLE_PARSER_HOLD: HTTP 401 PASS' "$RUNNER_TEMP/negative-run.log"
+          grep -Fq 'FULL_NEGATIVE_GATE_PASS' "$RUNNER_TEMP/negative-run.log"
+          grep -Fq "QA_APPROVED_PARSER_BUNDLE: $QA_APPROVED_PARSER_BUNDLE" "$RUNNER_TEMP/negative-run.log"
+          rm -f "$RUNNER_TEMP/negative-run.log"
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_FIXTURE_ARTIFACT" | jq -e --argjson run "$QA_FIXTURE_RUN" '.expired==false and .workflow_run.id==$run and .name=="genie-qa-reviewed-synthetic-fixtures" and .size_in_bytes<=5242880' >/dev/null
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_FIXTURE_RUN" | jq -e '.status=="completed" and .conclusion=="success"' >/dev/null
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Retrieve independently approved synthetic fixtures (data only)
+      - name: Install distribution PostgreSQL driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-psycopg2
+      - name: Retrieve independently approved synthetic fixtures
+        if: inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ vars.GENIE_QA_SMOKE_FIXTURE_ARTIFACT_ID }}
@@ -53,59 +118,95 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/reviewed-synthetic-fixtures
           merge-multiple: true
-      - name: Verify approved live bundle before provider calls
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
-          QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
-          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
-          QA_APPROVED_ACCESS_DIGEST: ${{ secrets.GENIE_QA_APPROVED_ACCESS_DIGEST }}
-          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
-          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
-          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
-        run: python3 scripts/genie-qa/parser_release_inventory.py smoke "$RUNNER_TEMP/parser-smoke-before.json"
-      - name: Refresh current main before receiving session credentials
+      - name: Retrieve the original run's revocation digest record for recovery
+        if: inputs.authorization == 'AUTHORIZE-GENIE-QA-SMOKE-CLEANUP' && inputs.revocation_record_artifact_id != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.revocation_record_artifact_id }}
+          run-id: ${{ inputs.revocation_record_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/revocation-record
+          merge-multiple: true
+      - name: Verify exact synthetic request plan without provider calls
+        if: inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE'
+        run: |
+          python3 scripts/genie-qa/parser_request_plan.py "$RUNNER_TEMP/reviewed-synthetic-fixtures" "$QA_APPROVED_MANIFEST_SHA256" > "$RUNNER_TEMP/parser-request-plan.json"
+      - name: Durable intent before any possible write
+        run: |
+          jq -n --arg run "$QA_SMOKE_RUN_ID" --arg sha "$EXPECTED_SHA" --arg mode "$QA_AUTHORIZATION" --arg review "$QA_SMOKE_REVIEW_COMMENT" '{run_id:$run,release_sha:$sha,authorization:$mode,review_comment:$review}' > "$RUNNER_TEMP/parser-smoke-intent.json"
+      - name: Upload intent for cancellation recovery
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-smoke-intent-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parser-smoke-intent.json
+          if-no-files-found: error
+      - name: Prepare isolated sessions and immutable ledger or perform authorized recovery
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-          test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
-      - name: Execute bounded authenticated synthetic probes
-        id: probes
-        env:
-          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
-          QA_BUYER_A_JWT: ${{ secrets.GENIE_QA_SMOKE_BUYER_A_JWT }}
-          QA_BUYER_B_JWT: ${{ secrets.GENIE_QA_SMOKE_BUYER_B_JWT }}
-          QA_INELIGIBLE_JWT: ${{ secrets.GENIE_QA_SMOKE_INELIGIBLE_JWT }}
-          QA_APPROVED_MANIFEST_SHA256: ${{ vars.GENIE_QA_SMOKE_MANIFEST_SHA256 }}
-          QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
-          GENIE_QA_SYNTHETIC_SMOKE_APPROVED: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
-        run: |
-          set -euo pipefail
-          test -z "${SUPABASE_ACCESS_TOKEN:-}"
-          test -z "${GH_TOKEN:-}"
-          timeout --kill-after=10s 1100s python3 -u scripts/genie-qa/parser_authenticated_smoke.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
-      - name: Verify same live bundle after probes, even on failure
-        if: always() && steps.probes.outcome != 'skipped'
-        env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
-          QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
-          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
-          QA_APPROVED_ACCESS_DIGEST: ${{ secrets.GENIE_QA_APPROVED_ACCESS_DIGEST }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_SMOKE_SERVICE_ROLE_JWT: ${{ secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT }}
           QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
           QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
           QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
+          QA_SMOKE_PHASE: prepare
+          QA_SMOKE_REVOCATION_RECORD: ${{ inputs.revocation_record_artifact_id != '' && format('{0}/revocation-record/parser-smoke-revocation.json', runner.temp) || '' }}
         run: |
           set -euo pipefail
-          python3 scripts/genie-qa/parser_release_inventory.py smoke "$RUNNER_TEMP/parser-smoke-after.json"
-          cmp "$RUNNER_TEMP/parser-smoke-before.json" "$RUNNER_TEMP/parser-smoke-after.json"
-      - name: Preserve sanitized smoke evidence
+          read -r started < "$RUNNER_TEMP/parser-smoke-job-start"
+          [[ "$started" =~ ^[0-9]{1,12}$ ]]
+          elapsed=$(( $(date +%s) - started ))
+          test "$elapsed" -ge 0
+          test "$elapsed" -le 300
+          timeout --kill-after=120s 600s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
+      - name: Run bounded probes without privileged credentials
+        id: probes
+        if: inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' && steps.prepare.outcome == 'success'
+        env:
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
+        run: |
+          set -euo pipefail
+          timeout --kill-after=10s 1100s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_transport.py | tee -a "$RUNNER_TEMP/parser-smoke-result.txt"
+      - name: Always reconcile own run and remove temporary access and sessions
+        if: always() && inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' && (steps.prepare.outcome == 'success' || steps.prepare.outcome == 'failure' || steps.prepare.outcome == 'cancelled')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_SMOKE_SERVICE_ROLE_JWT: ${{ secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
+          QA_SMOKE_PHASE: finalize
+          QA_SMOKE_PROBE_OUTCOME: ${{ steps.probes.outcome }}
+        run: |
+          set -euo pipefail
+          timeout --kill-after=60s 600s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee -a "$RUNNER_TEMP/parser-smoke-result.txt"
+      - name: Preserve run-bound revocation digest record for separately authorized recovery
+        if: always() && inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-smoke-revocation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parser-smoke-revocation.json
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Preserve sanitized lifecycle evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: genie-qa-parser-smoke-${{ github.sha }}-${{ github.run_attempt }}
+          name: genie-qa-parser-smoke-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/parser-smoke-before.json
-            ${{ runner.temp }}/parser-smoke-after.json
+            ${{ runner.temp }}/parser-smoke-intent.json
+            ${{ runner.temp }}/parser-request-plan.json
             ${{ runner.temp }}/parser-smoke-result.txt
           if-no-files-found: error

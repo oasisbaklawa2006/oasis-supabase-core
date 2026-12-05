@@ -6,7 +6,7 @@ import tempfile
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "genie-qa"))
 import parser_release_inventory as inv
@@ -14,11 +14,527 @@ import parser_authenticated_smoke as smoke
 import parser_preservation as preservation
 import parser_window as window
 import parser_budget_upgrade as upgrade
+import parser_smoke_lifecycle as lifecycle
+import parser_smoke_state as state
+import parser_smoke_transport as phase_transport
 import negative_http_transport as transport
 from negative_http_transport import Denied
 
 
 class ParserReleaseTests(unittest.TestCase):
+    def test_private_smoke_state_rejects_overwrite_and_unsafe_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            private = state.directory({"RUNNER_TEMP": tmp})
+            state.create(private)
+            self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+            record = {"run_id": "synthetic"}
+            state.write(private, "intent.json", record)
+            self.assertEqual(state.read(private, "intent.json"), record)
+            self.assertEqual((private / "intent.json").stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                state.write(private, "intent.json", record)
+            with self.assertRaises(Denied):
+                state.write(private, "../unapproved.json", record)
+            (private / "intent.json").chmod(0o644)
+            with self.assertRaises(Denied):
+                state.read(private, "intent.json")
+            state.remove(private)
+            self.assertFalse(private.exists())
+
+    def test_private_smoke_state_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            private = state.directory({"RUNNER_TEMP": tmp})
+            state.create(private)
+            outside = root / "outside.json"
+            outside.write_text("{}")
+            (private / "sessions.json").symlink_to(outside)
+            with self.assertRaises(OSError):
+                state.read(private, "sessions.json")
+            state.remove(private)
+            self.assertTrue(outside.exists())
+
+    def test_separated_transport_rejects_privileged_env_and_wrong_release(self):
+        sha = "a" * 40
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REPOSITORY": phase_transport.REPO, "GITHUB_REF": "refs/heads/main",
+               "GITHUB_WORKFLOW_REF": phase_transport.WORKFLOW, "EXPECTED_SHA": sha,
+               "GITHUB_SHA": sha, "GITHUB_WORKFLOW_SHA": sha,
+               "QA_AUTHORIZATION": phase_transport.AUTH, "GENIE_QA_SYNTHETIC_SMOKE_APPROVED": "true",
+               "QA_SMOKE_RUN_ID": "00000000-0000-4000-8000-000000000001"}
+        phase_transport.validate_context(env)
+        for name in (*phase_transport.PRIVILEGED, "PGPASSWORD"):
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_PRIVILEGED_ENV_DENIED"):
+                phase_transport.validate_context({**env, name: "synthetic"})
+        with self.assertRaises(Denied):
+            phase_transport.validate_context({**env, "GITHUB_SHA": "b" * 40})
+        with self.assertRaises(Denied):
+            phase_transport.validate_context({**env, "QA_AUTHORIZATION": lifecycle.RECOVERY})
+
+    def test_smoke_session_handoff_exact_scope_and_calendar(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        env = {"QA_SMOKE_RUN_ID": run, "EXPECTED_SHA": "a" * 40}
+        sessions = [["00000000-0000-4000-8000-00000000000" + str(i), "header.payload.signature" + str(i)]
+                    for i in (2, 3, 4)]
+        record = {"run_id": run, "release_sha": env["EXPECTED_SHA"],
+                  "expires_at": "2026-12-05T11:30:00Z", "sessions": sessions}
+        with patch.object(state, "read", return_value=record):
+            actual, expiry = phase_transport.session_data(Path("unused"), env)
+            self.assertEqual(actual, sessions)
+            self.assertEqual(expiry, dt.datetime(2026, 12, 5, 11, 30, tzinfo=dt.timezone.utc))
+        for invalid in ({**record, "run_id": sessions[0][0]},
+                        {**record, "release_sha": "b" * 40},
+                        {**record, "expires_at": "2026-02-30T11:30:00Z"},
+                        {**record, "sessions": [sessions[0]] * 3}):
+            with patch.object(state, "read", return_value=invalid):
+                with self.assertRaises(Denied):
+                    phase_transport.session_data(Path("unused"), env)
+
+    def test_cleanup_attempts_later_operations_after_individual_failure(self):
+        uid = "00000000-0000-4000-8000-000000000002"
+        run = "00000000-0000-4000-8000-000000000001"
+        marker = {"id": uid}
+        for failed in ("profile", "user", "profile_readback", "user_readback"):
+            with self.subTest(failed=failed):
+                responses = [(204, None), (204, None), (200, []), (200, [])]
+                responses[("profile", "user", "profile_readback", "user_readback").index(failed)] = Denied("synthetic failure")
+                with patch.object(lifecycle, "markers", side_effect=[[marker], [marker]]), patch.object(
+                        lifecycle, "admin_request", side_effect=responses) as admin, patch.object(
+                        lifecycle, "verified_logout", side_effect=Denied("synthetic logout failure")) as logout, patch.object(
+                        transport, "scope") as scope, patch.object(transport, "snapshot", return_value=transport.BASELINE) as snapshot:
+                    with self.assertRaisesRegex(Denied, "QA_SMOKE_CLEANUP_REQUIRED"):
+                        lifecycle.cleanup({}, "synthetic", "synthetic", run, {uid: "synthetic-token"})
+                    self.assertEqual([call.args[2] for call in admin.call_args_list],
+                                     ["/rest/v1/profiles?id=eq." + uid,
+                                      "/rest/v1/users?id=eq." + uid,
+                                      "/rest/v1/profiles?id=eq." + uid + "&select=id",
+                                      "/rest/v1/users?id=eq." + uid + "&select=id"])
+                    logout.assert_called_once()
+                    scope.assert_called_once()
+                    snapshot.assert_called_once()
+
+    def test_cleanup_removes_auth_only_after_empty_public_readbacks(self):
+        uid = "00000000-0000-4000-8000-000000000002"
+        run = "00000000-0000-4000-8000-000000000001"
+        for body, should_delete in (([], True), ([{"id": uid}], False)):
+            with self.subTest(should_delete=should_delete), patch.object(
+                    lifecycle, "markers", side_effect=[[{"id": uid}], [] if should_delete else [{"id": uid}]]), patch.object(
+                    lifecycle, "admin_request", side_effect=[(204, None), (204, None), (200, []), (200, body), (204, None)]) as admin, patch.object(
+                    transport, "scope"), patch.object(transport, "snapshot", return_value=transport.BASELINE):
+                if should_delete:
+                    lifecycle.cleanup({}, "synthetic", "synthetic", run, {})
+                    self.assertEqual(admin.call_args.args[2], "/auth/v1/admin/users/" + uid)
+                else:
+                    with self.assertRaises(Denied):
+                        lifecycle.cleanup({}, "synthetic", "synthetic", run, {})
+                    self.assertEqual(admin.call_count, 4)
+
+    def test_session_window_reserves_finalize_time(self):
+        expiry = "2026-12-05T11:30:00Z"
+        boundary = lifecycle.utc(expiry) + dt.timedelta(seconds=lifecycle.FINALIZE_MARGIN)
+        later = boundary + dt.timedelta(seconds=1)
+        lifecycle.require_session_window([later] * 3, expiry)
+        for invalid in ([later, later, boundary], [later, later], [later, later, boundary - dt.timedelta(seconds=1)]):
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_SESSION_WINDOW_TOO_SHORT"):
+                lifecycle.require_session_window(invalid, expiry)
+        with self.assertRaisesRegex(Denied, "QA_SMOKE_EXPIRY_INVALID"):
+            lifecycle.utc("2026-02-30T11:30:00Z")
+
+
+    def test_verified_logout_never_revokes_a_different_identity(self):
+        uid = "00000000-0000-4000-8000-000000000002"
+        with patch.object(transport, "http", return_value=(200, {"id": "foreign"})) as http:
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_LOGOUT_IDENTITY_MISMATCH"):
+                lifecycle.verified_logout("synthetic", uid, "synthetic-token")
+            http.assert_called_once()
+        with patch.object(transport, "http", return_value=(401, {})) as http:
+            self.assertEqual(lifecycle.verified_logout("synthetic", uid, "synthetic-token"), (204, None))
+            http.assert_called_once()
+
+    def test_finalizer_reconciles_failed_probe_and_destroys_local_state(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        held = {"synthetic": "a" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"RUNNER_TEMP": tmp, "EXPECTED_SHA": "b" * 40,
+                   "QA_SMOKE_RUN_ID": run, "QA_SMOKE_PROBE_OUTCOME": "failure"}
+            private = state.directory(env)
+            state.create(private)
+            state.write(private, "intent.json", {"run_id": run, "release_sha": env["EXPECTED_SHA"],
+                        "held_sha256": lifecycle.inventory_digest(held)})
+            values = lifecycle.binding(run, ["00000000-0000-4000-8000-000000000002",
+                                             "00000000-0000-4000-8000-000000000003"],
+                                       "2026-12-05T11:30:00Z")
+            lifecycle.write_revocation_proof(private, run, env, values)
+            with patch.object(lifecycle, "recover_values", side_effect=Denied("synthetic DB outage")) as db, patch.object(
+                    lifecycle, "revoke_expected") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
+                    lifecycle, "held_inventory", return_value=held), patch.object(transport, "assert_exact_main"):
+                with self.assertRaisesRegex(Denied, "QA_SMOKE_PROBE_NOT_CERTIFIED"):
+                    with patch.object(lifecycle, "service_key", return_value="synthetic"), patch.object(transport, "public_key", return_value="synthetic"):
+                        lifecycle.finalize({}, run, env)
+                revoke.assert_called_once_with(lifecycle.value_digests(values))
+                db.assert_not_called()
+                cleanup.assert_called_once_with({}, "synthetic", "synthetic", run, {})
+                self.assertFalse(private.exists())
+
+    def test_finalizer_revokes_even_if_service_credential_is_invalid(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"RUNNER_TEMP": tmp, "EXPECTED_SHA": "b" * 40,
+                   "QA_SMOKE_RUN_ID": run, "QA_SMOKE_PROBE_OUTCOME": "failure"}
+            private = state.directory(env)
+            state.create(private)
+            state.write(private, "intent.json", {"run_id": run, "release_sha": env["EXPECTED_SHA"],
+                        "held_sha256": "a" * 64})
+            values = lifecycle.binding(run, ["00000000-0000-4000-8000-000000000002",
+                                             "00000000-0000-4000-8000-000000000003"],
+                                       "2026-12-05T11:30:00Z")
+            lifecycle.write_revocation_proof(private, run, env, values)
+            with patch.object(lifecycle, "recover_values", side_effect=Denied("synthetic DB outage")) as db, patch.object(
+                    lifecycle, "revoke_expected") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
+                    lifecycle, "service_key", side_effect=Denied("QA_SMOKE_SERVICE_KEY_SCOPE")):
+                with self.assertRaisesRegex(Denied, "QA_SMOKE_SERVICE_KEY_SCOPE"):
+                    lifecycle.finalize({}, run, env)
+                revoke.assert_called_once_with(lifecycle.value_digests(values))
+                db.assert_not_called()
+                cleanup.assert_not_called()
+                self.assertFalse(private.exists())
+
+    def test_seed_commits_only_after_setup_and_deadline_checks(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        expires = "2026-12-05T11:30:00Z"
+        digests = {name: str(index) * 64 for index, name in enumerate(
+            ("text_sha", "png_sha", "pdf_sha", "wav_sha", "xlsx_sha"), 1)}
+        row = {"run_id": run, "reserved_mask": 0, "buyer_a": ids[0], "buyer_b": ids[1],
+               "company_a": lifecycle.COMPANIES[0], "company_b": lifecycle.COMPANIES[1], **digests}
+        for remaining, setup_fails in ((lifecycle.HANDOFF_MARGIN - 1, False),
+                                       (lifecycle.HANDOFF_MARGIN + 1, True),
+                                       (lifecycle.HANDOFF_MARGIN + 1, False)):
+            with self.subTest(remaining=remaining, setup_fails=setup_fails):
+                driver = MagicMock()
+                conn = driver.connect.return_value
+                cur = conn.cursor.return_value.__enter__.return_value
+                cur.fetchone.side_effect = [("postgres", "off"), ({},), ([row],)]
+                cur.rowcount = 1
+                def finish_setup():
+                    conn.commit.assert_not_called()
+                    if setup_fails:
+                        raise Denied("synthetic setup failure")
+                current = lifecycle.utc(expires) - dt.timedelta(seconds=remaining)
+                with patch.dict(sys.modules, {"psycopg2": driver}), patch.dict(os.environ, {}, clear=True), patch.object(
+                        lifecycle, "validate_target"), patch.object(upgrade, "validate_after"), patch.object(
+                        upgrade, "source_sql", return_value=(None, None, None)), patch.object(
+                        transport, "assert_exact_main"), patch.object(lifecycle, "review"), patch.object(
+                        lifecycle, "now", return_value=current):
+                    if setup_fails or remaining < lifecycle.HANDOFF_MARGIN:
+                        with self.assertRaises(Denied):
+                            lifecycle.seed({"PGDATABASE": "synthetic", "PGSSLROOTCERT": "synthetic"},
+                                           run, ids, digests, expires, finish_setup)
+                        conn.commit.assert_not_called()
+                    else:
+                        lifecycle.seed({"PGDATABASE": "synthetic", "PGSSLROOTCERT": "synthetic"},
+                                       run, ids, digests, expires, finish_setup)
+                        conn.commit.assert_called_once()
+                conn.rollback.assert_called_once()
+                conn.close.assert_called_once()
+
+    def test_seed_does_not_commit_when_clock_crosses_handoff_margin_in_successful_setup(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        expires = "2026-12-05T11:30:00Z"
+        digests = {name: str(index) * 64 for index, name in enumerate(
+            ("text_sha", "png_sha", "pdf_sha", "wav_sha", "xlsx_sha"), 1)}
+        row = {"run_id": run, "reserved_mask": 0, "buyer_a": ids[0], "buyer_b": ids[1],
+               "company_a": lifecycle.COMPANIES[0], "company_b": lifecycle.COMPANIES[1], **digests}
+        driver = MagicMock()
+        conn = driver.connect.return_value
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect = [("postgres", "off"), ({},), ([row],)]
+        cur.rowcount = 1
+        clock = {"remaining": lifecycle.HANDOFF_MARGIN + 5}
+        completed = []
+
+        def finish_setup():
+            # Setup succeeds, but the slow calls inside it consume the slack.
+            conn.commit.assert_not_called()
+            clock["remaining"] = lifecycle.HANDOFF_MARGIN - 1
+            completed.append(True)
+
+        def current():
+            return lifecycle.utc(expires) - dt.timedelta(seconds=clock["remaining"])
+
+        self.assertGreater(clock["remaining"], lifecycle.HANDOFF_MARGIN)
+        with patch.dict(sys.modules, {"psycopg2": driver}), patch.dict(os.environ, {}, clear=True), patch.object(
+                lifecycle, "validate_target"), patch.object(upgrade, "validate_after"), patch.object(
+                upgrade, "source_sql", return_value=(None, None, None)), patch.object(
+                transport, "assert_exact_main"), patch.object(lifecycle, "review"), patch.object(
+                lifecycle, "now", side_effect=current):
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_WINDOW_TOO_SHORT_BEFORE_COMMIT"):
+                lifecycle.seed({"PGDATABASE": "synthetic", "PGSSLROOTCERT": "synthetic"},
+                               run, ids, digests, expires, finish_setup)
+        self.assertEqual(completed, [True])
+        conn.commit.assert_not_called()
+        conn.rollback.assert_called_once()
+        conn.close.assert_called_once()
+
+    def test_handoff_budget_is_derived_from_the_transport_gate(self):
+        self.assertEqual(lifecycle.HANDOFF_MARGIN,
+                         phase_transport.PROBE_MIN_SECONDS + phase_transport.DEADLINE_RESERVE
+                         + lifecycle.HANDOFF_DELAY_BUDGET)
+        self.assertEqual(lifecycle.PRESEED_MARGIN, lifecycle.HANDOFF_MARGIN + lifecycle.SETUP_BUDGET)
+        self.assertGreater(lifecycle.HANDOFF_DELAY_BUDGET, 0)
+        # A window opened at the handoff margin is still inside the transport gate.
+        self.assertLessEqual(lifecycle.PRESEED_MARGIN, phase_transport.PROBE_MAX_WINDOW)
+
+    def test_revocation_proof_is_exported_before_activation_without_secret_values(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        env = {"EXPECTED_SHA": "b" * 40}
+        values = lifecycle.binding(run, ids, "2026-12-05T11:30:00Z")
+        with tempfile.TemporaryDirectory() as tmp:
+            private = state.directory({"RUNNER_TEMP": tmp})
+            state.create(private)
+            lifecycle.write_revocation_proof(private, run, env, values)
+            exported = Path(tmp) / state.EXPORT
+            self.assertTrue(exported.is_file())
+            self.assertEqual(exported.stat().st_mode & 0o777, 0o600)
+            record = json.loads(exported.read_text())
+            self.assertEqual(record, {"run_id": run, "release_sha": "b" * 40,
+                                      "digests": lifecycle.value_digests(values)})
+            # The run UUID is a public record field; the access content is not.
+            self.assertNotIn(values[lifecycle.NAMES[0]], exported.read_text())
+            for uid in ids:
+                self.assertNotIn(uid, exported.read_text())
+            self.assertEqual(state.read_record(exported), record)
+            with self.assertRaises(Denied):
+                state.read_record(Path(tmp) / "elsewhere.json")
+
+    def test_finalizer_preserves_revocation_proof_when_revocation_fails(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        held = {"synthetic": "a" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"RUNNER_TEMP": tmp, "EXPECTED_SHA": "b" * 40,
+                   "QA_SMOKE_RUN_ID": run, "QA_SMOKE_PROBE_OUTCOME": "failure"}
+            private = state.directory(env)
+            state.create(private)
+            state.write(private, "intent.json", {"run_id": run, "release_sha": env["EXPECTED_SHA"],
+                        "held_sha256": lifecycle.inventory_digest(held)})
+            values = lifecycle.binding(run, ["00000000-0000-4000-8000-000000000002",
+                                             "00000000-0000-4000-8000-000000000003"],
+                                       "2026-12-05T11:30:00Z")
+            lifecycle.write_revocation_proof(private, run, env, values)
+            with patch.object(lifecycle, "revoke_expected", side_effect=Denied("QA_SMOKE_SECRET_MUTATION_FAILED")), patch.object(
+                    lifecycle, "cleanup") as cleanup, patch.object(
+                    lifecycle, "service_key", return_value="synthetic"), patch.object(
+                    transport, "public_key", return_value="synthetic"):
+                with self.assertRaisesRegex(Denied, "QA_SMOKE_SECRET_MUTATION_FAILED"):
+                    lifecycle.finalize({}, run, env)
+                cleanup.assert_called_once()
+            self.assertEqual(sorted(path.name for path in private.iterdir()), ["revocation.json"])
+            self.assertEqual(lifecycle.local_revocation_proof(private, run, env),
+                             lifecycle.value_digests(values))
+            self.assertTrue((Path(tmp) / state.EXPORT).is_file())
+
+    def test_recovery_reads_exact_record_without_a_ledger_row(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        values = lifecycle.binding(run, ids, "2026-12-05T11:30:00Z")
+        digests = lifecycle.value_digests(values)
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / state.EXPORT
+            record.write_text(json.dumps({"run_id": run, "release_sha": "a" * 40, "digests": digests}))
+            env = {"QA_SMOKE_REVOCATION_RECORD": str(record),
+                   "QA_SMOKE_REVOCATION_RELEASE_SHA": "a" * 40,
+                   "EXPECTED_SHA": "b" * 40}
+            # No committed ledger row: the record alone supplies the proof.
+            with patch.object(lifecycle, "ledger", return_value=[]):
+                self.assertEqual(lifecycle.recovery_expected({}, env, run), digests)
+            # The original workflow SHA is required, even when cleanup uses newer main.
+            for source_sha in ("", env["EXPECTED_SHA"]):
+                with self.subTest(source_sha=source_sha), patch.object(lifecycle, "ledger") as read:
+                    with self.assertRaisesRegex(Denied, "QA_SMOKE_REVOCATION_PROOF_INVALID"):
+                        lifecycle.recovery_expected(
+                            {}, {**env, "QA_SMOKE_REVOCATION_RELEASE_SHA": source_sha}, run)
+                    read.assert_not_called()
+            # A failing ledger read does not block revocation of the exact record.
+            with patch.object(lifecycle, "ledger", side_effect=Denied("synthetic DB outage")):
+                self.assertEqual(lifecycle.recovery_expected({}, env, run), digests)
+            # A ledger row that disagrees with the record is refused.
+            row = {"run_id": run, "buyer_a": ids[1], "buyer_b": ids[0],
+                   "expires_at": "2026-12-05T11:30:00+00:00", "reserved_mask": 0}
+            with patch.object(lifecycle, "ledger", return_value=[row]):
+                with self.assertRaisesRegex(Denied, "QA_SMOKE_REVOCATION_PROOF_MISMATCH"):
+                    lifecycle.recovery_expected({}, env, run)
+            # A record for another run, or a malformed one, is refused.
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_REVOCATION_PROOF_INVALID"):
+                lifecycle.recovery_expected({}, env, ids[0])
+            record.write_text(json.dumps({"run_id": run, "release_sha": "a" * 40,
+                                          "digests": {**digests, lifecycle.NAMES[0]: "z" * 64}}))
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_REVOCATION_PROOF_INVALID"):
+                lifecycle.recovery_expected({}, env, run)
+            # Without a record or ledger row the proof is empty: existing access is foreign.
+            with patch.object(lifecycle, "ledger", return_value=[]):
+                self.assertEqual(lifecycle.recovery_expected({}, {}, run), {})
+            with patch.object(lifecycle, "ledger", side_effect=Denied("synthetic DB outage")):
+                with self.assertRaisesRegex(Denied, "synthetic DB outage"):
+                    lifecycle.recovery_expected({}, {}, run)
+        # Revocation still refuses a current digest that differs from the record.
+        with patch.object(lifecycle, "secrets_map", return_value={lifecycle.NAMES[0]: "f" * 64}), patch.object(
+                lifecycle, "mutate_secrets") as change:
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_FOREIGN_ACCESS"):
+                lifecycle.revoke_expected(digests)
+            change.assert_not_called()
+
+    def test_revocation_proof_rejects_foreign_run_or_release(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        env = {"EXPECTED_SHA": "b" * 40}
+        values = lifecycle.binding(run, ids, "2026-12-05T11:30:00Z")
+        with tempfile.TemporaryDirectory() as tmp:
+            private = state.directory({"RUNNER_TEMP": tmp})
+            state.create(private)
+            lifecycle.write_revocation_proof(private, run, env, values)
+            expected = lifecycle.local_revocation_proof(private, run, env)
+            self.assertEqual(expected, lifecycle.value_digests(values))
+            for foreign_run, foreign_env in ((ids[0], env), (run, {"EXPECTED_SHA": "c" * 40})):
+                with self.assertRaises(Denied):
+                    lifecycle.local_revocation_proof(private, foreign_run, foreign_env)
+            with patch.object(lifecycle, "secrets_map", side_effect=[expected, {}]), patch.object(
+                    lifecycle, "mutate_secrets") as change:
+                lifecycle.revoke_expected(expected)
+                change.assert_called_once_with("DELETE", list(lifecycle.NAMES))
+
+    def test_smoke_lifecycle_exact_binding_and_recovery(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        expiry = "2026-12-05T11:30:00Z"
+        values = lifecycle.binding(run, ids, expiry)
+        self.assertEqual(json.loads(values[lifecycle.NAMES[0]]),
+                         {"users": ids, "expires_at": expiry})
+        self.assertEqual(values[lifecycle.NAMES[1]], run)
+        row = {"run_id": run, "buyer_a": ids[0], "buyer_b": ids[1],
+               "expires_at": "2026-12-05T11:30:00+00:00", "reserved_mask": 63}
+        with patch.object(lifecycle, "ledger", return_value=[row]):
+            self.assertEqual(lifecycle.recover_values({}, run), values)
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_FOREIGN_LEDGER"):
+                lifecycle.recover_values({}, ids[0])
+        with patch.object(lifecycle, "secrets_map", side_effect=[
+                lifecycle.value_digests(values), {}]), patch.object(
+                lifecycle, "mutate_secrets") as change:
+            lifecycle.revoke(values)
+            change.assert_called_once_with("DELETE", list(lifecycle.NAMES))
+        with patch.object(lifecycle, "secrets_map", return_value={
+                lifecycle.NAMES[0]: "f" * 64}), patch.object(
+                lifecycle, "mutate_secrets") as change:
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_FOREIGN_ACCESS"):
+                lifecycle.revoke(values)
+            change.assert_not_called()
+
+    def test_smoke_lifecycle_markers_reject_foreign_and_duplicate_identities(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        uid = "00000000-0000-4000-8000-000000000002"
+        row = {"id": uid, "run": run, "slot": "a",
+               "email": lifecycle.email_for(run, "a")}
+        with patch.object(transport, "db", return_value=json.dumps([row]).encode()):
+            self.assertEqual(lifecycle.markers({}, run), [row])
+        for bad in ([row, row], [{**row, "run": uid}],
+                    [{**row, "email": "original-buyer@example.invalid"}],
+                    [{**row, "slot": "unexpected"}]):
+            with patch.object(transport, "db", return_value=json.dumps(bad).encode()):
+                with self.assertRaises(Denied):
+                    lifecycle.markers({}, run)
+
+    def test_smoke_lifecycle_independent_attestation_exact_bindings(self):
+        current = dt.datetime(2026, 12, 5, 10, 0, tzinfo=dt.timezone.utc)
+        env = {"QA_SMOKE_REVIEW_COMMENT": "123", "QA_WINDOW_APPROVER": "dineshmutrejabackup-cmd",
+               "QA_AUTHORIZATION": lifecycle.AUTH, "EXPECTED_SHA": "a" * 40,
+               "QA_SMOKE_RUN_ID": "00000000-0000-4000-8000-000000000001",
+               "QA_NEGATIVE_RUN": "456", "QA_FIXTURE_RUN": "789", "QA_FIXTURE_ARTIFACT": "101",
+               "QA_APPROVED_MANIFEST_SHA256": "b" * 64}
+        body = "\n".join(["QA-PARSER-EXCLUSIVE-WINDOW", "MAIN-MERGE-FREEZE",
+                          "QA-GENIE-SIX-SLOT-SMOKE-APPROVED", "release_sha=" + env["EXPECTED_SHA"],
+                          "run_id=" + env["QA_SMOKE_RUN_ID"], "negative_run=456",
+                          "fixture_run=789", "fixture_artifact=101",
+                          "manifest_sha256=" + env["QA_APPROVED_MANIFEST_SHA256"],
+                          "provider_cap_inr=100", "gemini_only=true", "synthetic_only=true",
+                          "provider_retention_reviewed=true", "expires_at=2026-12-05T10:45:00Z"])
+        comment = {"user": {"login": "dineshmutrejabackup-cmd"},
+                   "created_at": "2026-12-05T09:59:00Z",
+                   "updated_at": "2026-12-05T09:59:00Z", "body": body}
+        with patch.object(lifecycle, "now", return_value=current), patch.object(
+                upgrade, "read_github_comment", return_value=comment):
+            self.assertEqual(lifecycle.review(env, 1800),
+                             current + dt.timedelta(minutes=45))
+            for alteration in ("provider_cap_inr=1000", "gemini_only=false",
+                               "negative_run=457", "fixture_artifact=102"):
+                key = alteration.split("=")[0]
+                old = comment["body"]
+                comment["body"] = "\n".join(alteration if line.startswith(key+"=") else line
+                                              for line in body.splitlines())
+                with self.assertRaises(Denied):
+                    lifecycle.review(env, 1800)
+                comment["body"] = old
+            comment["body"] = body + "\nnegative_run=999"
+            with self.assertRaises(Denied):
+                lifecycle.review(env, 1800)
+
+    def test_explicit_probe_interface_runs_only_six_positive_slots(self):
+        key = "sb_publishable_synthetic"
+        tokens = ("synthetic-a", "synthetic-b", "synthetic-denied")
+        fixtures = [(name, {"mode": mode, "file_name": name},
+                     smoke.EXPECTED_XLSX if mime == smoke.MIME_XLSX else smoke.EXPECTED)
+                    for name, mode, mime in smoke.MEDIA]
+        with patch.object(smoke, "verified_media", return_value=fixtures), patch.object(
+                smoke, "verify_identities") as identities, patch.object(
+                smoke, "negative_probes") as negatives, patch.object(smoke, "probe") as probe:
+            smoke.run_probes(key, tokens, Path("synthetic-fixtures"),
+                             "a" * 64, approved=True)
+            identities.assert_called_once_with(key, tokens)
+            negatives.assert_called_once_with(key, tokens[0], tokens[2])
+            calls = [entry.args for entry in probe.call_args_list]
+            self.assertEqual([args[1] for args in calls],
+                             ["cross_buyer_media", "text_a", "text_b",
+                              *[name for name, _, _ in fixtures],
+                              "replay_text_a", "replay_text_b"])
+            self.assertEqual([args[4] for args in calls],
+                             [429, 200, 200, 200, 200, 200, 200, 429, 429])
+            self.assertEqual([args[2] for args in calls if args[4] == 200],
+                             [tokens[0], tokens[1], *([tokens[0]] * 4)])
+
+    def test_explicit_probe_interface_stops_before_positive_on_failed_negative(self):
+        key = "sb_publishable_synthetic"
+        tokens = ("synthetic-a", "synthetic-b", "synthetic-denied")
+        with patch.object(smoke, "verified_media", return_value=[]), patch.object(
+                smoke, "verify_identities"), patch.object(
+                smoke, "negative_probes", side_effect=Denied("synthetic denial failed")), patch.object(
+                smoke, "probe") as probe:
+            with self.assertRaises(Denied):
+                smoke.run_probes(key, tokens, Path("synthetic-fixtures"),
+                                 "a" * 64, approved=True)
+            probe.assert_not_called()
+        with patch.object(smoke, "verified_media") as fixtures, patch.object(
+                smoke, "verify_identities") as identities, patch.object(smoke, "probe") as probe:
+            with self.assertRaisesRegex(Denied, "PROVIDER_SMOKE_NOT_APPROVED"):
+                smoke.run_probes(key, tokens, Path("synthetic-fixtures"),
+                                 "a" * 64, approved=False)
+            fixtures.assert_not_called()
+            identities.assert_not_called()
+            probe.assert_not_called()
+
+    def test_smoke_lifecycle_exact_ledger_denials(self):
+        smoke.verify_response(429, {"ok": False, "error": "QA request not authorized"},
+                              429, None, "replay_text_a")
+        for body in ({"ok": False, "error": "provider quota"},
+                     {"ok": False, "error": "QA request not authorized", "lines": []}):
+            with self.assertRaises(Denied):
+                smoke.verify_response(429, body, 429, None, "replay_text_a")
+
     def test_secret_inventory_fail_closed(self):
         inv.validate_secret_names([{"name": "GEMINI_API_KEY"}])
         for rows in ([], [{"name": "GEMINI_API_KEY"}, {"name": "OPENAI_API_KEY"}],
