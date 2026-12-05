@@ -168,6 +168,23 @@ def held_inventory():
     return secrets_map()
 
 
+def active_inventory(original, values):
+    require(secrets_map() == {**original, **value_digests(values)},
+            "QA_SMOKE_ACTIVATION_READBACK")
+    # Reuse the reviewed v2 smoke snapshot rather than weakening the pin,
+    # access digest or provider credential check for generated sessions.
+    name = "QA_APPROVED_ACCESS_DIGEST"
+    previous = os.environ.get(name)
+    try:
+        os.environ[name] = value_digests(values)[NAMES[0]]
+        return inv.smoke_snapshot()
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
+
+
 def mutate_secrets(method, body):
     require((method == "POST" and isinstance(body, list) and
              [item.get("name") for item in body] == list(NAMES)) or
@@ -326,6 +343,11 @@ def execute(db_env):
     key = service_key(env)
     if env["QA_AUTHORIZATION"] == RECOVERY:
         review(env, 120)
+        rows = ledger(db_env)
+        if rows:
+            require(rows[0].get("run_id") == run and
+                    dt.datetime.fromisoformat(rows[0]["expires_at"]) <= now(),
+                    "QA_SMOKE_RECOVERY_REQUIRES_EXPIRED_OWN_WINDOW")
         values = recover_values(db_env, run)
         try:
             revoke(values)
@@ -374,8 +396,7 @@ def execute(db_env):
         neg.assert_exact_main()
         require(secrets_map() == original_secrets, "QA_SMOKE_SECRET_DRIFT")
         mutate_secrets("POST", [{"name": name, "value": values[name]} for name in NAMES])
-        require(secrets_map() == {**original_secrets, **value_digests(values)},
-                "QA_SMOKE_ACTIVATION_READBACK")
+        active_before = active_inventory(original_secrets, values)
         # A child gets only publishable key, temporary JWTs and fixture path.
         # Never expose database, management, GitHub or service-role credentials.
         child = {"QA_PUBLISHABLE_KEY": public, "QA_BUYER_A_JWT": sessions[0][1],
@@ -387,6 +408,8 @@ def execute(db_env):
         subprocess.run(["/usr/bin/python3", "-u", str(neg.ROOT / "scripts/genie-qa/parser_authenticated_smoke.py")],
                        env=child, check=True, timeout=min(1100, remaining))
         check_isolation(public, sessions)
+        require(active_inventory(original_secrets, values) == active_before,
+                "QA_SMOKE_ACTIVE_INVENTORY_DRIFT")
         rows = ledger(db_env)
         require(len(rows) == 1 and rows[0]["run_id"] == run and rows[0]["reserved_mask"] == 63,
                 "QA_SMOKE_SIX_SLOT_MASK_NOT_COMPLETE")
