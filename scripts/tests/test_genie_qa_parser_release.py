@@ -166,7 +166,8 @@ class ParserReleaseTests(unittest.TestCase):
             deadline.write_text("2026-12-05T04:30:00Z\n")
             env = {"QA_JOB_START_FILE": str(start), "QA_WINDOW_DEADLINE_FILE": str(deadline),
                    "QA_AUTHORIZATION": upgrade.AUTHORIZATION, "WINDOW_REFERENCE": "123",
-                   "QA_WINDOW_APPROVER": "reviewer", "RELEASE_SHA": "a"*40, "PRIOR_RUN": "456"}
+                   "QA_WINDOW_APPROVER": "reviewer", "RELEASE_SHA": "a"*40, "PRIOR_RUN": "456",
+                   "GH_TOKEN": "test_token"}
             upgrade.verify_job_clock(env, now, 1200)
             with self.assertRaisesRegex(Denied, "QA_JOB_TIME_INSUFFICIENT"):
                 upgrade.verify_job_clock(env, now + dt.timedelta(seconds=1), 1200)
@@ -178,20 +179,69 @@ class ParserReleaseTests(unittest.TestCase):
                        "body": "QA-PARSER-EXCLUSIVE-WINDOW\nMAIN-MERGE-FREEZE\nrelease_sha="+"a"*40+"\npreflight_run=456\nexpires_at=2026-12-05T04:30:00Z"}
             real_datetime = dt.datetime
             with patch.object(upgrade.dt, "datetime", wraps=real_datetime) as clock, patch.object(
-                    upgrade.subprocess, "check_output", return_value=json.dumps(comment).encode()) as request:
+                    upgrade.http.client, "HTTPSConnection") as connect:
                 clock.now.return_value = now
                 clock.fromisoformat.side_effect = real_datetime.fromisoformat
+                connection = connect.return_value
+                response = connection.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps(comment).encode()
                 upgrade.verify_live_writer(env, 900)
-                self.assertEqual(request.call_count, 1)
+                connect.assert_called_once_with("api.github.com", timeout=30)
+                connection.request.assert_called_once_with(
+                    "GET", "/repos/oasisbaklawa2006/oasis-supabase-core/issues/comments/123",
+                    headers={"Authorization": "Bearer test_token",
+                             "Accept": "application/vnd.github+json",
+                             "User-Agent": "oasis-genie-qa-budget-upgrade",
+                             "X-GitHub-Api-Version": "2022-11-28"},
+                )
+                response.read.assert_called_once_with(1_048_577)
+                connection.close.assert_called_once_with()
                 comment["updated_at"] = "2026-12-05T04:00:00Z"
-                request.return_value = json.dumps(comment).encode()
+                response.read.return_value = json.dumps(comment).encode()
                 with self.assertRaisesRegex(Denied, "WINDOW_EDITED"):
                     upgrade.verify_live_writer(env, 900)
                 comment["updated_at"] = comment["created_at"]
                 comment["body"] = comment["body"].replace("04:30:00Z", "04:31:00Z")
-                request.return_value = json.dumps(comment).encode()
+                response.read.return_value = json.dumps(comment).encode()
                 with self.assertRaisesRegex(Denied, "QA_UPGRADE_WINDOW_CHANGED"):
                     upgrade.verify_live_writer(env, 900)
+
+    def test_budget_live_writer_transport_denials(self):
+        env = {"WINDOW_REFERENCE": "123", "GH_TOKEN": "test_token"}
+        with patch.object(upgrade.http.client, "HTTPSConnection") as connect:
+            for reference in ("", "0", "01", "123/456", "123?x=1", "123\n", "123;id"):
+                with self.subTest(reference=reference), self.assertRaisesRegex(
+                        Denied, "QA_UPGRADE_WINDOW_REFERENCE_INVALID"):
+                    upgrade.verify_live_writer(dict(env, WINDOW_REFERENCE=reference), 900)
+            for token in ("", "token\r\nInjected: value"):
+                with self.subTest(token=token), self.assertRaisesRegex(
+                        Denied, "QA_UPGRADE_WINDOW_TOKEN_REQUIRED"):
+                    upgrade.verify_live_writer(dict(env, GH_TOKEN=token), 900)
+            connect.assert_not_called()
+            connection = connect.return_value
+            response = connection.getresponse.return_value
+            for status in (301, 302, 307, 401, 403, 404, 500):
+                response.status = status
+                response.read.reset_mock()
+                connection.request.reset_mock()
+                connection.close.reset_mock()
+                with self.subTest(status=status), self.assertRaisesRegex(
+                        Denied, "QA_UPGRADE_WINDOW_READ_FAILED"):
+                    upgrade.verify_live_writer(env, 900)
+                connection.request.assert_called_once()
+                response.read.assert_not_called()
+                connection.close.assert_called_once_with()
+            response.status = 200
+            for body in (b"not-json", b"[]", b"x" * 1_048_577):
+                response.read.return_value = body
+                connection.close.reset_mock()
+                with self.assertRaisesRegex(Denied, "QA_UPGRADE_WINDOW_READ_FAILED"):
+                    upgrade.verify_live_writer(env, 900)
+                connection.close.assert_called_once_with()
+            response.read.side_effect = TimeoutError("test_token")
+            with self.assertRaisesRegex(Denied, "^QA_UPGRADE_WINDOW_READ_FAILED$"):
+                upgrade.verify_live_writer(env, 900)
 
     def test_budget_upgrade_literal_sql_and_exact_fingerprint(self):
         from unittest.mock import MagicMock
