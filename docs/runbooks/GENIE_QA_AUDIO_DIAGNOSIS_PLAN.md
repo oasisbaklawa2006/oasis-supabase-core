@@ -59,8 +59,11 @@ with `Synthetic Genie Cashew nine kilograms`. The text oracle expects product
 The request SHA matches the sanitized request-plan artifact and **both live
 retained ledger rows**, so the inspected audio is bound to the failed requests.
 Valid bytes and an unclipped nonzero signal do not prove speech intelligibility.
-A human listening review of the exact audio was requested; its finding remains
-pending. Do not label the recording clear, ambiguous or defective without it.
+The owner listened to this exact recording and reported **all words sound
+clear**, then supplied the transcript `synthetic genie cashew 9 kilograms`.
+That agrees with the intended words. This is an owner listening assessment,
+not an ASR result or evidence of what Gemini returned. There is currently no
+evidence supporting a replacement fixture solely to obtain a passing result.
 
 Run the credential-free inspector against the downloaded approved artifact:
 
@@ -74,6 +77,24 @@ or special files, and symlinks. There is no approval/hash override. Its result
 explicitly reports `certified=false` and requires listening review. It does not
 transcribe, judge pronunciation or call an ASR/model service. Existing smoke
 oracles and runtime code are unchanged. CI exercises it on the pinned artifact.
+
+## Existing-response recovery checked first
+
+Read-only AI Studio inspection in the accessible signed-in account found two
+projects: Gemini Project and Default Gemini Project. Each Logs dashboard
+showed logging Disabled and required billing to expose logs. No failed response
+was accessible there. No logging, billing, sharing, project import or credential
+setting was changed. The exact project owning the protected QA key was not
+identified through this check, so it does not establish that no record could
+exist in another account/project. If the owner can identify a different
+existing QA provider project with retained logs, review that already-recorded
+synthetic request before proposing another call.
+
+Google's [logging documentation](https://aistudio.google.com/docs/logs-datasets)
+describes supported request/response logs and project-level availability; its
+[data policy](https://aistudio.google.com/docs/logs-policy) describes custody
+and retention. Existing storage availability must be observed on the correct
+QA project. This source proposal does not enable storage, billing or sharing.
 
 ## Proposed focused diagnostic, requiring a new Mission Control decision
 
