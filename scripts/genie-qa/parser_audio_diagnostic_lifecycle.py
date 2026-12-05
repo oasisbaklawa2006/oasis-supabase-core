@@ -58,7 +58,7 @@ def held(count):
 
 
 def sentinel_absent(db_env):
-    present = json.loads(neg.db("SELECT EXISTS(SELECT 1 FROM auth.users WHERE id='"+c.POLICY_SENTINEL+"'::uuid)::text",db_env))
+    present = json.loads(neg.db(c.POLICY_SENTINEL_EXISTS,db_env))
     neg.require(present is False,"AUDIO_POLICY_SENTINEL_ASSIGNED")
 
 
