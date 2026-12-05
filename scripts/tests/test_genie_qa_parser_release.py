@@ -253,21 +253,65 @@ class ParserReleaseTests(unittest.TestCase):
     def test_budget_failed_apply_observation_distinguishes_absent_and_installed(self):
         env = {}
         bodies = ["trigger", "rpc"]
-        with patch.object(upgrade, "db", return_value='{"schema":false,"rpc_count":0}') as read:
-            self.assertEqual(upgrade.observe_schema(env, bodies),
-                             {"schema_state": "ABSENT", "schema": False, "rpc_count": 0})
-            read.assert_called_once_with(upgrade.SCHEMA_BEFORE, env)
-        with patch.object(upgrade, "db", side_effect=[
-                '{"schema":true,"rpc_count":1}', '{"actual":"catalog"}']) as read, patch.object(
-                upgrade, "validate_after", return_value={"rows": 0}) as validate:
-            self.assertEqual(upgrade.observe_schema(env, bodies), {"schema_state": "INSTALLED", "rows": 0})
-            self.assertEqual(read.call_count, 2)
-            validate.assert_called_once_with({"actual": "catalog"}, bodies)
-        for partial in ('{"schema":true,"rpc_count":0}', '{"schema":false,"rpc_count":1}'):
-            with patch.object(upgrade, "db", return_value=partial) as read, self.assertRaisesRegex(
-                    Denied, "QA_BUDGET_SCHEMA_PARTIAL_OR_UNKNOWN"):
-                upgrade.observe_schema(env, bodies)
-            read.assert_called_once_with(upgrade.SCHEMA_BEFORE, env)
+        digest = "a" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "schema-observed.json"
+            with patch.object(upgrade, "db", return_value='{"schema":false,"rpc_count":0}') as read:
+                self.assertEqual(upgrade.observe_schema(env, bodies, output, digest),
+                                 {"schema_state": "ABSENT", "schema": False, "rpc_count": 0})
+                read.assert_called_once_with(upgrade.SCHEMA_BEFORE, env)
+            with patch.object(upgrade, "db", side_effect=[
+                    '{"schema":true,"rpc_count":1}', '{"actual":"catalog"}']) as read, patch.object(
+                    upgrade, "validate_after", return_value={"rows": 0}) as validate:
+                self.assertEqual(upgrade.observe_schema(env, bodies, output, digest),
+                                 {"schema_state": "INSTALLED", "rows": 0})
+                self.assertEqual(read.call_count, 2)
+                validate.assert_called_once_with({"actual": "catalog"}, bodies)
+            for partial, schema, count in (
+                    ('{"schema":true,"rpc_count":0}', True, 0),
+                    ('{"schema":false,"rpc_count":1}', False, 1),
+                    ('{"schema":true,"rpc_count":2}', True, 2),
+                    ('{"schema":1,"rpc_count":true}', None, None),
+                    ('{"schema":"private-data","rpc_count":-1,"extra":"private-data"}', None, None),
+                    ('[]', None, None)):
+                output.unlink(missing_ok=True)
+                with self.subTest(partial=partial), patch.object(
+                        upgrade, "db", return_value=partial) as read, self.assertRaisesRegex(
+                        Denied, "QA_BUDGET_SCHEMA_PARTIAL_OR_UNKNOWN"):
+                    upgrade.observe_schema(env, bodies, output, digest)
+                read.assert_called_once_with(upgrade.SCHEMA_BEFORE, env)
+                self.assertEqual(json.loads(output.read_text()), {
+                    "schema_state": "PARTIAL_OR_UNKNOWN", "schema": schema,
+                    "rpc_count": count, "sql_sha256": digest,
+                })
+            with patch.object(upgrade, "db", side_effect=[
+                    '{"schema":true,"rpc_count":1}', Denied("QA_DATABASE_READ_FAILED")]):
+                with self.assertRaisesRegex(Denied, "QA_DATABASE_READ_FAILED"):
+                    upgrade.observe_schema(env, bodies, output, digest)
+                self.assertEqual(json.loads(output.read_text()), {
+                    "schema_state": "PARTIAL_OR_UNKNOWN", "schema": True,
+                    "rpc_count": 1, "sql_sha256": digest,
+                })
+
+    def test_budget_partial_observation_main_does_not_report_pass(self):
+        # Exercise the actual entry-point logic; a rejected catalog must leave
+        # its evidence on disk, never claim a completed preservation snapshot.
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "schema-observed.json"
+            with patch.object(upgrade.sys, "argv", ["upgrade", "schema-observe", str(output)]), patch.dict(
+                    upgrade.os.environ, {"QA_CA_CERT_PEM": "synthetic", "QA_DATABASE_URL": "synthetic"}), patch.object(
+                    upgrade, "validate_context"), patch.object(upgrade, "assert_exact_main"), patch.object(
+                    upgrade, "validate_target"), patch.object(upgrade, "scope"), patch.object(
+                    upgrade, "source_sql", return_value=("", "a" * 64, [])), patch.object(
+                    upgrade, "snapshot", return_value=upgrade.BASELINE), patch.object(
+                    upgrade, "db", return_value='{"schema":true,"rpc_count":0}'), patch("builtins.print") as report:
+                with self.assertRaisesRegex(Denied, "QA_BUDGET_SCHEMA_PARTIAL_OR_UNKNOWN"):
+                    upgrade.main()
+                report.assert_not_called()
+            self.assertEqual(json.loads(output.read_text()), {
+                "schema_state": "PARTIAL_OR_UNKNOWN", "schema": True,
+                "rpc_count": 0, "sql_sha256": "a" * 64,
+            })
 
     def test_budget_live_writer_transport_denials(self):
         env = {"WINDOW_REFERENCE": "123", "GH_TOKEN": "test_token"}
