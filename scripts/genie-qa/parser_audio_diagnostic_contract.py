@@ -25,6 +25,7 @@ START = {
 }
 TAG = "acb98f3a2a2d47118dda32fd48ed1a2ad835e73b981891f1c574bb22b6652469"
 HELD_INVENTORY_SHA = "dab5930c80cf5da916818ec22f13c130de6d735a350ca9027eb8a827c1cf5fbb"
+POLICY_SENTINEL = "00000000-0000-0000-0000-000000000000"
 COMPANY = "a6150000-0000-4000-8000-000000000001"
 BEFORE_CATALOG = old_catalog.AFTER_SHA
 AFTER_CATALOG = "969887f08ba7fdcae014af34f1bf819d633f1bd5bb01aab774c8f1d25f4368b4"
@@ -96,3 +97,13 @@ def canonical(value):
 
 def provider_proof_message(project,nonce):
     return ("CORE495-AUDIO-PROVIDER-PAIRING|"+SHA+"|"+project+"|"+nonce).encode()
+
+
+def access_binding(buyer, expires):
+    # The pinned parser policy requires two UUIDs. Nil is not provisioned and
+    # must be absent from Auth; the reservation RPC still admits only buyer.
+    import re
+    require(isinstance(buyer,str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",buyer)
+            and buyer!=POLICY_SENTINEL,"AUDIO_BUYER_INVALID")
+    return {"GENIE_QA_PARSER_ACCESS":json.dumps({"users":[buyer,POLICY_SENTINEL],"expires_at":expires},
+                sort_keys=True,separators=(",",":")),"GENIE_QA_SMOKE_RUN_ID":RUN}

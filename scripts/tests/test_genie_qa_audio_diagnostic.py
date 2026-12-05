@@ -427,5 +427,56 @@ class DiagnosticTests(unittest.TestCase):
                     revoke.assert_not_called()
 
 
+    def test_policy_uses_only_one_real_buyer_and_rejects_assigned_nil_sentinel(self):
+        buyer="00000000-0000-4000-8000-000000000002"
+        values=c.access_binding(buyer,"2030-01-01T00:19:00Z")
+        self.assertEqual(json.loads(values["GENIE_QA_PARSER_ACCESS"])["users"],[buyer,c.POLICY_SENTINEL])
+        self.assertEqual(values["GENIE_QA_SMOKE_RUN_ID"],c.RUN)
+        with self.assertRaises(neg.Denied):
+            c.access_binding(c.POLICY_SENTINEL,"2030-01-01T00:19:00Z")
+        with patch.object(neg,"db",return_value=b"false"):
+            life.sentinel_absent({})
+        with patch.object(neg,"db",return_value=b"true"),self.assertRaisesRegex(neg.Denied,"SENTINEL_ASSIGNED"):
+            life.sentinel_absent({})
+
+    @unittest.skipUnless(os.name=="posix","runner state requires POSIX")
+    def test_revocation_removes_only_owned_settings_even_when_credential_drift_prevents_acceptance(self):
+        values=c.access_binding("00000000-0000-4000-8000-000000000002","2030-01-01T00:19:00Z")
+        digests=life.shared.value_digests(values)
+        rows=[{"name":name,"value":digest} for name,digest in digests.items()]+[{"name":"GEMINI_API_KEY","value":"e"*64}]
+        with tempfile.TemporaryDirectory() as tmp:
+            env={**self.env("diagnose"),"RUNNER_TEMP":tmp}
+            path=state.directory(env)
+            private_io.create(path)
+            state.write(path,"revocation.json",{"run_id":c.RUN,"release_sha":env["EXPECTED_SHA"],"digests":digests})
+            with patch.object(neg,"management",side_effect=[rows,rows[-1:]]),patch.object(life,"mutate") as mutate,patch.object(
+                    life.inv,"approved_credential",side_effect=neg.Denied("credential drift")) as credential:
+                life.revoke(path,env)
+                mutate.assert_called_once_with("DELETE",list(life.shared.NAMES),path)
+                credential.assert_not_called()
+            with patch.object(neg,"management",return_value=rows[-1:]),patch.object(life.inv,"approved_credential",side_effect=neg.Denied("credential drift")):
+                with self.assertRaises(neg.Denied):
+                    life.secret_map()
+            for changed in ({**digests,life.shared.NAMES[0]:"f"*64},):
+                foreign=[{"name":name,"value":digest} for name,digest in changed.items()]
+                with patch.object(neg,"management",return_value=foreign),patch.object(life,"mutate") as mutate:
+                    with self.assertRaisesRegex(neg.Denied,"FOREIGN_ACCESS"):
+                        life.revoke(path,env)
+                    mutate.assert_not_called()
+
+    def test_every_step_is_bounded_and_diagnose_budget_fits_full_cleanup(self):
+        import yaml
+        root=Path(__file__).resolve().parents[2]
+        workflow=yaml.safe_load((root/c.WORKFLOW_PATH).read_text())
+        job=workflow["jobs"]["diagnostic"]
+        # Worst case includes every diagnosis prefix, activation, probe, full
+        # 600s + kill-grace finalizer, and post-cleanup artifact verification.
+        diagnosis=[0,1,2,3,4,5,7,8,9,10,11,13,14,15,16,17,18,19]
+        minutes=sum(job["steps"][i]["timeout-minutes"] for i in diagnosis)
+        self.assertGreater(job["timeout-minutes"],minutes)
+        self.assertGreaterEqual(job["steps"][16]["timeout-minutes"]*60,660)
+        self.assertNotIn("runner.temp",json.dumps(job["env"]))
+
+
 if __name__=="__main__":
     unittest.main()

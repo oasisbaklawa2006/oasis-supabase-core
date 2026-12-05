@@ -85,7 +85,7 @@ def main():
         cur.execute("RESET ROLE")
         conn.commit()
         for kwargs in ({"run":old.LEGACY_RUN},{"run":old.FOLLOWUP_RUN},{"buyer":B},{"company":CB},
-                       {"digest":"a"*64},{"buyer":None}):
+                       {"digest":"a"*64},{"buyer":None},{"buyer":c.POLICY_SENTINEL}):
             assert reserve(**kwargs) is False
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             winners = list(pool.map(lambda _:reserve(),range(2)))

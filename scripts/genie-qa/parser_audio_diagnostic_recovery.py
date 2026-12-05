@@ -41,7 +41,7 @@ def execute(db_env,env):
             and dt.datetime.fromisoformat(row["expires_at"])<=control.now(),"AUDIO_RECOVERY_REQUIRES_EXPIRED_OWN_ROW")
         expires = dt.datetime.fromisoformat(row["expires_at"]).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         expected = {"run_id":c.RUN,"release_sha":original["head_sha"],
-                    "digests":shared.value_digests(shared.binding(c.RUN,[row["buyer"]],expires))}
+                    "digests":shared.value_digests(c.access_binding(row["buyer"],expires))}
     if env.get("RECOVERY_ARTIFACT"):
         control.artifact(env,env["RECOVERY_ARTIFACT"],env["RECOVERY_RUN"],"genie-qa-audio-revocation-"+env["RECOVERY_RUN"])
         proof = json.loads(c.fixture.read_bounded(Path(env["RUNNER_TEMP"])/"recovery-audio"/"qa-audio-revocation.json",32768))
@@ -59,7 +59,7 @@ def execute(db_env,env):
                 state.write(path,"revocation.json",expected)
                 life.revoke(path,{**env,"EXPECTED_SHA":original["head_sha"]})
             else:
-                neg.require(not set(shared.NAMES).intersection(life.secret_map()),"AUDIO_RECOVERY_DIGEST_PROOF_REQUIRED")
+                neg.require(not set(shared.NAMES).intersection(life.inventory_map()),"AUDIO_RECOVERY_DIGEST_PROOF_REQUIRED")
             revoked=True
         finally:
             shared.cleanup(db_env,shared.service_key(env),neg.public_key(),c.RUN,{})

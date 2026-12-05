@@ -42,7 +42,7 @@ def validate(w):
     job=w["jobs"]["diagnostic"]
     check(set(job)=={"if","environment","runs-on","timeout-minutes","env","steps"})
     check(job["if"]=="github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main' && github.actor == 'oasisbaklawa2006'"
-        and job["environment"]=="genie-qa-bootstrap" and job["runs-on"]=="ubuntu-24.04" and job["timeout-minutes"]==35)
+        and job["environment"]=="genie-qa-bootstrap" and job["runs-on"]=="ubuntu-24.04" and job["timeout-minutes"]==90)
     bindings={"EXPECTED_SHA":"release_sha","QA_AUDIO_MODE":"mode","QA_AUTHORIZATION":"authorization",
         "QA_AUDIO_REVIEW":"independent_review_comment_id","QA_AUDIO_PROVIDER_REVIEW":"provider_review_comment_id",
         "PRIOR_RUN":"approved_preflight_run_id","PRIOR_ARTIFACT":"approved_preflight_artifact_id",
@@ -53,7 +53,7 @@ def validate(w):
         "QA_APPROVED_CREDENTIAL_TAG":"GENIE_QA_APPROVED_CREDENTIAL_TAG","QA_WINDOW_APPROVER":"GENIE_QA_WINDOW_APPROVER",
         "APPROVAL_REFERENCE":"GENIE_QA_GEMINI_APPROVAL_REFERENCE","QA_GEMINI_APPROVAL_REFERENCE":"GENIE_QA_GEMINI_APPROVAL_REFERENCE"}
     check(job["env"]=={**{k:expr("inputs."+v) for k,v in bindings.items()},**{k:expr("vars."+v) for k,v in variables.items()},
-        "QA_SMOKE_RUN_ID":c.RUN,"QA_SYNTHETIC_FIXTURE_DIR":expr("runner.temp")+"/reviewed-audio-fixture"})
+        "QA_SMOKE_RUN_ID":c.RUN})
     steps=job["steps"]
     check(len(steps)==21)
     conditions={4:"inputs.mode != 'recover'",5:"inputs.mode == 'diagnose'",
@@ -65,8 +65,9 @@ def validate(w):
         18:"always() && inputs.mode == 'diagnose' && steps.encrypted.outputs.artifact-id != ''",
         19:"inputs.mode == 'diagnose'",20:"inputs.mode == 'recover'"}
     ids={8:"retention",11:"prepare",13:"revocation",14:"activate",15:"probe",16:"finalize",17:"encrypted"}
+    budgets=[1,3,2,5,2,2,2,1,2,1,2,16,2,2,11,8,11,2,2,2,11]
     for i,s in enumerate(steps):
-        check(set(s)<={"name","id","if","env","run","uses","with"} and s.get("if")==conditions.get(i) and s.get("id")==ids.get(i))
+        check(set(s)<={"name","id","if","env","run","uses","with","timeout-minutes"} and s.get("if")==conditions.get(i) and s.get("id")==ids.get(i) and s.get("timeout-minutes")==budgets[i])
         if i in RUNS:
             check("uses" not in s and hashlib.sha256(s.get("run","").encode()).hexdigest()==RUNS[i])
         else:
@@ -93,12 +94,13 @@ def validate(w):
         "QA_CREDENTIAL_TAG_KEY":expr("secrets.GENIE_QA_CREDENTIAL_TAG_KEY"),
         "QA_SMOKE_SERVICE_ROLE_JWT":expr("secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT"),
         "QA_PUBLISHABLE_KEY":expr("secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY")}
-    expected_env={1:{"GH_TOKEN":expr("github.token")},11:{**privileged,"QA_AUDIO_PHASE":"prepare",
+    fixture_env={"QA_SYNTHETIC_FIXTURE_DIR":expr("runner.temp")+"/reviewed-audio-fixture"}
+    expected_env={1:{"GH_TOKEN":expr("github.token")},11:{**privileged,**fixture_env,"QA_AUDIO_PHASE":"prepare",
         "QA_SMOKE_SERVICE_ROLE_JWT":expr("inputs.mode == 'diagnose' && secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT || ''"),
         "QA_AUDIO_RETENTION_ARTIFACT":expr("steps.retention.outputs.artifact-id")},
-        14:{**privileged,"QA_AUDIO_PHASE":"activate","QA_AUDIO_RETENTION_ARTIFACT":expr("steps.retention.outputs.artifact-id"),
+        14:{**privileged,**fixture_env,"QA_AUDIO_PHASE":"activate","QA_AUDIO_RETENTION_ARTIFACT":expr("steps.retention.outputs.artifact-id"),
             "QA_AUDIO_REVOCATION_ARTIFACT":expr("steps.revocation.outputs.artifact-id")},
-        15:{"QA_PUBLISHABLE_KEY":privileged["QA_PUBLISHABLE_KEY"]},
+        15:{**fixture_env,"QA_PUBLISHABLE_KEY":privileged["QA_PUBLISHABLE_KEY"]},
         16:{**privileged,"QA_AUDIO_PHASE":"finalize","QA_AUDIO_PROBE_OUTCOME":expr("steps.probe.outcome")},
         18:{"GH_TOKEN":expr("github.token"),"QA_AUDIO_OUTPUT_ARTIFACT":expr("steps.encrypted.outputs.artifact-id")},20:privileged}
     check(all(s.get("env",{})==expected_env.get(i,{}) for i,s in enumerate(steps)))

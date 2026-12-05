@@ -26,12 +26,23 @@ def histories(db_env):
     c.history(json.loads(neg.db(c.HISTORY,db_env)))
 
 
-def secret_map():
+def inventory_map():
     rows = neg.management("secrets")
-    inv.validate_secret_names(rows)
+    neg.require(isinstance(rows,list) and all(isinstance(row,dict) and isinstance(row.get("name"),str) for row in rows),
+                "AUDIO_SECRET_INVENTORY_INVALID")
     result = {row["name"]:row.get("value") for row in rows}
-    neg.require(len(result)==len(rows) and all(isinstance(v,str) and len(v)==64
-                and all(x in "0123456789abcdef" for x in v) for v in result.values()), "AUDIO_SECRET_INVENTORY_INVALID")
+    neg.require(len(result)==len(rows) and all(isinstance(result[name],str) and len(result[name])==64
+                and all(x in "0123456789abcdef" for x in result[name]) for name in shared.NAMES if name in result),
+                "AUDIO_SECRET_INVENTORY_INVALID")
+    return result
+
+
+def secret_map():
+    result = inventory_map()
+    rows = [{"name":name,"value":digest} for name,digest in result.items()]
+    inv.validate_secret_names(rows)
+    neg.require(all(isinstance(value,str) and len(value)==64 and all(x in "0123456789abcdef" for x in value)
+                for value in result.values()),"AUDIO_SECRET_INVENTORY_INVALID")
     _,tag = inv.approved_credential(rows)
     neg.require(hmac.compare_digest(tag,c.TAG) and hmac.compare_digest(tag,os.environ.get("QA_APPROVED_CREDENTIAL_TAG","")),
                 "AUDIO_CREDENTIAL_DRIFT")
@@ -46,7 +57,13 @@ def held(count):
     return values
 
 
+def sentinel_absent(db_env):
+    present = json.loads(neg.db("SELECT EXISTS(SELECT 1 FROM auth.users WHERE id='"+c.POLICY_SENTINEL+"'::uuid)::text",db_env))
+    neg.require(present is False,"AUDIO_POLICY_SENTINEL_ASSIGNED")
+
+
 def snapshot(db_env,env):
+    sentinel_absent(db_env)
     neg.scope(db_env)
     neg.require(neg.snapshot(db_env)==neg.BASELINE and not shared.markers(db_env,c.RUN), "AUDIO_BASELINE_DRIFT")
     histories(db_env)
@@ -54,7 +71,7 @@ def snapshot(db_env,env):
     return {**c.binding(env["EXPECTED_SHA"],env["QA_AUDIO_RECIPIENT_SHA"]),
         "catalog_sha256":c.BEFORE_CATALOG,"protected_sha256":neg.BASELINE,"ddl_sha256":c.SQL_SHA,
         "secret_inventory_sha256":shared.inventory_digest(held(0)),
-        "functions":c.functions(neg.function_inventory(),0),"provider_review_comment":env["QA_AUDIO_PROVIDER_REVIEW"],
+        "functions":c.functions(neg.function_inventory(),0),"provider_review_comment":env["QA_AUDIO_PROVIDER_REVIEW"],"policy_sentinel":c.POLICY_SENTINEL,
         **control.custody(env),"retention_hours":24}
 
 
@@ -157,7 +174,7 @@ def revoke(path,env):
     proof = state.read(path,"revocation.json")
     neg.require(set(proof)=={"run_id","release_sha","digests"} and proof["run_id"]==c.RUN
         and proof["release_sha"]==env["EXPECTED_SHA"] and set(proof["digests"])==set(shared.NAMES),"AUDIO_REVOCATION_PROOF_INVALID")
-    values = secret_map()
+    values = inventory_map()
     present = [name for name in shared.NAMES if name in values]
     neg.require(all(isinstance(proof["digests"][name],str) and len(proof["digests"][name])==64
         and hmac.compare_digest(values[name],proof["digests"][name]) for name in present),"AUDIO_FOREIGN_ACCESS_DO_NOT_DELETE")
@@ -165,7 +182,7 @@ def revoke(path,env):
         # Digest-scoped emergency revocation must not be blocked by version
         # drift/uncertain POST metadata. Certification remains fail-closed.
         mutate("DELETE",present,path)
-    neg.require(not set(shared.NAMES).intersection(secret_map()),"AUDIO_ACCESS_REMAINS")
+    neg.require(not set(shared.NAMES).intersection(inventory_map()),"AUDIO_ACCESS_REMAINS")
 
 
 def seed(db_env,env,uid,expires,activate):
@@ -215,7 +232,7 @@ def prepare(db_env,env,before):
     deadline = control.execution(env,1500)
     expires = min(control.now()+dt.timedelta(minutes=19),deadline-dt.timedelta(seconds=120),
                   session_expiry-dt.timedelta(seconds=120)).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
-    values = shared.binding(c.RUN,[uid],expires)
+    values = c.access_binding(uid,expires)
     proof = {"run_id":c.RUN,"release_sha":env["EXPECTED_SHA"],"digests":shared.value_digests(values)}
     state.write(path,"revocation.json",proof)
     state.output(env,"qa-audio-revocation.json",proof)
@@ -235,14 +252,16 @@ def activate_phase(db_env,env):
         "AUDIO_ACTIVE_BUYER_BINDING_INVALID")
     control.artifact(env,env["QA_AUDIO_REVOCATION_ARTIFACT"],env["GITHUB_RUN_ID"],
                      "genie-qa-audio-revocation-"+env["GITHUB_RUN_ID"])
-    values = shared.binding(c.RUN,[session["uid"]],session["expires_at"])
+    values = c.access_binding(session["uid"],session["expires_at"])
     neg.require(state.read(path,"revocation.json")=={"run_id":c.RUN,"release_sha":env["EXPECTED_SHA"],
                 "digests":shared.value_digests(values)},"AUDIO_REVOCATION_PROOF_INVALID")
+    sentinel_absent(db_env)
     original = held(0)
     neg.require(shared.inventory_digest(original)==intent["held_sha256"],"AUDIO_HELD_STATE_DRIFT")
     def activate():
         neg.assert_exact_main()
         control.execution(env,900)
+        sentinel_absent(db_env)
         mutate("POST",values,path)
         neg.require(secret_map()=={**original,**shared.value_digests(values)},"AUDIO_ACTIVATION_READBACK_FAILED")
         c.functions(neg.function_inventory(),1)
@@ -264,7 +283,7 @@ def finalize(db_env,env):
             if (path/"revocation.json").exists():
                 revoke(path,env)
             else:
-                neg.require(not set(shared.NAMES).intersection(secret_map()),"AUDIO_UNPROVEN_ACCESS_REQUIRES_RECONCILIATION")
+                neg.require(not set(shared.NAMES).intersection(inventory_map()),"AUDIO_UNPROVEN_ACCESS_REQUIRES_RECONCILIATION")
             revoked=True
         finally:
             try:

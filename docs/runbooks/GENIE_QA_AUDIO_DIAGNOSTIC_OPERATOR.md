@@ -25,6 +25,17 @@ Track1 acceptance. No hosted mutation or provider call is needed for source test
   JWT flags remain exact. Starting versions are gateway18/OTP26/bridge24/parser8;
   only precisely recorded own setting POST/DELETE events can advance them twice.
   The existing full-smoke pin/configuration is not changed by this implementation.
+- Compatibility with the unchanged pinned parser's two-UUID policy uses the one
+  disposable buyer plus standard nil UUID `00000000-0000-0000-0000-000000000000`.
+  The nil UUID is never provisioned, must be absent from Auth during preflight and
+  activation, and is denied by the exact one-buyer reservation RPC. This grants
+  no second eligible principal. Offline CI sends the Python-generated policy
+  through the actual pinned TypeScript parser gate and tests nil reservation denial.
+- Every workflow step has a timeout. The 90-minute job exceeds the complete
+  worst-case 75-minute diagnosis path, including the finalizer's full ten minutes
+  plus kill grace and all artifact steps. The separate <=19-minute access/session
+  bound, one-hour approval and one-use quota are unchanged; extra job time is not
+  extra provider authority.
 - Hash-pinned manifest/WAV/request from the original approved fixture. No added
   expected transcript, product hint, oracle alias, model or prompt change.
 - Owner RSA3072+ public key fingerprint is independently bound. Validated exact
@@ -42,6 +53,9 @@ Track1 acceptance. No hosted mutation or provider call is needed for source test
   the staged budget row remains invisible, then the one-case row commits only
   after readbacks. All failures lead to the always-run scoped finalizer. A separate
   expired-run recovery mode performs no DDL, provisioning or parser invocation.
+  Revocation validates only owned setting digests, so unrelated Gemini/held-state
+  drift cannot prevent their removal. Strict credential/inventory checks still
+  run after cleanup and prevent acceptance when that drift exists.
 
 The strict current-before catalog is `e7fcc6e056918c186b77a6ca73dd0d7fb28f10afd4779baef7300641aa22b155`.
 The local PostgreSQL-derived after catalog is `969887f08ba7fdcae014af34f1bf819d633f1bd5bb01aab774c8f1d25f4368b4`.
