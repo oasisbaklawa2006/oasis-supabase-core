@@ -1,0 +1,140 @@
+name: Genie QA single follow-up authority (protected manual)
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact reviewed current Core main SHA
+        required: true
+        type: string
+      apply:
+        description: false read-only preflight; true empty follow-up authority only, no paid calls
+        type: boolean
+        default: false
+        required: true
+      authorization:
+        description: Blank for preflight; AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-AUTHORITY for apply
+        type: string
+        default: ""
+      approved_preflight_run_id:
+        description: Independently reviewed successful exact-main preflight run
+        type: string
+        default: ""
+      approved_preflight_artifact_id:
+        description: Exact preflight artifact ID from that run
+        type: string
+        default: ""
+      independent_review_comment_id:
+        description: Fresh unedited independent Core 495 authority and exclusive writer approval
+        type: string
+        default: ""
+permissions:
+  contents: read
+  actions: read
+  issues: read
+concurrency:
+  group: genie-qa-msg91-edge-commission
+  cancel-in-progress: false
+jobs:
+  followup-authority:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: genie-qa-bootstrap
+    env:
+      EXPECTED_SHA: ${{ inputs.release_sha }}
+      QA_FOLLOWUP_APPLY: ${{ inputs.apply }}
+      QA_AUTHORIZATION: ${{ inputs.authorization }}
+      PRIOR_RUN: ${{ inputs.approved_preflight_run_id }}
+      PRIOR_ARTIFACT: ${{ inputs.approved_preflight_artifact_id }}
+      WINDOW_REFERENCE: ${{ inputs.independent_review_comment_id }}
+      QA_REF: skhpmltfjgqitntkmclb
+    steps:
+      - name: Record bounded job start
+        run: date +%s > "$RUNNER_TEMP/qa-followup-start"
+      - name: Bind protected source and successful immutable preflight evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = oasisbaklawa2006/oasis-supabase-core
+          test "$GITHUB_REF" = refs/heads/main
+          test "$QA_REF" = skhpmltfjgqitntkmclb
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$EXPECTED_SHA"
+          if [[ "$QA_FOLLOWUP_APPLY" == true ]]; then
+            test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-AUTHORITY
+            for id in "$PRIOR_RUN" "$PRIOR_ARTIFACT" "$WINDOW_REFERENCE"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
+            timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR_RUN" | jq -e --arg sha "$EXPECTED_SHA" 'select(.head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and .status=="completed" and .conclusion=="success" and .run_attempt==1 and .path==".github/workflows/genie-qa-parser-followup-authority.yml")' >/dev/null
+            timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PRIOR_ARTIFACT" | jq -e --argjson run "$PRIOR_RUN" --arg name "genie-qa-followup-preflight-$EXPECTED_SHA-$PRIOR_RUN" '.expired==false and .workflow_run.id==$run and .name==$name and .size_in_bytes<=65536' >/dev/null
+          else
+            test "$QA_FOLLOWUP_APPLY" = false
+            test -z "$QA_AUTHORIZATION$PRIOR_RUN$PRIOR_ARTIFACT$WINDOW_REFERENCE"
+          fi
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install bounded PostgreSQL driver without credentials
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-psycopg2
+      - name: Retrieve independently reviewed prior preflight
+        if: inputs.apply == true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.approved_preflight_artifact_id }}
+          run-id: ${{ inputs.approved_preflight_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prior-followup
+          merge-multiple: true
+      - name: Preserve durable possible-write intent before apply
+        if: inputs.apply == true
+        run: |
+          set -euo pipefail
+          jq -n --arg sha "$EXPECTED_SHA" --arg review "$WINDOW_REFERENCE" --arg run "$PRIOR_RUN" --arg artifact "$PRIOR_ARTIFACT" '{release_sha:$sha,review_comment:$review,preflight_run:$run,preflight_artifact:$artifact,legacy_run:"602d0f91-66c8-412f-8518-3bd3edf47694",followup_run:"c5c119ed-6986-4ce9-965d-a664a3a23c99"}' > "$RUNNER_TEMP/qa-followup-intent.json"
+      - name: Upload possible-write intent
+        if: inputs.apply == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-followup-intent-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-followup-intent.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Read-only preflight or independently authorized empty-authority apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+        run: |
+          set -euo pipefail
+          read -r started < "$RUNNER_TEMP/qa-followup-start"
+          [[ "$started" =~ ^[0-9]{1,12}$ ]]
+          elapsed=$(( $(date +%s) - started ))
+          test "$elapsed" -ge 0
+          test "$elapsed" -le 300
+          timeout --kill-after=60s 600s /usr/bin/python3 -u scripts/genie-qa/parser_followup_upgrade.py
+      - name: Preserve sanitized exact-head preflight
+        if: inputs.apply == false
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-followup-preflight-${{ inputs.release_sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/followup-output/preflight.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve successful apply readback
+        if: inputs.apply == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-followup-applied-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/followup-output/apply-result.json
+          if-no-files-found: error
+          retention-days: 30

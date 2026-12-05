@@ -7,6 +7,7 @@ import signal
 
 import parser_authenticated_smoke as smoke
 import parser_smoke_state as state
+import parser_followup_contract as followup
 from negative_http_transport import Denied, require
 
 AUTH = "AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE"
@@ -37,10 +38,14 @@ def validate_context(env):
             and env.get("GITHUB_WORKFLOW_REF") == WORKFLOW
             and re.fullmatch(SHA, env.get("EXPECTED_SHA", ""))
             and env.get("GITHUB_WORKFLOW_SHA") == env.get("GITHUB_SHA") == env.get("EXPECTED_SHA")
-            and env.get("QA_AUTHORIZATION") == AUTH
+            and env.get("QA_AUTHORIZATION") in (AUTH, followup.AUTH)
             and env.get("GENIE_QA_SYNTHETIC_SMOKE_APPROVED") == "true"
             and re.fullmatch(UUID, env.get("QA_SMOKE_RUN_ID", "")),
             "QA_SMOKE_TRANSPORT_SCOPE_DENIED")
+    require(env.get("QA_AUTHORIZATION") != followup.AUTH or env.get("QA_SMOKE_RUN_ID") == followup.FOLLOWUP_RUN,
+            "QA_FOLLOWUP_FIXED_RUN_REQUIRED")
+    require(env.get("QA_SMOKE_RUN_ID") != followup.FOLLOWUP_RUN or env.get("QA_AUTHORIZATION") == followup.AUTH,
+            "QA_FOLLOWUP_EXPLICIT_AUTHORIZATION_REQUIRED")
 
 
 def session_data(path, env):

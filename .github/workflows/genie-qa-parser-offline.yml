@@ -5,6 +5,9 @@ on:
     paths:
       - 'scripts/genie-qa/parser_*.py'
       - 'scripts/genie-qa/parser_budget_candidate.sql'
+      - 'scripts/genie-qa/parser_followup_candidate.sql'
+      - 'scripts/genie-qa/verify_followup_workflow.py'
+      - 'scripts/genie-qa/test_parser_followup_local.*'
       - 'scripts/genie-qa/test_parser_budget_local.sh'
       - 'supabase/functions/ai-order-parse/**'
       - 'supabase/functions/_shared/genieOrderParse*.ts'
@@ -14,6 +17,7 @@ on:
       - 'scripts/genie-qa/forward_preservation.sql'
       - 'scripts/tests/test_genie_qa_parser_release.py'
       - 'scripts/tests/test_genie_qa_function_versions.py'
+      - 'scripts/tests/test_genie_qa_followup.py'
       - '.github/workflows/genie-qa-parser*.yml'
   workflow_dispatch:
 permissions:
@@ -32,6 +36,12 @@ jobs:
           python3 -m unittest discover -s scripts/tests -p test_genie_qa_parser_release.py -v
           python3 -m py_compile scripts/genie-qa/parser_function_versions.py
           python3 -m unittest discover -s scripts/tests -p test_genie_qa_function_versions.py -v
+      - name: Verify fail-closed single-follow-up controls offline
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml python3-psycopg2
+          /usr/bin/python3 -m py_compile scripts/genie-qa/parser_followup_contract.py scripts/genie-qa/parser_followup_catalog.py scripts/genie-qa/parser_followup_upgrade.py scripts/genie-qa/verify_followup_workflow.py
+          /usr/bin/python3 -m unittest discover -s scripts/tests -p test_genie_qa_followup.py -v
       - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
         with:
           deno-version: v2.x
@@ -56,7 +66,7 @@ jobs:
       - name: Verify atomic budget and role boundary on local PostgreSQL
         run: bash scripts/genie-qa/test_parser_budget_local.sh
   fixture-plan:
-    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'qa/genie-bounded-parser-budget-candidate' || github.head_ref == 'qa/genie-v2-disposable-smoke-lifecycle' || github.head_ref == 'fix/qa-smoke-secret-version-recycles' || github.head_ref == 'fix/qa-parser-audio-certification')
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'qa/genie-bounded-parser-budget-candidate' || github.head_ref == 'qa/genie-v2-disposable-smoke-lifecycle' || github.head_ref == 'fix/qa-smoke-secret-version-recycles' || github.head_ref == 'fix/qa-parser-audio-certification' || github.head_ref == 'feat/qa-single-followup-certification')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -74,3 +84,18 @@ jobs:
       - name: Derive exact five request hashes without network calls
         run: |
           python3 scripts/genie-qa/parser_request_plan.py "$RUNNER_TEMP/synthetic-fixture-candidate" ab93b082de284bcb73b1b604eb7413bce5aa0ca89fa852b4f8d057c4e836773e
+  followup-local:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Start disposable local PostgreSQL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql python3-psycopg2
+          sudo systemctl start postgresql
+      - name: Prove history immutability and single-follow-up concurrency locally
+        run: bash scripts/genie-qa/test_parser_followup_local.sh
