@@ -215,7 +215,7 @@ class ParserReleaseTests(unittest.TestCase):
                 driver = MagicMock()
                 conn = driver.connect.return_value
                 cur = conn.cursor.return_value.__enter__.return_value
-                cur.fetchone.side_effect = [("postgres", "off"), {}, ([row],)]
+                cur.fetchone.side_effect = [("postgres", "off"), ({},), ([row],)]
                 cur.rowcount = 1
                 def finish_setup():
                     conn.commit.assert_not_called()
