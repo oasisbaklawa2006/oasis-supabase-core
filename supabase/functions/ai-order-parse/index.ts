@@ -2,6 +2,8 @@ import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 
 import {
   buildGenieTextPrompt,
+  GENIE_PRODUCTION_PARSER_URL,
+  GENIE_QA_PARSER_URL,
   type GenieOrderParseRequest,
   genieParserTargetAllowsBuyer,
   parseGenieOrderRequest,
@@ -22,7 +24,6 @@ import {
   textPart,
 } from "../_shared/geminiProvider.ts";
 
-const QA_URL = "https://skhpmltfjgqitkmclb.supabase.co";
 const QA_MAX_BODY_BYTES = 1_500_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -95,8 +96,8 @@ async function reserveQaProvider(
     const serviceKey = getEnv("SUPABASE_SERVICE_ROLE_KEY");
     if (
       !access || !runId || !UUID.test(runId) || !serviceKey ||
-      getEnv("SUPABASE_URL") !== QA_URL ||
-      !genieParserTargetAllowsBuyer(QA_URL, buyer.userId, access)
+      getEnv("SUPABASE_URL") !== GENIE_QA_PARSER_URL ||
+      !genieParserTargetAllowsBuyer(GENIE_QA_PARSER_URL, buyer.userId, access)
     ) return null;
     const expiry = JSON.parse(access).expires_at as string;
     const expiryMs = Date.parse(expiry);
@@ -104,7 +105,7 @@ async function reserveQaProvider(
     const digest = Array.from(bytes, (n) => n.toString(16).padStart(2, "0"))
       .join("");
     const response = await fetchImpl(
-      QA_URL + "/rest/v1/rpc/genie_qa_reserve_parser_request_v1",
+      GENIE_QA_PARSER_URL + "/rest/v1/rpc/genie_qa_reserve_parser_request_v1",
       {
         method: "POST",
         headers: {
@@ -126,10 +127,10 @@ async function reserveQaProvider(
     if (!response.ok || await response.json() !== true) return null;
     return () =>
       Date.now() < expiryMs &&
-      getEnv("SUPABASE_URL") === QA_URL &&
+      getEnv("SUPABASE_URL") === GENIE_QA_PARSER_URL &&
       getEnv("GENIE_QA_SMOKE_RUN_ID") === runId &&
       getEnv("GENIE_QA_PARSER_ACCESS") === access &&
-      genieParserTargetAllowsBuyer(QA_URL, buyer.userId, access);
+      genieParserTargetAllowsBuyer(GENIE_QA_PARSER_URL, buyer.userId, access);
   } catch {
     // An ambiguous reservation consumes the slot if committed; never retry it.
     return null;
@@ -177,12 +178,18 @@ export async function handleGenieOrderRequest(
   if (req.method !== "POST") {
     return json({ ok: false, error: "method not allowed" }, 405);
   }
+  const target = getEnv("SUPABASE_URL");
+  if (
+    target !== GENIE_QA_PARSER_URL && target !== GENIE_PRODUCTION_PARSER_URL
+  ) {
+    return json({ ok: false, error: "unauthorized" }, 401);
+  }
   const buyer = await requireEligibleBuyer(req, getEnv, fetchImpl);
   if (!buyer) {
     return json({ ok: false, error: "unauthorized" }, 401);
   }
 
-  const qa = getEnv("SUPABASE_URL") === QA_URL;
+  const qa = target === GENIE_QA_PARSER_URL;
   let rawEvidence: ArrayBuffer | undefined;
   let input: GenieOrderParseRequest;
   try {

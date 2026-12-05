@@ -10,6 +10,7 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     /\.\d{3}Z$/,
     "Z",
   );
+  let target = qa;
   let approved = [a, b];
   let eligibleCompany: string | null = company;
   let authCalls = 0;
@@ -22,7 +23,7 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   let accessActive = true;
   let reservationBindingValid = false;
   const getEnv = (name: string): string | undefined => {
-    if (name === "SUPABASE_URL") return qa;
+    if (name === "SUPABASE_URL") return target;
     if (name === "SUPABASE_ANON_KEY") return "synthetic-publishable-fixture";
     if (name === "GENIE_QA_PARSER_ACCESS") {
       return accessActive
@@ -90,11 +91,19 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
       headers: { Authorization: "Bearer synthetic.session.fixture" },
       body: JSON.stringify({ mode: "text", text: "1 kg Synthetic" }),
     });
+  // A misspelled target must not reach even Auth, much less Gemini.
+  target = "https://skhpmltfjgqitkmclb.supabase.co";
+  const unknown = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+  if (
+    unknown.status !== 401 || authCalls !== 0 || companyCalls !== 0 ||
+    providerCalls !== 0 || reservations !== 0
+  ) throw new Error("unknown target reached transport");
+  target = qa;
   const denied = await handleGenieOrderRequest(request(), getEnv, fakeFetch);
   const denial = await denied.json();
   if (
     denied.status !== 401 || denial.ok !== false ||
-    denial.error !== "unauthorized" || authCalls !== 1 ||
+    denial.error !== "unauthorized" || Number(authCalls) !== 1 ||
     companyCalls !== 0 || providerCalls !== 0
   ) throw new Error("unlisted caller reached downstream authority");
 
