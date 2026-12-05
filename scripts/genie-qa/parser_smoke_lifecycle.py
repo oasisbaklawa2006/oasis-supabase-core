@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import secrets
 import signal
-import subprocess
 import tempfile
 import uuid
 
@@ -22,6 +21,8 @@ import negative_http_transport as neg
 import parser_authenticated_smoke as smoke
 import parser_budget_upgrade as budget
 import parser_release_inventory as inv
+import parser_smoke_state as state
+import parser_smoke_transport as transport
 from verify_qa_target import validate_target
 
 AUTH = "AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE"
@@ -53,7 +54,7 @@ def utc(value):
     return dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
 
 
-def context(env):
+def context(env, *, live_main=True):
     require(env.get("GITHUB_ACTIONS") == "true" and
             env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
             env.get("GITHUB_REPOSITORY") == "oasisbaklawa2006/oasis-supabase-core" and
@@ -65,7 +66,13 @@ def context(env):
             "QA_SMOKE_SCOPE_DENIED")
     require(env.get("QA_AUTHORIZATION") in (AUTH, RECOVERY), "QA_SMOKE_AUTHORIZATION_REQUIRED")
     validate_target(env.get("QA_DATABASE_URL", ""), mode="apply")
-    neg.assert_exact_main()
+    if live_main:
+        neg.assert_exact_main()
+    else:
+        # Cleanup must still run if main moved after provisioning. It may use
+        # only the original exact checkout and its own verified run markers.
+        require((neg.ROOT / ".git/HEAD").read_text().strip() == env["EXPECTED_SHA"],
+                "CHECKOUT_MISMATCH")
 
 
 def review(env, minimum):
@@ -301,6 +308,18 @@ def revoke(values):
     require(not set(NAMES).intersection(secrets_map()), "QA_SMOKE_ACCESS_REMAINS")
 
 
+def verified_logout(public, uid, token):
+    headers = smoke.headers(public, token)
+    status, body = neg.http(neg.BASE + "/auth/v1/user", headers)
+    if status in (401, 403):
+        # Expired/revoked bearer: verified identity deletion and full session
+        # census remain mandatory, but no arbitrary logout is attempted.
+        return 204, None
+    require(status == 200 and isinstance(body, dict) and body.get("id") == uid,
+            "QA_SMOKE_LOGOUT_IDENTITY_MISMATCH")
+    return neg.http(neg.BASE + "/auth/v1/logout?scope=global", headers, method="POST")
+
+
 def cleanup(db_env, key, public, run, tokens):
     failures = []
     # Enumeration must succeed: never infer ownership from an unverified ID.
@@ -312,9 +331,7 @@ def cleanup(db_env, key, public, run, tokens):
             ("profile", lambda: admin_request(key, "DELETE", "/rest/v1/profiles?id=eq." + uid)),
         ]
         if uid in tokens:
-            operations.append(("logout", lambda: neg.http(
-                neg.BASE + "/auth/v1/logout?scope=global",
-                smoke.headers(public, tokens[uid]), method="POST")))
+            operations.append(("logout", lambda: verified_logout(public, uid, tokens[uid])))
         operations.extend([
             ("user", lambda: admin_request(key, "DELETE", "/rest/v1/users?id=eq." + uid)),
             ("auth", lambda: admin_request(key, "DELETE", "/auth/v1/admin/users/" + uid)),
@@ -346,10 +363,16 @@ def recover_values(db_env, run):
 
 def execute(db_env):
     env = os.environ
-    context(env)
+    phase = env.get("QA_SMOKE_PHASE")
+    require(phase in ("prepare", "finalize"), "QA_SMOKE_PHASE_INVALID")
+    context(env, live_main=phase != "finalize")
     run = run_id(env)
     public = neg.public_key()
     key = service_key(env)
+    if phase == "finalize":
+        require(env["QA_AUTHORIZATION"] == AUTH, "QA_SMOKE_FINALIZE_SCOPE")
+        finalize(db_env, key, public, run, env)
+        return
     if env["QA_AUTHORIZATION"] == RECOVERY:
         review(env, 120)
         rows = ledger(db_env)
@@ -377,9 +400,16 @@ def execute(db_env):
     # Leave time for mandatory cleanup; no extension or rerun of a consumed row.
     expires = min(expiry - dt.timedelta(minutes=5), now() + dt.timedelta(minutes=23))
     expires = expires.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    private = state.directory(env)
+    state.create(private)
+    state.write(private, "intent.json", {
+        "run_id": run, "release_sha": env["EXPECTED_SHA"],
+        "held_sha256": inventory_digest(original_secrets),
+    })
     tokens = {}
     values = {}
     attempted_create = False
+    prepared = False
     try:
         ids = []
         sessions = []
@@ -393,6 +423,10 @@ def execute(db_env):
         require(len(set(ids)) == 3, "QA_SMOKE_IDENTITY_COLLISION")
         check_isolation(public, sessions)
         require((utc(expires)-now()).total_seconds() >= 1200, "QA_SMOKE_WINDOW_TOO_SHORT")
+        state.write(private, "sessions.json", {
+            "run_id": run, "release_sha": env["EXPECTED_SHA"],
+            "expires_at": expires, "sessions": sessions,
+        })
         seed(db_env, run, ids, digests, expires)
         rows = ledger(db_env)
         require(len(rows) == 1 and rows[0]["run_id"] == run and
@@ -406,31 +440,85 @@ def execute(db_env):
         require(secrets_map() == original_secrets, "QA_SMOKE_SECRET_DRIFT")
         mutate_secrets("POST", [{"name": name, "value": values[name]} for name in NAMES])
         active_before = active_inventory(original_secrets, values)
-        # A child gets only publishable key, temporary JWTs and fixture path.
-        # Never expose database, management, GitHub or service-role credentials.
-        child = {"QA_PUBLISHABLE_KEY": public, "QA_BUYER_A_JWT": sessions[0][1],
-                 "QA_BUYER_B_JWT": sessions[1][1], "QA_INELIGIBLE_JWT": sessions[2][1],
-                 "QA_APPROVED_MANIFEST_SHA256": env["QA_APPROVED_MANIFEST_SHA256"],
-                 "QA_SYNTHETIC_FIXTURE_DIR": str(fixture_dir), "GENIE_QA_SYNTHETIC_SMOKE_APPROVED": "true"}
-        remaining = int((utc(expires)-now()).total_seconds()) - 30
-        require(remaining >= 1000, "QA_SMOKE_WINDOW_TOO_SHORT")
-        subprocess.run(["/usr/bin/python3", "-u", str(neg.ROOT / "scripts/genie-qa/parser_authenticated_smoke.py")],
-                       env=child, check=True, timeout=min(1100, remaining))
-        check_isolation(public, sessions)
-        require(active_inventory(original_secrets, values) == active_before,
-                "QA_SMOKE_ACTIVE_INVENTORY_DRIFT")
-        rows = ledger(db_env)
-        require(len(rows) == 1 and rows[0]["run_id"] == run and rows[0]["reserved_mask"] == 63,
-                "QA_SMOKE_SIX_SLOT_MASK_NOT_COMPLETE")
-        print("QA_SMOKE_SIX_SLOT_RESERVATION_MASK_63", flush=True)
+        require((utc(expires)-now()).total_seconds() >= 1030, "QA_SMOKE_WINDOW_TOO_SHORT")
+        state.write(private, "active.json", {
+            "run_id": run, "release_sha": env["EXPECTED_SHA"],
+            "snapshot_sha256": inventory_digest(active_before),
+        })
+        prepared = True
+        print("QA_SMOKE_PREPARE_PASS", flush=True)
+    finally:
+        if not prepared:
+            # A failed prepare never intentionally leaves access enabled.
+            # The always-run finalizer also reconciles ambiguous outcomes.
+            try:
+                revoke(values)
+            finally:
+                if attempted_create:
+                    cleanup(db_env, key, public, run, tokens)
+            require(held_inventory() == original_secrets, "QA_SMOKE_FINAL_SECRET_DRIFT")
+
+
+def inventory_digest(value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def bound_record(record, run, env, field):
+    require(set(record) == {"run_id", "release_sha", field}
+            and record["run_id"] == run and record["release_sha"] == env["EXPECTED_SHA"]
+            and isinstance(record[field], str)
+            and re.fullmatch(r"[0-9a-f]{64}", record[field]),
+            "QA_SMOKE_STATE_BINDING_INVALID")
+    return record[field]
+
+
+def finalize(db_env, key, public, run, env):
+    private = state.directory(env)
+    if not private.exists():
+        require(env.get("QA_SMOKE_PROBE_OUTCOME") != "success",
+                "QA_SMOKE_MISSING_INTENT")
+        print("QA_SMOKE_NO_LOCAL_MUTATION_INTENT", flush=True)
+        return
+    state.validate_directory(private)
+    intent = state.read(private, "intent.json")
+    held_sha = bound_record(intent, run, env, "held_sha256")
+    tokens = {}
+    certified = False
+    try:
+        if (private / "sessions.json").exists():
+            sessions, _ = transport.session_data(private, env)
+            tokens = dict(sessions)
+        if env.get("QA_SMOKE_PROBE_OUTCOME") == "success":
+            require(len(tokens) == 3, "QA_SMOKE_MISSING_SESSIONS")
+            values = recover_values(db_env, run)
+            require(bool(values), "QA_SMOKE_MISSING_LEDGER")
+            active_sha = bound_record(state.read(private, "active.json"), run, env,
+                                      "snapshot_sha256")
+            original = {name: digest for name, digest in secrets_map().items()
+                        if name not in NAMES}
+            require(hmac.compare_digest(inventory_digest(original), held_sha),
+                    "QA_SMOKE_ACTIVE_SECRET_DRIFT")
+            require(hmac.compare_digest(inventory_digest(active_inventory(original, values)),
+                                        active_sha), "QA_SMOKE_ACTIVE_INVENTORY_DRIFT")
+            check_isolation(public, sessions)
+            rows = ledger(db_env)
+            require(len(rows) == 1 and rows[0]["run_id"] == run and
+                    rows[0]["reserved_mask"] == 63, "QA_SMOKE_SIX_SLOT_MASK_NOT_COMPLETE")
+            print("QA_SMOKE_SIX_SLOT_RESERVATION_MASK_63", flush=True)
+            certified = True
     finally:
         try:
-            revoke(values)
-        finally:
-            if attempted_create:
+            try:
+                revoke(recover_values(db_env, run))
+            finally:
                 cleanup(db_env, key, public, run, tokens)
-        require(held_inventory() == original_secrets, "QA_SMOKE_FINAL_SECRET_DRIFT")
+            require(hmac.compare_digest(inventory_digest(held_inventory()), held_sha),
+                    "QA_SMOKE_FINAL_SECRET_DRIFT")
+        finally:
+            state.remove(private)
     neg.assert_exact_main()
+    require(certified, "QA_SMOKE_PROBE_NOT_CERTIFIED")
     print("QA_SMOKE_LIFECYCLE_PASS; all 17 protected fingerprints unchanged", flush=True)
 
 
