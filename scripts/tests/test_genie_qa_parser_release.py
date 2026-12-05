@@ -14,11 +14,95 @@ import parser_authenticated_smoke as smoke
 import parser_preservation as preservation
 import parser_window as window
 import parser_budget_upgrade as upgrade
+import parser_smoke_lifecycle as lifecycle
 import negative_http_transport as transport
 from negative_http_transport import Denied
 
 
 class ParserReleaseTests(unittest.TestCase):
+    def test_smoke_lifecycle_exact_binding_and_recovery(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        ids = ["00000000-0000-4000-8000-000000000002",
+               "00000000-0000-4000-8000-000000000003"]
+        expiry = "2026-12-05T11:30:00Z"
+        values = lifecycle.binding(run, ids, expiry)
+        self.assertEqual(json.loads(values[lifecycle.NAMES[0]]),
+                         {"users": ids, "expires_at": expiry})
+        self.assertEqual(values[lifecycle.NAMES[1]], run)
+        row = {"run_id": run, "buyer_a": ids[0], "buyer_b": ids[1],
+               "expires_at": "2026-12-05T11:30:00+00:00", "reserved_mask": 63}
+        with patch.object(lifecycle, "ledger", return_value=[row]):
+            self.assertEqual(lifecycle.recover_values({}, run), values)
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_FOREIGN_LEDGER"):
+                lifecycle.recover_values({}, ids[0])
+        with patch.object(lifecycle, "secrets_map", side_effect=[
+                lifecycle.value_digests(values), {}]), patch.object(
+                lifecycle, "mutate_secrets") as change:
+            lifecycle.revoke(values)
+            change.assert_called_once_with("DELETE", list(lifecycle.NAMES))
+        with patch.object(lifecycle, "secrets_map", return_value={
+                lifecycle.NAMES[0]: "f" * 64}), patch.object(
+                lifecycle, "mutate_secrets") as change:
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_FOREIGN_ACCESS"):
+                lifecycle.revoke(values)
+            change.assert_not_called()
+
+    def test_smoke_lifecycle_markers_reject_foreign_and_duplicate_identities(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        uid = "00000000-0000-4000-8000-000000000002"
+        row = {"id": uid, "run": run, "slot": "a",
+               "email": lifecycle.email_for(run, "a")}
+        with patch.object(transport, "db", return_value=json.dumps([row]).encode()):
+            self.assertEqual(lifecycle.markers({}, run), [row])
+        for bad in ([row, row], [{**row, "run": uid}],
+                    [{**row, "email": "original-buyer@example.invalid"}],
+                    [{**row, "slot": "unexpected"}]):
+            with patch.object(transport, "db", return_value=json.dumps(bad).encode()):
+                with self.assertRaises(Denied):
+                    lifecycle.markers({}, run)
+
+    def test_smoke_lifecycle_independent_attestation_exact_bindings(self):
+        current = dt.datetime(2026, 12, 5, 10, 0, tzinfo=dt.timezone.utc)
+        env = {"QA_SMOKE_REVIEW_COMMENT": "123", "QA_WINDOW_APPROVER": "dineshmutrejabackup-cmd",
+               "QA_AUTHORIZATION": lifecycle.AUTH, "EXPECTED_SHA": "a" * 40,
+               "QA_SMOKE_RUN_ID": "00000000-0000-4000-8000-000000000001",
+               "QA_NEGATIVE_RUN": "456", "QA_FIXTURE_RUN": "789", "QA_FIXTURE_ARTIFACT": "101",
+               "QA_APPROVED_MANIFEST_SHA256": "b" * 64}
+        body = "\n".join(["QA-PARSER-EXCLUSIVE-WINDOW", "MAIN-MERGE-FREEZE",
+                          "QA-GENIE-SIX-SLOT-SMOKE-APPROVED", "release_sha=" + env["EXPECTED_SHA"],
+                          "run_id=" + env["QA_SMOKE_RUN_ID"], "negative_run=456",
+                          "fixture_run=789", "fixture_artifact=101",
+                          "manifest_sha256=" + env["QA_APPROVED_MANIFEST_SHA256"],
+                          "provider_cap_inr=100", "gemini_only=true", "synthetic_only=true",
+                          "provider_retention_reviewed=true", "expires_at=2026-12-05T10:45:00Z"])
+        comment = {"user": {"login": "dineshmutrejabackup-cmd"},
+                   "created_at": "2026-12-05T09:59:00Z",
+                   "updated_at": "2026-12-05T09:59:00Z", "body": body}
+        with patch.object(lifecycle, "now", return_value=current), patch.object(
+                upgrade, "read_github_comment", return_value=comment):
+            self.assertEqual(lifecycle.review(env, 1800),
+                             current + dt.timedelta(minutes=45))
+            for alteration in ("provider_cap_inr=1000", "gemini_only=false",
+                               "negative_run=457", "fixture_artifact=102"):
+                key = alteration.split("=")[0]
+                old = comment["body"]
+                comment["body"] = "\n".join(alteration if line.startswith(key+"=") else line
+                                              for line in body.splitlines())
+                with self.assertRaises(Denied):
+                    lifecycle.review(env, 1800)
+                comment["body"] = old
+            comment["body"] = body + "\nnegative_run=999"
+            with self.assertRaises(Denied):
+                lifecycle.review(env, 1800)
+
+    def test_smoke_lifecycle_exact_ledger_denials(self):
+        smoke.verify_response(429, {"ok": False, "error": "QA request not authorized"},
+                              429, None, "replay_text_a")
+        for body in ({"ok": False, "error": "provider quota"},
+                     {"ok": False, "error": "QA request not authorized", "lines": []}):
+            with self.assertRaises(Denied):
+                smoke.verify_response(429, body, 429, None, "replay_text_a")
+
     def test_secret_inventory_fail_closed(self):
         inv.validate_secret_names([{"name": "GEMINI_API_KEY"}])
         for rows in ([], [{"name": "GEMINI_API_KEY"}, {"name": "OPENAI_API_KEY"}],
