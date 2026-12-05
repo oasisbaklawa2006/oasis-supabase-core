@@ -83,6 +83,9 @@ def verify_response(status, body, expected_status, expected_lines, label):
                 require(handler, "PARSER_UNAUTHORIZED_NOT_PROVEN")
             else:
                 require(handler or gateway, "MISSING_JWT_DENIAL_NOT_PROVEN")
+        if expected_status == 429:
+            require(body == {"ok": False, "error": "QA request not authorized"},
+                    "QA_LEDGER_DENIAL_NOT_PROVEN:" + label)
         validation_errors = {"missing_text": "text is required",
                              "spoofed_png": "media content does not match declared mime_type",
                              "unsupported_xls": "unsupported document mime_type"}
@@ -179,11 +182,17 @@ def main():
                            os.environ["QA_APPROVED_MANIFEST_SHA256"])
     verify_identities(key, tokens)
     negative_probes(key, a, denied)
+    # B has only its text slot, not A's media slots. This exact fixture
+    # must fail at the ledger before any provider call or slot consumption.
+    probe(key, "cross_buyer_media", b, cases[0][1], 429)
     # Six positive calls total; up to 18 upstream attempts. No retry here.
     probe(key, "text_a", a, ORDER, 200, EXPECTED)
     probe(key, "text_b", b, ORDER, 200, EXPECTED)
     for name, request, expected in cases:
         probe(key, name, a, request, 200, expected)
+    # Replay is denied even with valid identity, access policy and raw bytes.
+    probe(key, "replay_text_a", a, ORDER, 429)
+    probe(key, "replay_text_b", b, ORDER, 429)
     print("QA_PARSER_SYNTHETIC_SMOKE_PASS; no commercial commit invoked")
 
 
