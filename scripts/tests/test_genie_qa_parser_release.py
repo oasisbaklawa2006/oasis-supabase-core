@@ -95,6 +95,49 @@ class ParserReleaseTests(unittest.TestCase):
             with self.assertRaises(Denied):
                 lifecycle.review(env, 1800)
 
+    def test_explicit_probe_interface_runs_only_six_positive_slots(self):
+        key = "sb_publishable_synthetic"
+        tokens = ("synthetic-a", "synthetic-b", "synthetic-denied")
+        fixtures = [(name, {"mode": mode, "file_name": name},
+                     smoke.EXPECTED_XLSX if mime == smoke.MIME_XLSX else smoke.EXPECTED)
+                    for name, mode, mime in smoke.MEDIA]
+        with patch.object(smoke, "verified_media", return_value=fixtures), patch.object(
+                smoke, "verify_identities") as identities, patch.object(
+                smoke, "negative_probes") as negatives, patch.object(smoke, "probe") as probe:
+            smoke.run_probes(key, tokens, Path("synthetic-fixtures"),
+                             "a" * 64, approved=True)
+            identities.assert_called_once_with(key, tokens)
+            negatives.assert_called_once_with(key, tokens[0], tokens[2])
+            calls = [entry.args for entry in probe.call_args_list]
+            self.assertEqual([args[1] for args in calls],
+                             ["cross_buyer_media", "text_a", "text_b",
+                              *[name for name, _, _ in fixtures],
+                              "replay_text_a", "replay_text_b"])
+            self.assertEqual([args[4] for args in calls],
+                             [429, 200, 200, 200, 200, 200, 200, 429, 429])
+            self.assertEqual([args[2] for args in calls if args[4] == 200],
+                             [tokens[0], tokens[1], *([tokens[0]] * 4)])
+
+    def test_explicit_probe_interface_stops_before_positive_on_failed_negative(self):
+        key = "sb_publishable_synthetic"
+        tokens = ("synthetic-a", "synthetic-b", "synthetic-denied")
+        with patch.object(smoke, "verified_media", return_value=[]), patch.object(
+                smoke, "verify_identities"), patch.object(
+                smoke, "negative_probes", side_effect=Denied("synthetic denial failed")), patch.object(
+                smoke, "probe") as probe:
+            with self.assertRaises(Denied):
+                smoke.run_probes(key, tokens, Path("synthetic-fixtures"),
+                                 "a" * 64, approved=True)
+            probe.assert_not_called()
+        with patch.object(smoke, "verified_media") as fixtures, patch.object(
+                smoke, "verify_identities") as identities, patch.object(smoke, "probe") as probe:
+            with self.assertRaisesRegex(Denied, "PROVIDER_SMOKE_NOT_APPROVED"):
+                smoke.run_probes(key, tokens, Path("synthetic-fixtures"),
+                                 "a" * 64, approved=False)
+            fixtures.assert_not_called()
+            identities.assert_not_called()
+            probe.assert_not_called()
+
     def test_smoke_lifecycle_exact_ledger_denials(self):
         smoke.verify_response(429, {"ok": False, "error": "QA request not authorized"},
                               429, None, "replay_text_a")
