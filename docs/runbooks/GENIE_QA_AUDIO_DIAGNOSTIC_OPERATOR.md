@@ -171,7 +171,11 @@ Never rerun `diagnose`. Preserve intent/revocation/ciphertext evidence and recon
 read-only first. If the one-case row exists, it must be expired and bound to the
 original GitHub diagnosis run before recovery. If seed did not commit, the retained
 digest proof can still revoke only its matching settings; absent proof requires
-those settings already absent. Foreign settings are never deleted.
+those settings already absent. Artifact-only recovery of a terminal run need not
+wait for policy expiry: without a committed reservation row the pinned parser
+cannot reserve or reach the provider. It can only revoke settings and clean owned
+identities under fresh cleanup approval. The expired-row requirement covers runs
+that could have issued a provider request. Foreign settings are never deleted.
 
 A fresh independent cleanup comment requires `QA-PARSER-EXCLUSIVE-WINDOW`,
 `QA-AUDIO-DIAGNOSTIC-CLEANUP-APPROVED`, current `release_sha`, original
