@@ -113,7 +113,8 @@ jobs:
           name: genie-qa-smoke-intent-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/parser-smoke-intent.json
           if-no-files-found: error
-      - name: Execute one-shot isolated session and ledger lifecycle or scoped cleanup
+      - name: Prepare isolated sessions and immutable ledger or perform authorized recovery
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
@@ -126,6 +127,7 @@ jobs:
           QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
           QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
           QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
+          QA_SMOKE_PHASE: prepare
         run: |
           set -euo pipefail
           read -r started < "$RUNNER_TEMP/parser-smoke-job-start"
@@ -133,8 +135,35 @@ jobs:
           elapsed=$(( $(date +%s) - started ))
           test "$elapsed" -ge 0
           test "$elapsed" -le 300
-          # Reserve ten minutes for cooperative cleanup and additional runner headroom.
-          timeout --kill-after=600s 1740s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
+          timeout --kill-after=120s 600s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
+      - name: Run bounded probes without privileged credentials
+        id: probes
+        if: inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' && steps.prepare.outcome == 'success'
+        env:
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
+        run: |
+          set -euo pipefail
+          timeout --kill-after=10s 1100s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_transport.py | tee -a "$RUNNER_TEMP/parser-smoke-result.txt"
+      - name: Always reconcile own run and remove temporary access and sessions
+        if: always() && inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' && (steps.prepare.outcome == 'success' || steps.prepare.outcome == 'failure' || steps.prepare.outcome == 'cancelled')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
+          QA_SMOKE_SERVICE_ROLE_JWT: ${{ secrets.GENIE_QA_SMOKE_SERVICE_ROLE_JWT }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
+          QA_SMOKE_PHASE: finalize
+          QA_SMOKE_PROBE_OUTCOME: ${{ steps.probes.outcome }}
+        run: |
+          set -euo pipefail
+          timeout --kill-after=60s 600s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee -a "$RUNNER_TEMP/parser-smoke-result.txt"
       - name: Preserve sanitized lifecycle evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
