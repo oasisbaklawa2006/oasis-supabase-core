@@ -15,11 +15,127 @@ import parser_preservation as preservation
 import parser_window as window
 import parser_budget_upgrade as upgrade
 import parser_smoke_lifecycle as lifecycle
+import parser_smoke_state as state
+import parser_smoke_transport as phase_transport
 import negative_http_transport as transport
 from negative_http_transport import Denied
 
 
 class ParserReleaseTests(unittest.TestCase):
+    def test_private_smoke_state_rejects_overwrite_and_unsafe_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            private = state.directory({"RUNNER_TEMP": tmp})
+            state.create(private)
+            self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+            record = {"run_id": "synthetic"}
+            state.write(private, "intent.json", record)
+            self.assertEqual(state.read(private, "intent.json"), record)
+            self.assertEqual((private / "intent.json").stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                state.write(private, "intent.json", record)
+            with self.assertRaises(Denied):
+                state.write(private, "../unapproved.json", record)
+            (private / "intent.json").chmod(0o644)
+            with self.assertRaises(Denied):
+                state.read(private, "intent.json")
+            state.remove(private)
+            self.assertFalse(private.exists())
+
+    def test_private_smoke_state_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            private = state.directory({"RUNNER_TEMP": tmp})
+            state.create(private)
+            outside = root / "outside.json"
+            outside.write_text("{}")
+            (private / "sessions.json").symlink_to(outside)
+            with self.assertRaises(OSError):
+                state.read(private, "sessions.json")
+            state.remove(private)
+            self.assertTrue(outside.exists())
+
+    def test_separated_transport_rejects_privileged_env_and_wrong_release(self):
+        sha = "a" * 40
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REPOSITORY": phase_transport.REPO, "GITHUB_REF": "refs/heads/main",
+               "GITHUB_WORKFLOW_REF": phase_transport.WORKFLOW, "EXPECTED_SHA": sha,
+               "GITHUB_SHA": sha, "GITHUB_WORKFLOW_SHA": sha,
+               "QA_AUTHORIZATION": phase_transport.AUTH, "GENIE_QA_SYNTHETIC_SMOKE_APPROVED": "true",
+               "QA_SMOKE_RUN_ID": "00000000-0000-4000-8000-000000000001"}
+        phase_transport.validate_context(env)
+        for name in (*phase_transport.PRIVILEGED, "PGPASSWORD"):
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_PRIVILEGED_ENV_DENIED"):
+                phase_transport.validate_context({**env, name: "synthetic"})
+        with self.assertRaises(Denied):
+            phase_transport.validate_context({**env, "GITHUB_SHA": "b" * 40})
+        with self.assertRaises(Denied):
+            phase_transport.validate_context({**env, "QA_AUTHORIZATION": lifecycle.RECOVERY})
+
+    def test_smoke_session_handoff_exact_scope_and_calendar(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        env = {"QA_SMOKE_RUN_ID": run, "EXPECTED_SHA": "a" * 40}
+        sessions = [["00000000-0000-4000-8000-00000000000" + str(i), "header.payload.signature" + str(i)]
+                    for i in (2, 3, 4)]
+        record = {"run_id": run, "release_sha": env["EXPECTED_SHA"],
+                  "expires_at": "2026-12-05T11:30:00Z", "sessions": sessions}
+        with patch.object(state, "read", return_value=record):
+            actual, expiry = phase_transport.session_data(Path("unused"), env)
+            self.assertEqual(actual, sessions)
+            self.assertEqual(expiry, dt.datetime(2026, 12, 5, 11, 30, tzinfo=dt.timezone.utc))
+        for invalid in ({**record, "run_id": sessions[0][0]},
+                        {**record, "release_sha": "b" * 40},
+                        {**record, "expires_at": "2026-02-30T11:30:00Z"},
+                        {**record, "sessions": [sessions[0]] * 3}):
+            with patch.object(state, "read", return_value=invalid):
+                with self.assertRaises(Denied):
+                    phase_transport.session_data(Path("unused"), env)
+
+    def test_cleanup_attempts_later_operations_after_individual_failure(self):
+        uid = "00000000-0000-4000-8000-000000000002"
+        run = "00000000-0000-4000-8000-000000000001"
+        with patch.object(lifecycle, "markers", side_effect=[[{"id": uid}], []]), patch.object(
+                lifecycle, "admin_request", side_effect=[Denied("synthetic profile failure"), (204, None), (204, None)]) as admin, patch.object(
+                lifecycle, "verified_logout", side_effect=Denied("synthetic logout failure")) as logout, patch.object(
+                transport, "scope") as scope, patch.object(transport, "snapshot", return_value=transport.BASELINE) as snapshot:
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_CLEANUP_REQUIRED"):
+                lifecycle.cleanup({}, "synthetic", "synthetic", run, {uid: "synthetic-token"})
+            self.assertEqual([call.args[2] for call in admin.call_args_list],
+                             ["/rest/v1/profiles?id=eq." + uid,
+                              "/rest/v1/users?id=eq." + uid, "/auth/v1/admin/users/" + uid])
+            logout.assert_called_once()
+            scope.assert_called_once()
+            snapshot.assert_called_once()
+
+    def test_verified_logout_never_revokes_a_different_identity(self):
+        uid = "00000000-0000-4000-8000-000000000002"
+        with patch.object(transport, "http", return_value=(200, {"id": "foreign"})) as http:
+            with self.assertRaisesRegex(Denied, "QA_SMOKE_LOGOUT_IDENTITY_MISMATCH"):
+                lifecycle.verified_logout("synthetic", uid, "synthetic-token")
+            http.assert_called_once()
+        with patch.object(transport, "http", return_value=(401, {})) as http:
+            self.assertEqual(lifecycle.verified_logout("synthetic", uid, "synthetic-token"), (204, None))
+            http.assert_called_once()
+
+    def test_finalizer_reconciles_failed_probe_and_destroys_local_state(self):
+        run = "00000000-0000-4000-8000-000000000001"
+        held = {"synthetic": "a" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"RUNNER_TEMP": tmp, "EXPECTED_SHA": "b" * 40,
+                   "QA_SMOKE_RUN_ID": run, "QA_SMOKE_PROBE_OUTCOME": "failure"}
+            private = state.directory(env)
+            state.create(private)
+            state.write(private, "intent.json", {"run_id": run, "release_sha": env["EXPECTED_SHA"],
+                        "held_sha256": lifecycle.inventory_digest(held)})
+            values = {"synthetic": "own-binding"}
+            with patch.object(lifecycle, "recover_values", return_value=values), patch.object(
+                    lifecycle, "revoke") as revoke, patch.object(lifecycle, "cleanup") as cleanup, patch.object(
+                    lifecycle, "held_inventory", return_value=held), patch.object(transport, "assert_exact_main"):
+                with self.assertRaisesRegex(Denied, "QA_SMOKE_PROBE_NOT_CERTIFIED"):
+                    lifecycle.finalize({}, "synthetic", "synthetic", run, env)
+                revoke.assert_called_once_with(values)
+                cleanup.assert_called_once_with({}, "synthetic", "synthetic", run, {})
+                self.assertFalse(private.exists())
+
     def test_smoke_lifecycle_exact_binding_and_recovery(self):
         run = "00000000-0000-4000-8000-000000000001"
         ids = ["00000000-0000-4000-8000-000000000002",
