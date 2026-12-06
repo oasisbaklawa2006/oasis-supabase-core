@@ -15,6 +15,7 @@ import parser_smoke_lifecycle as smoke
 import parser_smoke_state as state
 
 BASE = "84079b5cdcafbf0d26f4c47a743c8643cce2fd03"
+PREFLIGHT_SOURCE = "62f0248e2390c49457536755eca8f28d82bf1d23"
 REVIEW = "7454572538"
 REVIEW_SHA = "d4add89ea3f0688d47231e84069e8ceb7bc16b303d9dd43e594503a83276bada"
 PROJECT = "gen-lang-client-0476206640"
@@ -113,6 +114,7 @@ def collect(db_env, env, candidate):
 def main():
     env = os.environ
     context(env)
+    neg.require(env["EXPECTED_SHA"] == PREFLIGHT_SOURCE, "ROTATION_CANDIDATE_PREFLIGHT_RETIRED")
     neg.assert_exact_main()
     candidate = candidate_proof(env, control.comment(env, REVIEW))
     with tempfile.TemporaryDirectory(prefix="qa-rotation-") as tmp:

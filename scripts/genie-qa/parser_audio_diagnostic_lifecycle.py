@@ -43,8 +43,8 @@ def secret_map():
     inv.validate_secret_names(rows)
     neg.require(all(isinstance(value,str) and len(value)==64 and all(x in "0123456789abcdef" for x in value)
                 for value in result.values()),"AUDIO_SECRET_INVENTORY_INVALID")
-    _,tag = inv.approved_credential(rows)
-    neg.require(hmac.compare_digest(tag,c.TAG) and hmac.compare_digest(tag,os.environ.get("QA_APPROVED_CREDENTIAL_TAG","")),
+    reference,tag = inv.approved_credential(rows)
+    neg.require(reference == c.PROVIDER_REFERENCE and hmac.compare_digest(tag,c.TAG) and hmac.compare_digest(tag,os.environ.get("QA_APPROVED_CREDENTIAL_TAG","")),
                 "AUDIO_CREDENTIAL_DRIFT")
     return result
 
