@@ -1,0 +1,57 @@
+name: Genie QA Gemini rotation candidate preflight (read-only)
+run-name: QA Gemini rotation candidate preflight
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact reviewed Core main SHA
+        type: string
+        required: true
+permissions:
+  contents: read
+  issues: read
+concurrency:
+  group: genie-qa-msg91-edge-commission
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main' && github.actor == 'oasisbaklawa2006'
+    environment: genie-qa-bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout reviewed main
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install distribution drivers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-psycopg2 python3-cryptography
+      - name: Verify candidate against held QA without writes
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.release_sha }}
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
+          QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+          QA_GEMINI_APPROVED_DIGEST: ${{ secrets.GENIE_QA_GEMINI_APPROVED_DIGEST }}
+          QA_CREDENTIAL_TAG_KEY: ${{ secrets.GENIE_QA_CREDENTIAL_TAG_KEY }}
+          QA_CANDIDATE_DIGEST: ${{ secrets.GENIE_QA_GEMINI_ROTATION_CANDIDATE_DIGEST }}
+          QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
+          QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
+          APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+          QA_GEMINI_APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          timeout --kill-after=10s 180s /usr/bin/python3 -u scripts/genie-qa/parser_gemini_rotation_preflight.py
+      - name: Retain sanitized candidate comparison
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: genie-qa-gemini-rotation-preflight-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-gemini-rotation-preflight.json
+          retention-days: 7
+          if-no-files-found: error
