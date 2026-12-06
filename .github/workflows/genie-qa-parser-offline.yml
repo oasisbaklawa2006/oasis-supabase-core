@@ -4,8 +4,12 @@ on:
     branches: [main]
     paths:
       - 'scripts/genie-qa/parser_*.py'
+      - 'scripts/genie-qa/parser_audio_diagnostic_policy.test.ts'
       - 'scripts/genie-qa/parser_budget_candidate.sql'
       - 'scripts/genie-qa/parser_followup_candidate.sql'
+      - 'scripts/genie-qa/parser_audio_diagnostic_candidate.sql'
+      - 'scripts/genie-qa/verify_audio_diagnostic_workflow.py'
+      - 'scripts/genie-qa/test_parser_audio_diagnostic_local.*'
       - 'scripts/genie-qa/verify_followup_workflow.py'
       - 'scripts/genie-qa/test_parser_followup_local.*'
       - 'scripts/genie-qa/test_parser_budget_local.sh'
@@ -19,6 +23,7 @@ on:
       - 'scripts/tests/test_genie_qa_function_versions.py'
       - 'scripts/tests/test_genie_qa_followup.py'
       - 'scripts/tests/test_genie_qa_audio_audit.py'
+      - 'scripts/tests/test_genie_qa_audio_diagnostic.py'
       - '.github/workflows/genie-qa-parser*.yml'
   workflow_dispatch:
 permissions:
@@ -42,9 +47,11 @@ jobs:
       - name: Verify fail-closed single-follow-up controls offline
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-yaml python3-psycopg2
+          sudo apt-get install -y --no-install-recommends python3-yaml python3-psycopg2 python3-cryptography
           /usr/bin/python3 -m py_compile scripts/genie-qa/parser_followup_contract.py scripts/genie-qa/parser_followup_catalog.py scripts/genie-qa/parser_followup_upgrade.py scripts/genie-qa/verify_followup_workflow.py
           /usr/bin/python3 -m unittest discover -s scripts/tests -p test_genie_qa_followup.py -v
+          /usr/bin/python3 -m py_compile scripts/genie-qa/parser_audio_diagnostic_*.py scripts/genie-qa/verify_audio_diagnostic_workflow.py
+          /usr/bin/python3 -m unittest discover -s scripts/tests -p test_genie_qa_audio_diagnostic.py -v
       - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
         with:
           deno-version: v2.x
@@ -53,6 +60,10 @@ jobs:
           deno lint supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
           deno test supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
           deno check supabase/functions/ai-order-parse/index.ts
+          PYTHONPATH=scripts/genie-qa /usr/bin/python3 -c 'import json; import parser_audio_diagnostic_contract as c; buyer="00000000-0000-4000-8000-000000000002"; print(json.dumps({"buyer":buyer,"values":c.access_binding(buyer,"2030-01-01T00:19:00Z")}))' > "$RUNNER_TEMP/qa-audio-offline-policy.json"
+          deno fmt --check scripts/genie-qa/parser_audio_diagnostic_policy.test.ts
+          deno lint scripts/genie-qa/parser_audio_diagnostic_policy.test.ts
+          deno test --allow-read="$RUNNER_TEMP/qa-audio-offline-policy.json" scripts/genie-qa/parser_audio_diagnostic_policy.test.ts -- "$RUNNER_TEMP/qa-audio-offline-policy.json"
   budget-local:
     if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -69,7 +80,7 @@ jobs:
       - name: Verify atomic budget and role boundary on local PostgreSQL
         run: bash scripts/genie-qa/test_parser_budget_local.sh
   fixture-plan:
-    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'qa/genie-bounded-parser-budget-candidate' || github.head_ref == 'qa/genie-v2-disposable-smoke-lifecycle' || github.head_ref == 'fix/qa-smoke-secret-version-recycles' || github.head_ref == 'fix/qa-parser-audio-certification' || github.head_ref == 'feat/qa-single-followup-certification' || github.head_ref == 'feat/qa-audio-diagnostic-plan')
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'qa/genie-bounded-parser-budget-candidate' || github.head_ref == 'qa/genie-v2-disposable-smoke-lifecycle' || github.head_ref == 'fix/qa-smoke-secret-version-recycles' || github.head_ref == 'fix/qa-parser-audio-certification' || github.head_ref == 'feat/qa-single-followup-certification' || github.head_ref == 'feat/qa-audio-diagnostic-plan' || github.head_ref == 'feat/qa-one-case-audio-diagnostic')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -105,3 +116,20 @@ jobs:
           sudo -u postgres psql -X -At -c 'SHOW server_version_num' | grep -E '^17[0-9]{4}$'
       - name: Prove history immutability and single-follow-up concurrency locally
         run: bash scripts/genie-qa/test_parser_followup_local.sh
+  audio-diagnostic-local:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Start disposable PostgreSQL 17 matching hosted QA
+        run: |
+          bash scripts/genie-qa/install_pg17_client.sh
+          sudo apt-get install -y --no-install-recommends postgresql-17 python3-psycopg2
+          sudo systemctl stop postgresql
+          sudo pg_createcluster 17 genieqa --port 5432 --start
+          sudo -u postgres psql -X -At -c 'SHOW server_version_num' | grep -E '^17[0-9]{4}$'
+      - name: Prove one-case exhaustion and both old immutable histories locally
+        run: bash scripts/genie-qa/test_parser_audio_diagnostic_local.sh
