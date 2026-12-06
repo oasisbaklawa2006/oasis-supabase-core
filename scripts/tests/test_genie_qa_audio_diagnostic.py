@@ -231,7 +231,7 @@ class DiagnosticTests(unittest.TestCase):
                 "updated_at":"2030-01-01T00:00:00Z","body":"\n".join(body)}
 
     def provider_review(self,env):
-        project,nonce="qa-provider-project-123","b"*64
+        project,nonce=c.PROVIDER_PROJECT,"b"*64
         proof=hmac.new(bytes.fromhex(env["QA_GEMINI_APPROVED_DIGEST"]),c.provider_proof_message(project,nonce),hashlib.sha256).hexdigest()
         return self.review(["QA-AUDIO-PROVIDER-CUSTODY-REVIEWED","credential_tag="+c.TAG,
             "provider_project="+project,"billing_mode=free-tier-billing-disabled","provider_cap_inr=0",
@@ -247,7 +247,7 @@ class DiagnosticTests(unittest.TestCase):
             facts=control.custody(env)
             self.assertEqual(facts["provider_cap_inr"],"0")
             for old,new in (("provider_cap_inr=0","provider_cap_inr=100"),
-                    ("free-tier-billing-disabled","spend-alert"),("qa-provider-project-123","different-project-456"),
+                    ("free-tier-billing-disabled","spend-alert"),(c.PROVIDER_PROJECT,"different-project-456"),
                     ("key_project_binding=reviewed","key_project_binding=unknown"),
                     ("https://aistudio.google.com/api-keys","https://untrusted.invalid/api-keys")):
                 read.return_value={**review,"body":review["body"].replace(old,new)}

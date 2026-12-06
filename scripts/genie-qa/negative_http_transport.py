@@ -87,8 +87,23 @@ def inventory(recycles=None):
     require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY", "GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
     # The independently reviewed recycle-aware parser pin selects a separate
     # exact starting inventory. Historical commissioning paths stay unchanged.
+    from parser_audio_diagnostic_contract import HELD_INVENTORY_SHA, PIN as ROTATED_PIN, START as ROTATED_START
+    from parser_audio_diagnostic_contract import canonical, functions as validate_rotated
     from parser_function_versions import PIN, START, validate
-    if os.environ.get("QA_APPROVED_PARSER_BUNDLE") == PIN:
+    pin = os.environ.get("QA_APPROVED_PARSER_BUNDLE")
+    if pin == ROTATED_PIN:
+        # The new pin is a held-only baseline from the rotation comparison.
+        require(recycles is None, "QA_ROTATED_BASELINE_HELD_ONLY")
+        values = {row["name"]: row.get("value") for row in secrets}
+        require(len(values) == len(secrets) and all(
+            isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in values.values()
+        ), "SECRET_INVENTORY_INVALID")
+        require(hashlib.sha256(canonical(values)).hexdigest() == HELD_INVENTORY_SHA,
+                "QA_ROTATED_HELD_INVENTORY_DRIFT")
+        rows = function_inventory()
+        validate_rotated({slug: rows.get(slug) for slug in ROTATED_START}, 0)
+        return
+    if pin == PIN:
         rows = function_inventory()
         # Like the historical per-slug check, permit the owned scratch function
         # while full_probes is executing. exact_function_set still rejects any
@@ -269,8 +284,14 @@ def function_inventory():
 
 def exact_function_set(recycles=None):
     rows = function_inventory()
+    from parser_audio_diagnostic_contract import PIN as ROTATED_PIN, functions as validate_rotated
     from parser_function_versions import PIN, validate
-    if os.environ.get("QA_APPROVED_PARSER_BUNDLE") == PIN:
+    pin = os.environ.get("QA_APPROVED_PARSER_BUNDLE", "")
+    if pin == ROTATED_PIN:
+        require(recycles is None, "QA_ROTATED_BASELINE_HELD_ONLY")
+        validate_rotated(rows, 0)
+        return
+    if pin == PIN:
         validate(rows, 0 if recycles is None else recycles)
         return
     require(recycles is None, "QA_RECYCLE_PIN_REQUIRED")
