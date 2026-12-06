@@ -1,4 +1,4 @@
-# One-case encrypted audio diagnostic â€” operator handoff
+# One-case encrypted audio diagnostic — operator handoff
 
 Status: source candidate under the [accepted contract](GENIE_QA_AUDIO_DIAGNOSTIC_CONTRACT.md),
 Core #495. Independent acceptance is
@@ -7,7 +7,9 @@ Its authorization is **SOURCE-IMPLEMENTATION-ONLY, provider requests0 now**.
 Merging this implementation does not authorize dispatch, provider spend or
 Track1 acceptance. No hosted mutation or provider call is needed for source tests.
 
-The active credential and version bindings follow the [verified free-tier rotation comparison](GENIE_QA_GEMINI_ROTATION_BINDINGS.md).
+The credential and function versions below are the expected post-rotation
+values from the [verified comparison](GENIE_QA_GEMINI_ROTATION_BINDINGS.md).
+Verify the observed QA state with the read-only preflight after replacement.
 
 ## Implemented bounds
 
@@ -115,9 +117,10 @@ The independent owner posts an unedited Core #495 custody comment containing
 `key_project_binding=reviewed`, `cap_enforcement=reviewed`,
 `provider_retention_reviewed=true`, and a nonsensitive HTTPS `proof_reference`
 to the correct AI Studio/Cloud Console metadata (no key/token/auth query).
-The comment is valid for at most24h. The rotated binding accepts only Default Gemini Project `gen-lang-client-0476206640`
-with `billing_mode=free-tier-billing-disabled` and `provider_cap_inr=0`. Spend alerts
-and unproved project bindings are rejected. Do not assert a mode without evidence.
+The comment is valid for up to 24 hours. The rotated binding accepts only
+Default Gemini Project `gen-lang-client-0476206640` with
+`billing_mode=free-tier-billing-disabled` and `provider_cap_inr=0`. Verify the
+project and billing state before posting the comment.
 Do not enable billing, logging or sharing to manufacture that evidence.
 
 ## Protected preflight and separate execution
