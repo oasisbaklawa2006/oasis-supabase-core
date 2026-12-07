@@ -18,6 +18,11 @@ on:
         description: Successful exact-main held-v2 negative HTTP run (blank for cleanup)
         required: false
         type: string
+      replacement_run_id:
+        description: Verified v17 replacement deployment run for final smoke or its cleanup
+        required: false
+        type: string
+        default: ""
       revocation_record_run_id:
         description: Cleanup only, optional. Original smoke run ID that uploaded the revocation digest record
         required: false
@@ -48,6 +53,7 @@ jobs:
       QA_AUTHORIZATION: ${{ inputs.authorization }}
       QA_SMOKE_RUN_ID: ${{ inputs.run_id }}
       QA_NEGATIVE_RUN: ${{ inputs.negative_run_id }}
+      QA_REPLACEMENT_DEPLOYMENT_RUN: ${{ inputs.replacement_run_id }}
       QA_SMOKE_REVIEW_COMMENT: ${{ inputs.independent_review_comment_id }}
       QA_RECORD_RUN: ${{ inputs.revocation_record_run_id }}
       QA_RECORD_ARTIFACT: ${{ inputs.revocation_record_artifact_id }}
@@ -79,7 +85,7 @@ jobs:
             test "$GITHUB_RUN_ATTEMPT" = 1
           fi
           if [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SMOKE-CLEANUP ]]; then
-            test -z "$QA_NEGATIVE_RUN"
+            if [[ "$QA_SMOKE_RUN_ID" != 5915b360-7f66-4d61-a87d-9c0da66b7682 ]]; then test -z "$QA_NEGATIVE_RUN"; fi
             if [[ -n "$QA_RECORD_RUN$QA_RECORD_ARTIFACT" ]]; then
               [[ "$QA_RECORD_RUN" =~ ^[1-9][0-9]*$ ]]
               [[ "$QA_RECORD_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
@@ -87,10 +93,11 @@ jobs:
               record_sha=$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RECORD_RUN" | jq -er 'select(.status=="completed" and .path==".github/workflows/genie-qa-parser-smoke.yml" and .head_branch=="main") | .head_sha | select(type=="string" and test("^[0-9a-f]{40}$"))')
               printf 'QA_SMOKE_REVOCATION_RELEASE_SHA=%s\n' "$record_sha" >> "$GITHUB_ENV"
             fi
-            exit 0
+            if [[ "$QA_SMOKE_RUN_ID" != 5915b360-7f66-4d61-a87d-9c0da66b7682 ]]; then exit 0; fi
+          else
+            test -z "$QA_RECORD_RUN$QA_RECORD_ARTIFACT"
+            [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE || "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE ]]
           fi
-          test -z "$QA_RECORD_RUN$QA_RECORD_ARTIFACT"
-          [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE || "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE ]]
           if [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE ]]; then test "$QA_SMOKE_RUN_ID" = c5c119ed-6986-4ce9-965d-a664a3a23c99; fi
           test "$GENIE_QA_SYNTHETIC_SMOKE_APPROVED" = true
           [[ "$QA_NEGATIVE_RUN" =~ ^[1-9][0-9]*$ ]]
@@ -101,7 +108,16 @@ jobs:
           timeout 60s gh run view "$QA_NEGATIVE_RUN" --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/negative-run.log"
           grep -Fq 'QA_AUTHENTICATED_DISPOSABLE_PARSER_HOLD: HTTP 401 PASS' "$RUNNER_TEMP/negative-run.log"
           grep -Fq 'FULL_NEGATIVE_GATE_PASS' "$RUNNER_TEMP/negative-run.log"
-          if [[ "$QA_SMOKE_RUN_ID" == 7d0e61c9-9158-47fb-b15b-3556b76f35e2 ]]; then
+          if [[ "$QA_SMOKE_RUN_ID" == 5915b360-7f66-4d61-a87d-9c0da66b7682 ]]; then
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            [[ "$QA_REPLACEMENT_DEPLOYMENT_RUN" =~ ^[1-9][0-9]*$ ]]
+            bound_run=$(sed -nE 's/^.*[[:space:]]QA_NEGATIVE_REPLACEMENT_RUN:([0-9]+)$/\1/p' "$RUNNER_TEMP/negative-run.log")
+            test "$bound_run" = "$QA_REPLACEMENT_DEPLOYMENT_RUN"
+            bundle=$(sed -nE 's/^.*[[:space:]]QA_NEGATIVE_REPLACEMENT_BUNDLE:([0-9a-f]{64})$/\1/p' "$RUNNER_TEMP/negative-run.log")
+            [[ "$bundle" =~ ^[0-9a-f]{64}$ ]]
+            pin="06a7ce0c-6c54-4198-a915-021d63549a2f:17:$bundle"
+            printf 'QA_ATTESTED_V17_PARSER_BUNDLE=%s\nQA_APPROVED_PARSER_BUNDLE=%s\n' "$pin" "$pin" >> "$GITHUB_ENV"
+          elif [[ "$QA_SMOKE_RUN_ID" == 7d0e61c9-9158-47fb-b15b-3556b76f35e2 ]]; then
             test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE
             grep -Eq '[[:space:]]QA_NEGATIVE_REPLACEMENT_RUN:47752309957$' "$RUNNER_TEMP/negative-run.log"
             grep -Eq '[[:space:]]QA_NEGATIVE_REPLACEMENT_BUNDLE:9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1$' "$RUNNER_TEMP/negative-run.log"

@@ -36,6 +36,17 @@ class HeldReplacementTests(unittest.TestCase):
             **self.before["ai-order-parse"], "version": 12, "ezbr_sha256": "e" * 64,
         }}
 
+    def test_v16_replacement_binds_versions_bundle_and_jwt(self):
+        live = {slug: {**row, "version": row["version"] + 4} for slug, row in self.after.items()}
+        parser = "ai-order-parse"
+        live[parser] = {**live[parser], "ezbr_sha256": self.release.V16_BUNDLE}
+        self.assertEqual(len(self.release.v16_inventory(live, after=False)), 4)
+        updated = {**live, parser: {**live[parser], "version": 17, "ezbr_sha256": "f" * 64}}
+        self.assertEqual(len(self.release.v16_inventory(updated, after=True, bundle_sha="f" * 64)), 4)
+        for drift in ({"verify_jwt": False}, {"version": 18}, {"ezbr_sha256": self.release.V16_BUNDLE}):
+            with self.subTest(drift=drift), self.assertRaises(Denied):
+                self.release.v16_inventory({**updated, parser: {**updated[parser], **drift}}, after=True)
+
     def test_only_exact_parser_replacement_is_accepted(self):
         self.assertEqual(len(self.release.replacement_inventory(self.before, after=False)), 4)
         self.assertEqual(len(self.release.replacement_inventory(self.after, after=True, bundle_sha="e" * 64)), 4)

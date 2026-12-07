@@ -13,6 +13,16 @@ import parser_release_inventory as release
 SLUG = "ai-order-parse"
 BASE_PARSER = previous.START[SLUG]
 NEXT_VERSION = 12
+V16_CLOSURE = "f9fcfef4d3955228477e0cb4f7de91fe40cfcd89b346283fa349f4139dc85e46"
+V16_CATALOG = "364c2535e83ffbbb4894f7ed0240a153c29498610c44cdc0ff38e636554dff1e"
+V16_BUNDLE = "9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1"
+V16_SPENT_WAV_SHA = "1635cdc87e4bb579dd4f5844804aa6bc65cf448136d8aa67339e30e62db75683"
+V16_SPENT_WAV = """SELECT jsonb_build_object('count',count(*),
+'expired',bool_and(expires_at<clock_timestamp()),'reserved',bool_and(reserved),
+'sha',min(encode(sha256(convert_to(to_jsonb(w)::text||chr(10),'UTF8')),'hex')))
+FROM genie_qa_parser_budget.audio_final_diagnostic w"""
+PRIOR_FINAL_LEDGER = """SELECT coalesce(jsonb_agg(to_jsonb(w)),'[]'::jsonb)
+FROM genie_qa_parser_budget.final_smoke_window w"""
 CANDIDATE_CLOSURE = "355781bbefccdedee90357f83c2bacec6768ac3c72197d8a5a02198508ae0a37"
 OLD_CLOSURE = "7d7192af09943587141855644a85d5ed19d220cc2ebedcc900b1b952f36975ae"
 DIAGNOSTIC_ROW_SHA = "8ba997b87729a79a39ffff679cddf3407154f714d044af25dfc9ede4e9710b72"
@@ -33,7 +43,37 @@ def held_secrets(entries):
                 == previous.HELD_INVENTORY_SHA, "QA_REPLACEMENT_SECRET_DRIFT")
 
 
+def v16_selected():
+    return os.environ.get("QA_REPLACEMENT_V16") == "true"
+
+
+def v16_inventory(rows, *, after, bundle_sha=None):
+    neg.require(isinstance(rows, dict) and rows.keys() == previous.START.keys(),
+                "QA_REPLACEMENT_FUNCTION_SET_DRIFT")
+    expected = {slug: (identity, version + 6, jwt, digest)
+                for slug, (identity, version, jwt, digest) in previous.START.items()}
+    parser = rows[SLUG]
+    neg.require(isinstance(parser, dict), "QA_REPLACEMENT_PARSER_MISSING")
+    digest = parser.get("ezbr_sha256") if after else V16_BUNDLE
+    neg.require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                and (not after or digest != V16_BUNDLE)
+                and (bundle_sha is None or digest == bundle_sha), "QA_V16_REPLACEMENT_BUNDLE_DRIFT")
+    expected[SLUG] = (BASE_PARSER[0], 17 if after else 16, True, digest)
+    result = []
+    for slug, (identity, version, jwt, sha) in sorted(expected.items()):
+        record = dict(zip(previous.FIELDS, (identity, slug, version, "ACTIVE", jwt, sha)))
+        row = rows[slug]
+        neg.require(isinstance(row, dict) and type(row.get("version")) is int
+                    and type(row.get("verify_jwt")) is bool
+                    and {field: row.get(field) for field in previous.FIELDS} == record,
+                    "QA_V16_FUNCTION_DRIFT:" + slug)
+        result.append(record)
+    return result
+
+
 def replacement_inventory(rows, *, after, bundle_sha=None):
+    if v16_selected():
+        return v16_inventory(rows, after=after, bundle_sha=bundle_sha)
     """Require exactly one version change on the existing parser identity."""
     if not after:
         return previous.functions(rows, 2)
@@ -75,9 +115,29 @@ def histories(read):
                 "QA_REPLACEMENT_DIAGNOSTIC_HISTORY_DRIFT")
 
 
+def v16_histories(read):
+    histories(read)
+    neg.require(json.loads(read(V16_SPENT_WAV)) ==
+                {"count": 1, "expired": True, "reserved": True, "sha": V16_SPENT_WAV_SHA},
+                "QA_V16_SPENT_WAV_HISTORY_DRIFT")
+    neg.require(json.loads(read(PRIOR_FINAL_LEDGER)) == [], "QA_V16_PRIOR_SMOKE_WINDOW_PRESENT")
+
+
+def v16_preservation(read):
+    import parser_followup_catalog as census
+
+    v16_histories(read)
+    digest = hashlib.sha256(read(census.CATALOG)).hexdigest()
+    neg.require(digest == V16_CATALOG, "QA_V16_CATALOG_DRIFT")
+    return {"catalog_sha256": digest, "diagnostic_history_sha256": DIAGNOSTIC_ROW_SHA,
+            "spent_wav_history_sha256": V16_SPENT_WAV_SHA}
+
+
 def preservation(db_env):
     import parser_followup_catalog as census
 
+    if v16_selected():
+        return v16_preservation(lambda sql: neg.db(sql, db_env))
     histories(lambda sql: neg.db(sql, db_env))
     digest = previous.catalog(neg.db(census.CATALOG, db_env), after=True)
     return {"catalog_sha256": digest, "diagnostic_history_sha256": DIAGNOSTIC_ROW_SHA}
@@ -89,7 +149,7 @@ def deployment_binding(release_sha, run_id, inventory):
                 "QA_REPLACEMENT_EVIDENCE_CONTEXT_INVALID")
     parser = next(row for row in inventory["functions"] if row["slug"] == SLUG)
     return {"project_ref": neg.REF, "release_sha": release_sha, "deployment_run_id": run_id,
-            "closure_sha256": CANDIDATE_CLOSURE, "bundle_sha256": parser["ezbr_sha256"]}
+            "closure_sha256": V16_CLOSURE if v16_selected() else CANDIDATE_CLOSURE, "bundle_sha256": parser["ezbr_sha256"]}
 
 
 def reviewed_binding():
@@ -109,13 +169,14 @@ def reviewed_binding():
     # candidate closure. All other deployments remain same-head only.
     import parser_final_smoke as final_smoke
 
-    anchor = run == final_smoke.DEPLOYMENT_RUN
+    anchor = not v16_selected() and run == final_smoke.DEPLOYMENT_RUN
     release_sha = final_smoke.DEPLOYMENT_SHA if anchor else os.environ.get("EXPECTED_SHA")
     neg.require(not anchor or value["bundle_sha256"] == final_smoke.BUNDLE,
                 "QA_REPLACEMENT_DEPLOYMENT_BUNDLE_DRIFT")
     neg.require(value["project_ref"] == neg.REF
                 and value["release_sha"] == release_sha
-                and value["deployment_run_id"] == run and value["closure_sha256"] == CANDIDATE_CLOSURE
+                and value["deployment_run_id"] == run
+                and value["closure_sha256"] == (V16_CLOSURE if v16_selected() else CANDIDATE_CLOSURE)
                 and isinstance(value["bundle_sha256"], str)
                 and re.fullmatch(r"[0-9a-f]{64}", value["bundle_sha256"]),
                 "QA_REPLACEMENT_EVIDENCE_MISMATCH")
@@ -129,7 +190,8 @@ def main():
         value = snapshot(mode)
         path.write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
     elif mode in ("old-closure", "candidate-closure"):
-        expected = OLD_CLOSURE if mode == "old-closure" else CANDIDATE_CLOSURE
+        old, current = (CANDIDATE_CLOSURE, V16_CLOSURE) if v16_selected() else (OLD_CLOSURE, CANDIDATE_CLOSURE)
+        expected = old if mode == "old-closure" else current
         neg.require(json.loads(path.read_bytes())["closureSha256"] == expected,
                     "QA_REPLACEMENT_SOURCE_CLOSURE_DRIFT")
     elif mode == "attest":

@@ -23,7 +23,9 @@ def validate(comment, env, now, min_seconds=0):
     require(lines.count("QA-PARSER-EXCLUSIVE-WINDOW") == 1, "WINDOW_BINDING_INVALID")
     require(lines.count("MAIN-MERGE-FREEZE") == 1, "WINDOW_MERGE_FREEZE_REQUIRED")
     if env.get("REPLACE_HELD") == "true":
-        require(lines.count("QA-PARSER-V11-REPLACEMENT-APPROVED") == 1,
+        marker = ("QA-PARSER-V16-REPLACEMENT-APPROVED" if env.get("QA_REPLACEMENT_V16") == "true"
+                  else "QA-PARSER-V11-REPLACEMENT-APPROVED")
+        require(lines.count(marker) == 1,
                 "WINDOW_REPLACEMENT_APPROVAL_REQUIRED")
     for prefix, value in (("release_sha=", env["RELEASE_SHA"]), ("preflight_run=", env["PRIOR_RUN"])):
         bindings = [line for line in lines if line.startswith(prefix)]

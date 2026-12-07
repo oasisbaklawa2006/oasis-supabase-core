@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       replace_held:
-        description: Replace the exact held QA v11 parser with the approved WAV fix
+        description: Replace the exact held QA v16 parser with the approved audio extraction fix
         type: boolean
         default: false
       approval_reference:
@@ -45,6 +45,7 @@ env:
   QA_REF: skhpmltfjgqitntkmclb
   CLI_VERSION: 2.117.0
   REPLACE_HELD: ${{ inputs.replace_held }}
+  QA_REPLACEMENT_V16: ${{ inputs.replace_held }}
   RELEASE_SHA: ${{ inputs.release_sha }}
   APPROVAL_REFERENCE: ${{ inputs.approval_reference }}
 jobs:
