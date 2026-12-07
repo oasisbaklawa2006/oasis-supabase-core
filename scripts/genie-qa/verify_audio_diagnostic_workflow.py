@@ -10,7 +10,7 @@ RUNS={0:"28af54ba4f403c8d7068ec17cb88d16538862640219600b7b4021839107f9028",
     1:"2db1fb1ed8f9329598bdee6e54bcfd6efbbe10098e1a011fb3455fbc6bcd1a83",
     3:"67b3f520d30dd6d8a77268e88f91e4924f14045672b87fa53014a1dcc4535054",
     7:"e4c26a43c18b6e8c8bdbcf248dbf36bf745950f6cac46523022c26f97f4ea248",
-    9:"af992ccea55809054044264990c00d9ccb7fed0e361ca2c5e89eadd0a2a19fce",
+    9:"69a58fee69ca2acdb34bdc90fa2aed810072b23d27c2fe6616bac47eee5f3a9f",
     11:"016f443e6e1e530a788d946dabb6e42d9316650c5bdd6e13d0885dc76594f9ee",
     14:"57765085cdac9eccbc61c0f83faac6a66ec424395d878c14e0b3fb00a073d68b",
     15:"a636cd4a335b87d1d9a9de5e4693981f31d7ba5eb3d2bc49be91a5e6691ee1f6",
@@ -52,7 +52,7 @@ def validate(w):
         "QA_APPROVED_CREDENTIAL_TAG":"GENIE_QA_APPROVED_CREDENTIAL_TAG","QA_WINDOW_APPROVER":"GENIE_QA_WINDOW_APPROVER",
         "APPROVAL_REFERENCE":"GENIE_QA_GEMINI_APPROVAL_REFERENCE","QA_GEMINI_APPROVAL_REFERENCE":"GENIE_QA_GEMINI_APPROVAL_REFERENCE"}
     check(job["env"]=={**{k:expr("inputs."+v) for k,v in bindings.items()},**{k:expr("vars."+v) for k,v in variables.items()},
-        "QA_SMOKE_RUN_ID":c.FRESH_RUN,"QA_AUDIO_FRESH_WAV":"true","QA_APPROVED_AUDIO_PARSER_BUNDLE":c.FRESH_PIN})
+        "QA_SMOKE_RUN_ID":c.V19_RUN,"QA_AUDIO_V19":"true","QA_APPROVED_AUDIO_PARSER_BUNDLE":c.V19_PIN})
     steps=job["steps"]
     check(len(steps)==21)
     conditions={4:"inputs.mode != 'recover'",5:"inputs.mode == 'diagnose'",

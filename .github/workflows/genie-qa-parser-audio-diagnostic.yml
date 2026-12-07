@@ -58,7 +58,7 @@ jobs:
       EXPECTED_SHA: ${{ inputs.release_sha }}
       QA_AUDIO_MODE: ${{ inputs.mode }}
       QA_AUTHORIZATION: ${{ inputs.authorization }}
-      QA_SMOKE_RUN_ID: cb9d670c-aedd-4bb7-a90c-6350fb5d8d06
+      QA_SMOKE_RUN_ID: babc9a40-4fe5-4582-b7b7-5193f3cc5abf
       QA_AUDIO_REVIEW: ${{ inputs.independent_review_comment_id }}
       QA_AUDIO_PROVIDER_REVIEW: ${{ inputs.provider_review_comment_id }}
       PRIOR_RUN: ${{ inputs.approved_preflight_run_id }}
@@ -67,8 +67,8 @@ jobs:
       RECOVERY_ARTIFACT: ${{ inputs.recovery_revocation_artifact_id }}
       QA_AUDIO_RECIPIENT_PEM: ${{ vars.GENIE_QA_AUDIO_DIAGNOSTIC_RECIPIENT_PUBLIC_KEY }}
       QA_AUDIO_RECIPIENT_SHA: ${{ vars.GENIE_QA_AUDIO_DIAGNOSTIC_RECIPIENT_SHA256 }}
-      QA_AUDIO_FRESH_WAV: "true"
-      QA_APPROVED_AUDIO_PARSER_BUNDLE: 06a7ce0c-6c54-4198-a915-021d63549a2f:14:9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1
+      QA_AUDIO_V19: "true"
+      QA_APPROVED_AUDIO_PARSER_BUNDLE: 06a7ce0c-6c54-4198-a915-021d63549a2f:19:c218b9fd075252e03835093e87ec0830de0a3ab7c5e2f8b6f4a9e9581bec107a
       QA_APPROVED_CREDENTIAL_TAG: ${{ vars.GENIE_QA_APPROVED_CREDENTIAL_TAG }}
       QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
       APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
@@ -164,7 +164,7 @@ jobs:
         if: inputs.mode == 'diagnose'
         run: |
           set -euo pipefail
-          jq -n --arg sha "$EXPECTED_SHA" --arg review "$QA_AUDIO_REVIEW" --arg prior "$PRIOR_RUN" --arg artifact "$PRIOR_ARTIFACT" '{release_sha:$sha,execution_review:$review,preflight_run:$prior,preflight_artifact:$artifact,diagnostic_run:"cb9d670c-aedd-4bb7-a90c-6350fb5d8d06",contract_sha256:"b418a71386ea6e27c2f612581428ca9ccf02d45d0faf7736c4f515e991006abc",request_sha256:"6c2444ff8e12c5b3bb9a2788b0f6f4821660f6cad57571ef946e8a06ee7b0567"}' > "$RUNNER_TEMP/qa-audio-intent.json"
+          jq -n --arg sha "$EXPECTED_SHA" --arg review "$QA_AUDIO_REVIEW" --arg prior "$PRIOR_RUN" --arg artifact "$PRIOR_ARTIFACT" '{release_sha:$sha,execution_review:$review,preflight_run:$prior,preflight_artifact:$artifact,diagnostic_run:"babc9a40-4fe5-4582-b7b7-5193f3cc5abf",contract_sha256:"b418a71386ea6e27c2f612581428ca9ccf02d45d0faf7736c4f515e991006abc",request_sha256:"6c2444ff8e12c5b3bb9a2788b0f6f4821660f6cad57571ef946e8a06ee7b0567"}' > "$RUNNER_TEMP/qa-audio-intent.json"
       - name: Retain possible-write intent before any QA mutation
         timeout-minutes: 2
         if: inputs.mode == 'diagnose'

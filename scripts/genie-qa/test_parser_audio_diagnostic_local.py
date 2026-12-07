@@ -133,6 +133,36 @@ def exact_v17(cur):
     print("QA_V17_LOCAL_SIX_SLOTS_AND_NO_REPLAY_PASS", flush=True)
 
 
+def exact_v19_wav(cur):
+    sql = (ROOT / "scripts/genie-qa/parser_audio_v19_candidate.sql").read_text()
+    sql = sql.removeprefix("BEGIN;\n").removesuffix("COMMIT;\n")
+    deny(cur, sql)
+    cur.execute("SELECT set_config('genie_qa.v19_wav_target','skhpmltfjgqitntkmclb',true)")
+    cur.execute(sql)
+    cur.execute(catalog.CATALOG)
+    assert hashlib.sha256((cur.fetchone()[0]+"\n").encode()).hexdigest() == "9053268af4ed2c0dc6b2019dbfd8e9c757e8cda3c61677d0d824413056e951bb"
+    cur.execute("""INSERT INTO genie_qa_parser_budget.audio_v19_diagnostic
+        (run_id,github_run_id,issued_at,expires_at,buyer,company,request_sha)
+        VALUES(%s,989,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '5 minutes',%s,%s,%s)""",
+                ("babc9a40-4fe5-4582-b7b7-5193f3cc5abf", A, c.COMPANY, c.fixture.REQUEST_SHA))
+    cur.execute("SELECT expires_at FROM genie_qa_parser_budget.audio_v19_diagnostic")
+    expires = cur.fetchone()[0]
+    cur.execute("SET ROLE service_role")
+    rpc = "SELECT public.genie_qa_reserve_parser_request_v1(%s,%s,%s,%s,%s)"
+    args = ("babc9a40-4fe5-4582-b7b7-5193f3cc5abf", A, c.COMPANY, c.fixture.REQUEST_SHA, expires)
+    for request, expected in (((args[0], B, *args[2:]), False), (args, True), (args, False)):
+        cur.execute(rpc, request)
+        assert cur.fetchone() == (expected,)
+    deny(cur, "UPDATE genie_qa_parser_budget.audio_v19_diagnostic SET reserved=false")
+    cur.execute("RESET ROLE")
+    deny(cur, "DELETE FROM genie_qa_parser_budget.audio_v19_diagnostic")
+    cur.execute("SELECT reserved FROM genie_qa_parser_budget.audio_final_diagnostic")
+    assert cur.fetchone() == (True,)
+    cur.execute("SELECT count(*) FROM genie_qa_parser_budget.final_smoke_v17_window")
+    assert cur.fetchone() == (0,)
+    print("QA_V19_WAV_ONE_SLOT_AND_SPENT_HISTORY_PASS", flush=True)
+
+
 def main():
     with connect() as conn,conn.cursor() as cur:
         cur.execute((ROOT/"scripts/genie-qa/parser_budget_candidate.sql").read_text())
@@ -243,6 +273,7 @@ def main():
         assert cur.fetchone() == (True,)
         print("QA_FRESH_WAV_SINGLE_RESERVATION_AND_SPENT_HISTORY_PASS", flush=True)
         exact_v17(cur)
+        exact_v19_wav(cur)
     print("QA_AUDIO_LOCAL_HISTORY_ROLE_SINGLE_CASE_CONCURRENCY_PASS",flush=True)
 
 

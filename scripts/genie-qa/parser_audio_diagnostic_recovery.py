@@ -32,6 +32,8 @@ def execute(db_env,env):
         and (expiry-control.now()).total_seconds()>=120,"AUDIO_RECOVERY_WINDOW_EXPIRED")
     presence = ("SELECT (to_regclass('genie_qa_parser_budget.audio_final_diagnostic') IS NOT NULL)::text"
                 if c.FRESH else "SELECT (to_regclass('genie_qa_parser_budget.audio_diagnostic') IS NOT NULL)::text")
+    if c.V19:
+        presence = "SELECT (to_regclass('genie_qa_parser_budget.audio_v19_diagnostic') IS NOT NULL)::text"
     present = json.loads(neg.db(presence,db_env))
     rows = json.loads(neg.db(c.LEDGER,db_env)) if present else []
     neg.require(isinstance(rows,list) and len(rows)<=1,"AUDIO_RECOVERY_LEDGER_INVALID")

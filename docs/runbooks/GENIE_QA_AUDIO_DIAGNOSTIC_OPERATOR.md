@@ -214,3 +214,9 @@ A new preflight can attest an already installed fresh-WAV table when the
 exact catalog matches and no reservation row exists. Execution rechecks that
 catalog and emptiness under lock before provisioning. Any existing reservation
 row requires reconciliation through the separately authorized recovery path.
+
+The v19 diagnostic uses a separate one-use reservation and the exact held
+v19 inventory. Its execution comment adds QA-AUDIO-FRESH-WAV-V19-APPROVED
+and binds the verified v19 parser bundle. Use QA_AUDIO_V19=true with the
+owner helper when decrypting the new ciphertext. Prior artifacts keep their
+original binding and decryption mode.
