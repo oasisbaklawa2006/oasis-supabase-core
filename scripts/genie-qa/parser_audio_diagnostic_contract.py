@@ -19,9 +19,12 @@ WORKFLOW = "oasisbaklawa2006/oasis-supabase-core/" + WORKFLOW_PATH + "@refs/head
 PIN = "06a7ce0c-6c54-4198-a915-021d63549a2f:9:87e9df117c7f65172f7a4e484fdc2e9820981b9e35233bb96e1e80556b8a4e1e"
 FRESH_RUN = "cb9d670c-aedd-4bb7-a90c-6350fb5d8d06"
 FRESH_PIN = "06a7ce0c-6c54-4198-a915-021d63549a2f:14:9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1"
-FRESH = os.environ.get("QA_AUDIO_FRESH_WAV") == "true"
+V19_RUN = "babc9a40-4fe5-4582-b7b7-5193f3cc5abf"
+V19_PIN = "06a7ce0c-6c54-4198-a915-021d63549a2f:19:c218b9fd075252e03835093e87ec0830de0a3ab7c5e2f8b6f4a9e9581bec107a"
+V19 = os.environ.get("QA_AUDIO_V19") == "true"
+FRESH = V19 or os.environ.get("QA_AUDIO_FRESH_WAV") == "true"
 if FRESH:
-    RUN, PIN = FRESH_RUN, FRESH_PIN
+    RUN, PIN = (V19_RUN, V19_PIN) if V19 else (FRESH_RUN, FRESH_PIN)
 FIELDS = ("id","slug","version","status","verify_jwt","ezbr_sha256")
 START = {
     "msg91-otp":("a48a673d-5a68-4e58-8448-2373d02876d2",27,False,"47b2b980f89ec5a813dc72e5c4de29128dfb1b4a457ee56d57a3eed3cd5c034f"),
@@ -63,6 +66,16 @@ if FRESH:
     LEDGER = "SELECT coalesce(jsonb_agg(to_jsonb(w)),'[]'::jsonb) FROM genie_qa_parser_budget.audio_final_diagnostic w"
 
 
+if V19:
+    START = {slug: (identity, version + 4, jwt, digest)
+             for slug, (identity, version, jwt, digest) in START.items()}
+    START["ai-order-parse"] = ("06a7ce0c-6c54-4198-a915-021d63549a2f", 19, True, V19_PIN.rsplit(":", 1)[1])
+    BEFORE_CATALOG = "92b6559d23304dd9093b70e475eb0f71babd5fe9c0da1439fae55b248223d6ea"
+    AFTER_CATALOG = "9053268af4ed2c0dc6b2019dbfd8e9c757e8cda3c61677d0d824413056e951bb"
+    SQL_SHA = "912c6b03e2d1989a542962a21263f545db46dc0bf684524b3612ca2935d3b2e4"
+    LEDGER = "SELECT coalesce(jsonb_agg(to_jsonb(w)),'[]'::jsonb) FROM genie_qa_parser_budget.audio_v19_diagnostic w"
+
+
 def history(value):
     require(isinstance(value, dict) and set(value) == {"legacy", "followup"}, "AUDIO_HISTORY_INVALID")
     require(all(isinstance(value[name],dict) and type(value[name].get("count")) is int
@@ -102,10 +115,14 @@ def source_sql():
     if FRESH:
         source["supabase/functions/ai-order-parse/index.ts"] = "af7750c5c8d61cd7f68d487ec45a7c607b3a9125eed6feeb8c7f68a0951e96d4"
         source["supabase/functions/_shared/geminiProvider.ts"] = "78e8b59fcf0e1894ffafca0fbbe1a5a34f66ad9fe6f0ec94a1aac2ab99a7dd2d"
+    if V19:
+        source["supabase/functions/ai-order-parse/index.ts"] = "c21a3ca6d0ae4f9ed169a9f6edd945043184126402163f1a4e6ab2a657577d2a"
+        source["supabase/functions/_shared/genieOrderParse.ts"] = "b196f963f4914e5db41e3bbfd211e88ce8ba151c9dc5a560fcf9abc75c4346a0"
     require(all(hashlib.sha256((root/name).read_text(encoding="utf-8").encode()).hexdigest()==digest for name,digest in source.items()), "AUDIO_PARSER_SOURCE_CHANGED")
     if FRESH:
-        raw = (root / "scripts/genie-qa/parser_audio_final_candidate.sql").read_bytes()
-        require(hashlib.sha256(raw).hexdigest() == "03658f3dbbf04628f4ea6c0f94377027962a19569d6f57d3505972fcc090e3d5"
+        filename = "parser_audio_v19_candidate.sql" if V19 else "parser_audio_final_candidate.sql"
+        raw = (root / "scripts/genie-qa" / filename).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == SQL_SHA
                 and raw.startswith(b"BEGIN;\n") and raw.endswith(b"COMMIT;\n"), "AUDIO_FRESH_SQL_DRIFT")
         return raw.decode().removeprefix("BEGIN;\n").removesuffix("COMMIT;\n")
     return candidate_sql()

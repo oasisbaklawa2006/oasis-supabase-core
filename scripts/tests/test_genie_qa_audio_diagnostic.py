@@ -193,7 +193,7 @@ class DiagnosticTests(unittest.TestCase):
                 life,"resume_ready",side_effect=lambda raw, read: read()==[]),patch.object(
                 life,"transaction_checks"),patch.object(neg,"assert_exact_main"),patch.object(
                 control,"execution",return_value=dt.datetime(2099,1,1,tzinfo=dt.timezone.utc)),patch.object(
-                life,"histories") as live_history,patch("parser_held_replacement.histories") as spent_history,patch.object(
+                life,"histories") as live_history,patch.object(life,"verify_followup_histories") as spent_history,patch.object(
                 c,"source_sql") as ddl,patch.object(c,"catalog"),patch.object(neg,"db",return_value=b"[]"):
             life.apply_authority({},self.env("diagnose"))
             conn.commit.assert_called_once()

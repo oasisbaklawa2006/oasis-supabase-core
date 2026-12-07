@@ -9,6 +9,7 @@ on:
       - 'scripts/genie-qa/parser_followup_candidate.sql'
       - 'scripts/genie-qa/parser_audio_diagnostic_candidate.sql'
       - 'scripts/genie-qa/parser_audio_final_candidate.sql'
+      - 'scripts/genie-qa/parser_audio_v19_candidate.sql'
       - 'scripts/genie-qa/parser_final_smoke_candidate.sql'
       - 'scripts/genie-qa/parser_final_smoke_v17_candidate.sql'
       - 'scripts/genie-qa/verify_audio_diagnostic_workflow.py'
@@ -57,6 +58,7 @@ jobs:
           /usr/bin/python3 -m unittest discover -s scripts/tests -p test_genie_qa_followup.py -v
           /usr/bin/python3 -m py_compile scripts/genie-qa/parser_audio_diagnostic_*.py scripts/genie-qa/verify_audio_diagnostic_workflow.py
           /usr/bin/python3 -m unittest discover -s scripts/tests -p test_genie_qa_audio_diagnostic.py -v
+          QA_AUDIO_V19=true PYTHONPATH=scripts/genie-qa /usr/bin/python3 -c 'from parser_audio_diagnostic_contract import source_sql; source_sql()'
           QA_AUDIO_FRESH_WAV=true PYTHONPATH=scripts/genie-qa /usr/bin/python3 - <<'PY'
           from parser_audio_diagnostic_contract import source_sql
           from negative_http_transport import Denied

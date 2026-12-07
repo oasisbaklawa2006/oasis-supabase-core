@@ -22,13 +22,22 @@ import parser_audio_diagnostic_state as state
 from verify_qa_target import validate_target
 
 
+def verify_followup_histories(read):
+    from parser_final_smoke import LEDGER, V17_LEDGER
+    from parser_held_replacement import histories as verify_spent, v16_histories
+
+    if c.V19:
+        v16_histories(read)
+        neg.require(json.loads(read(V17_LEDGER)) == [], "AUDIO_V17_SMOKE_LEDGER_NOT_EMPTY")
+    else:
+        verify_spent(read)
+        neg.require(json.loads(read(LEDGER)) == [], "AUDIO_FINAL_SMOKE_LEDGER_NOT_EMPTY")
+
+
 def histories(db_env):
     c.history(json.loads(neg.db(c.HISTORY,db_env)))
     if c.FRESH:
-        from parser_held_replacement import histories
-        from parser_final_smoke import LEDGER
-        histories(lambda sql: neg.db(sql,db_env))
-        neg.require(json.loads(neg.db(LEDGER,db_env)) == [], "AUDIO_FINAL_SMOKE_LEDGER_NOT_EMPTY")
+        verify_followup_histories(lambda sql: neg.db(sql,db_env))
 
 
 def inventory_map():
@@ -138,7 +147,10 @@ def apply_authority(db_env,env, expected_catalog=None):
             raw_catalog = (cur.fetchone()[0]+"\n").encode()
 
             def locked_rows():
-                cur.execute("LOCK TABLE genie_qa_parser_budget.audio_final_diagnostic IN SHARE ROW EXCLUSIVE MODE")
+                if c.V19:
+                    cur.execute("LOCK TABLE genie_qa_parser_budget.audio_v19_diagnostic IN SHARE ROW EXCLUSIVE MODE")
+                else:
+                    cur.execute("LOCK TABLE genie_qa_parser_budget.audio_final_diagnostic IN SHARE ROW EXCLUSIVE MODE")
                 cur.execute(c.LEDGER)
                 return cur.fetchone()[0]
 
@@ -149,12 +161,12 @@ def apply_authority(db_env,env, expected_catalog=None):
             neg.assert_exact_main()
             deadline = control.execution(env,1200)
             if c.FRESH:
-                from parser_held_replacement import histories as verify_spent_histories
-                from parser_final_smoke import LEDGER, cursor_read
-                verify_spent_histories(lambda sql: cursor_read(cur,sql))
-                cur.execute(LEDGER)
-                neg.require(cur.fetchone()[0] == [], "AUDIO_FINAL_SMOKE_LEDGER_NOT_EMPTY")
-                cur.execute("SELECT set_config('genie_qa.fresh_wav_target',%s,true)", (neg.REF,))
+                from parser_final_smoke import cursor_read
+                verify_followup_histories(lambda sql: cursor_read(cur,sql))
+                if c.V19:
+                    cur.execute("SELECT set_config('genie_qa.v19_wav_target',%s,true)", (neg.REF,))
+                else:
+                    cur.execute("SELECT set_config('genie_qa.fresh_wav_target',%s,true)", (neg.REF,))
             if not installed:
                 cur.execute(c.source_sql())
             transaction_checks(cur,True)
@@ -228,7 +240,11 @@ def seed(db_env,env,uid,expires,activate):
             insertion = """INSERT INTO genie_qa_parser_budget.audio_diagnostic
                 (run_id,github_run_id,issued_at,expires_at,buyer,company,request_sha)
                 VALUES(%s,%s,clock_timestamp(),%s,%s,%s,%s)"""
-            if c.FRESH:
+            if c.V19:
+                insertion = """INSERT INTO genie_qa_parser_budget.audio_v19_diagnostic
+                    (run_id,github_run_id,issued_at,expires_at,buyer,company,request_sha)
+                    VALUES(%s,%s,clock_timestamp(),%s,%s,%s,%s)"""
+            elif c.FRESH:
                 insertion = """INSERT INTO genie_qa_parser_budget.audio_final_diagnostic
                     (run_id,github_run_id,issued_at,expires_at,buyer,company,request_sha)
                     VALUES(%s,%s,clock_timestamp(),%s,%s,%s,%s)"""
