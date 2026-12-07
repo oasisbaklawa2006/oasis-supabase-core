@@ -19,12 +19,12 @@ import {
   buildGeminiRequest,
   callGeminiGenerateContent,
   GEMINI_GENERATE_CONTENT_URL,
-  GEMINI_QA_WAV_TIMEOUT_MS,
   type GeminiPart,
   inlineMediaPart,
   textPart,
 } from "../_shared/geminiProvider.ts";
 
+const QA_WAV_REQUEST_BUDGET_MS = 135_000;
 const QA_MAX_BODY_BYTES = 1_500_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -210,7 +210,9 @@ export async function handleGenieOrderRequest(
   req: Request,
   getEnv: (name: string) => string | undefined = (name) => Deno.env.get(name),
   fetchImpl: typeof fetch = fetch,
+  now: () => number = () => Math.floor(performance.now()),
 ): Promise<Response> {
+  const requestStartedAt = now();
   if (req.method !== "POST") {
     return json({ ok: false, error: "method not allowed" }, 405);
   }
@@ -303,8 +305,8 @@ export async function handleGenieOrderRequest(
     };
   }
 
-  // Extend the provider deadline only for a reserved QA WAV. Leave 15
-  // seconds of the platform's 150-second idle limit for other work.
+  // Include preparation in the reserved QA WAV deadline and leave 15
+  // seconds of the platform's 150-second idle limit for the response.
   const qaWav = qa && input.mode === "audio" && input.mimeType === "audio/wav";
   try {
     const raw = await callGeminiGenerateContent(
@@ -312,8 +314,8 @@ export async function handleGenieOrderRequest(
       buildGeminiRequest(parts),
       providerFetch,
       undefined,
-      undefined,
-      qaWav ? GEMINI_QA_WAV_TIMEOUT_MS : undefined,
+      qaWav ? now : undefined,
+      qaWav ? requestStartedAt + QA_WAV_REQUEST_BUDGET_MS : undefined,
     );
     const lines = validateGenieOrderLines(JSON.parse(raw));
     return json(

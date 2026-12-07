@@ -25,6 +25,9 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   let reservationBindingValid = false;
   let reservationFailure = "";
   let throwPolicyRead = false;
+  let clockMs = 0;
+  let reservationLatencyMs = 0;
+  const now = () => clockMs;
   const getEnv = (name: string): string | undefined => {
     if (name === "SUPABASE_URL") return target;
     if (name === "SUPABASE_ANON_KEY") return "synthetic-publishable-fixture";
@@ -59,6 +62,7 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     }
     if (url === qa + "/rest/v1/rpc/genie_qa_reserve_parser_request_v1") {
       reservations += 1;
+      clockMs += reservationLatencyMs;
       const payload = JSON.parse(String(init?.body));
       reservationBindingValid = payload.p_user_id === eligible &&
         payload.p_company_id === company && payload.p_run_id === company &&
@@ -236,15 +240,16 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     "lines" in timeoutBody || Number(providerCalls) !== timeoutBefore + 1
   ) throw new Error("provider timeout did not fail closed without retry");
 
-  const wav = new Request(qa + "/functions/v1/ai-order-parse", {
-    method: "POST",
-    headers: { Authorization: "Bearer synthetic.session.fixture" },
-    body: JSON.stringify({
-      mode: "audio",
-      mime_type: "audio/wav",
-      content_base64: btoa("RIFF\x04\x00\x00\x00WAVE"),
-    }),
-  });
+  const wav = () =>
+    new Request(qa + "/functions/v1/ai-order-parse", {
+      method: "POST",
+      headers: { Authorization: "Bearer synthetic.session.fixture" },
+      body: JSON.stringify({
+        mode: "audio",
+        mime_type: "audio/wav",
+        content_base64: btoa("RIFF\x04\x00\x00\x00WAVE"),
+      }),
+    });
   const originalTimeout = AbortSignal.timeout;
   const originalLog = console.error;
   const deadlines: number[] = [];
@@ -256,17 +261,40 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
   console.error = (...parts) => logs.push(parts.join(" "));
   try {
     const beforeWav = Number(providerCalls);
-    const wavTimeout = await handleGenieOrderRequest(wav, getEnv, fakeFetch);
+    reservationLatencyMs = 20_000;
+    const wavTimeout = await handleGenieOrderRequest(
+      wav(),
+      getEnv,
+      fakeFetch,
+      now,
+    );
     if (
       wavTimeout.status !== 502 || Number(providerCalls) !== beforeWav + 1 ||
-      !deadlines.some((value) => value > 134_000 && value <= 135_000) ||
+      !deadlines.includes(115_000) || deadlines.some((value) =>
+        value > 115_000
+      ) ||
       !logs.includes(
         "ai-order-parse QA WAV provider failure: INTERPRETER_PROVIDER_TIMEOUT",
       ) || logs.some((value) => value.includes("synthetic timeout"))
     ) throw new Error("QA WAV deadline, attempt cap, or redaction changed");
 
     deadlines.length = 0;
-    await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+    logs.length = 0;
+    reservationLatencyMs = 135_000;
+    const expired = await handleGenieOrderRequest(
+      wav(),
+      getEnv,
+      fakeFetch,
+      now,
+    );
+    if (
+      expired.status !== 502 || Number(providerCalls) !== beforeWav + 1 ||
+      !logs.includes(
+        "ai-order-parse QA WAV provider failure: INTERPRETER_PROVIDER_TIMEOUT",
+      )
+    ) throw new Error("exhausted QA WAV deadline allowed provider egress");
+
+    await handleGenieOrderRequest(request(), getEnv, fakeFetch, now);
     if (
       !deadlines.some((value) => value > 89_000 && value <= 90_000) ||
       deadlines.some((value) => value > 90_000)

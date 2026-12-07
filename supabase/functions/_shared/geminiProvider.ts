@@ -4,7 +4,6 @@ import { isTransientHttpStatus } from "./integrationRetryContract.ts";
 
 export const GEMINI_MODEL = "gemini-3.6-flash";
 export const GEMINI_TIMEOUT_MS = 90_000;
-export const GEMINI_QA_WAV_TIMEOUT_MS = 135_000;
 export const GEMINI_MAX_ATTEMPTS = 3;
 export const GEMINI_RETRY_DELAYS_MS = [750, 2_000] as const;
 export const GEMINI_GENERATE_CONTENT_URL =
@@ -138,15 +137,13 @@ export async function callGeminiGenerateContent(
   fetchImpl: typeof fetch = fetch,
   sleepImpl: Sleep = defaultSleep,
   nowImpl: Now = Date.now,
-  timeoutMs: typeof GEMINI_TIMEOUT_MS | typeof GEMINI_QA_WAV_TIMEOUT_MS =
-    GEMINI_TIMEOUT_MS,
+  deadline = nowImpl() + GEMINI_TIMEOUT_MS,
 ): Promise<string> {
   if (!apiKey) throw new Error("WORKER_NOT_CONFIGURED");
-  const startedAt = nowImpl();
   let lastTransientStatus: number | null = null;
 
   for (let attempt = 0; attempt < GEMINI_MAX_ATTEMPTS; attempt += 1) {
-    const remainingMs = timeoutMs - (nowImpl() - startedAt);
+    const remainingMs = deadline - nowImpl();
     if (remainingMs <= 0) {
       if (lastTransientStatus !== null) {
         throw new Error(`INTERPRETER_PROVIDER_${lastTransientStatus}`);
@@ -194,7 +191,7 @@ export async function callGeminiGenerateContent(
 
     const delayMs = GEMINI_RETRY_DELAYS_MS[attempt] ??
       GEMINI_RETRY_DELAYS_MS[GEMINI_RETRY_DELAYS_MS.length - 1];
-    const remainingAfterResponse = timeoutMs - (nowImpl() - startedAt);
+    const remainingAfterResponse = deadline - nowImpl();
     if (remainingAfterResponse <= delayMs) {
       throw new Error(`INTERPRETER_PROVIDER_${status}`);
     }
