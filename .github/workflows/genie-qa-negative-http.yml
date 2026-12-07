@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       replacement_run_id:
-        description: Successful same-SHA held v11 replacement deployment run ID
+        description: Successful same-SHA held parser replacement deployment run ID
         required: false
         type: string
         default: ""
@@ -92,5 +92,6 @@ jobs:
           QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
           QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_ROTATED_NEGATIVE_PARSER_BUNDLE || vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
           QA_REPLACEMENT_RUN: ${{ inputs.replacement_run_id }}
+          QA_REPLACEMENT_V16: ${{ inputs.replacement_run_id != '' && inputs.replacement_run_id != '47752309957' }}
           QA_HELD_BUYER_JWT: ${{ inputs.replacement_run_id == '' && secrets.GENIE_QA_HELD_BUYER_JWT || '' }}
         run: /usr/bin/python3 scripts/genie-qa/negative_http_transport.py

@@ -91,6 +91,48 @@ def final_v12(cur, conn):
     print("QA_V12_LOCAL_SIX_SLOTS_REPLAY_ROLE_ZERO_ROWS_PASS", flush=True)
 
 
+def exact_v17(cur):
+    path = ROOT / "scripts/genie-qa/parser_final_smoke_v17_candidate.sql"
+    sql = path.read_text().split("BEGIN;\n", 1)[1].removesuffix("COMMIT;\n")
+    deny(cur, sql)
+    cur.execute("SELECT set_config('genie_qa.final_smoke_v17_target','skhpmltfjgqitntkmclb',true)")
+    cur.execute(sql)
+    cur.execute(catalog.CATALOG)
+    raw = (cur.fetchone()[0] + "\n").encode()
+    from parser_final_smoke import V17_AFTER_CATALOG
+    assert hashlib.sha256(raw).hexdigest() == V17_AFTER_CATALOG
+    run = "5915b360-7f66-4d61-a87d-9c0da66b7682"
+    cur.execute("""INSERT INTO genie_qa_parser_budget.final_smoke_v17_window
+        (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)
+        VALUES(%s,clock_timestamp(),clock_timestamp()+interval '20 minutes',%s,%s,%s,%s,
+               repeat('a',64),repeat('b',64),repeat('c',64),repeat('d',64),repeat('e',64))""",
+                (run, A, B, c.COMPANY, CB))
+    cur.execute("SELECT expires_at FROM genie_qa_parser_budget.final_smoke_v17_window")
+    expires = cur.fetchone()[0]
+    cur.execute("SET ROLE service_role")
+    rpc = "SELECT public.genie_qa_reserve_parser_request_v1(%s,%s,%s,%s,%s)"
+    cur.execute(rpc, (run, B, CB, "d"*64, expires))
+    assert cur.fetchone() == (False,)
+    for buyer, company, letter in ((B, CB, "a"), *((A, c.COMPANY, key) for key in "abcde")):
+        args = (run, buyer, company, letter*64, expires)
+        cur.execute(rpc, args)
+        assert cur.fetchone() == (True,)
+        cur.execute(rpc, args)
+        assert cur.fetchone() == (False,)
+    cur.execute("SELECT reserved_mask FROM genie_qa_parser_budget.final_smoke_v17_window")
+    assert cur.fetchone() == (63,)
+    deny(cur, "DELETE FROM genie_qa_parser_budget.final_smoke_v17_window")
+    deny(cur, "UPDATE genie_qa_parser_budget.final_smoke_v17_window SET reserved_mask=0")
+    cur.execute("RESET ROLE")
+    cur.execute("DELETE FROM genie_qa_parser_budget.final_smoke_v17_window WHERE run_id=%s", (run,))
+    deny(cur, sql)
+    cur.execute("SELECT count(*) FROM genie_qa_parser_budget.final_smoke_v17_window")
+    assert cur.fetchone() == (0,)
+    cur.execute("SELECT reserved FROM genie_qa_parser_budget.audio_final_diagnostic")
+    assert cur.fetchone() == (True,)
+    print("QA_V17_LOCAL_SIX_SLOTS_AND_NO_REPLAY_PASS", flush=True)
+
+
 def main():
     with connect() as conn,conn.cursor() as cur:
         cur.execute((ROOT/"scripts/genie-qa/parser_budget_candidate.sql").read_text())
@@ -200,6 +242,7 @@ def main():
         cur.execute("SELECT reserved FROM genie_qa_parser_budget.audio_diagnostic")
         assert cur.fetchone() == (True,)
         print("QA_FRESH_WAV_SINGLE_RESERVATION_AND_SPENT_HISTORY_PASS", flush=True)
+        exact_v17(cur)
     print("QA_AUDIO_LOCAL_HISTORY_ROLE_SINGLE_CASE_CONCURRENCY_PASS",flush=True)
 
 
