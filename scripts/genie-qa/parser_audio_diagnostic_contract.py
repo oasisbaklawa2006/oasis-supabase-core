@@ -82,6 +82,12 @@ SOURCE_FILES = {'supabase/functions/ai-order-parse/index.ts': '2f452fbd4adf1dbf1
 def source_sql():
     root = Path(__file__).resolve().parents[2]
     require(all(hashlib.sha256((root/name).read_text(encoding="utf-8").encode()).hexdigest()==digest for name,digest in SOURCE_FILES.items()), "AUDIO_PARSER_SOURCE_CHANGED")
+    return candidate_sql()
+
+
+def candidate_sql():
+    """Check the original SQL and contract independently for disposable DB tests."""
+    root = Path(__file__).resolve().parents[2]
     accepted = (root / "docs/runbooks/GENIE_QA_AUDIO_DIAGNOSTIC_CONTRACT.md").read_bytes()
     require(hashlib.sha256(accepted).hexdigest() == SHA, "AUDIO_ACCEPTED_CONTRACT_DRIFT")
     raw = (root / "scripts/genie-qa/parser_audio_diagnostic_candidate.sql").read_bytes()

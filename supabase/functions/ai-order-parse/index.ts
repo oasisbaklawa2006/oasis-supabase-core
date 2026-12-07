@@ -19,6 +19,7 @@ import {
   buildGeminiRequest,
   callGeminiGenerateContent,
   GEMINI_GENERATE_CONTENT_URL,
+  GEMINI_QA_WAV_TIMEOUT_MS,
   type GeminiPart,
   inlineMediaPart,
   textPart,
@@ -302,11 +303,17 @@ export async function handleGenieOrderRequest(
     };
   }
 
+  // Extend the provider deadline only for a reserved QA WAV. Leave 15
+  // seconds of the platform's 150-second idle limit for other work.
+  const qaWav = qa && input.mode === "audio" && input.mimeType === "audio/wav";
   try {
     const raw = await callGeminiGenerateContent(
       apiKey,
       buildGeminiRequest(parts),
       providerFetch,
+      undefined,
+      undefined,
+      qaWav ? GEMINI_QA_WAV_TIMEOUT_MS : undefined,
     );
     const lines = validateGenieOrderLines(JSON.parse(raw));
     return json(
@@ -318,9 +325,19 @@ export async function handleGenieOrderRequest(
       },
       200,
     );
-  } catch {
-    // Provider errors may embed buyer evidence. Keep production logs redacted.
-    console.error("ai-order-parse provider failure (redacted)");
+  } catch (error) {
+    // Keep exception text and provider bodies private. QA WAV gets only a
+    // recognized adapter code or a fixed fallback.
+    if (qaWav) {
+      const code = error instanceof Error &&
+          /^INTERPRETER_PROVIDER_(?:[1-5][0-9]{2}|TIMEOUT|TRANSPORT|MALFORMED)$/
+            .test(error.message)
+        ? error.message
+        : "INVALID_OUTPUT_OR_UNCLASSIFIED";
+      console.error("ai-order-parse QA WAV provider failure:", code);
+    } else {
+      console.error("ai-order-parse provider failure (redacted)");
+    }
     return json({ ok: false, error: "AI provider response was invalid" }, 502);
   }
 }

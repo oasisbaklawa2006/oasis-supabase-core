@@ -235,4 +235,44 @@ Deno.test("actual parser handler requires both QA allowlist and company eligibil
     timeoutBody.error !== "AI provider response was invalid" ||
     "lines" in timeoutBody || Number(providerCalls) !== timeoutBefore + 1
   ) throw new Error("provider timeout did not fail closed without retry");
+
+  const wav = new Request(qa + "/functions/v1/ai-order-parse", {
+    method: "POST",
+    headers: { Authorization: "Bearer synthetic.session.fixture" },
+    body: JSON.stringify({
+      mode: "audio",
+      mime_type: "audio/wav",
+      content_base64: btoa("RIFF\x04\x00\x00\x00WAVE"),
+    }),
+  });
+  const originalTimeout = AbortSignal.timeout;
+  const originalLog = console.error;
+  const deadlines: number[] = [];
+  const logs: string[] = [];
+  AbortSignal.timeout = (milliseconds) => {
+    deadlines.push(milliseconds);
+    return originalTimeout(milliseconds);
+  };
+  console.error = (...parts) => logs.push(parts.join(" "));
+  try {
+    const beforeWav = Number(providerCalls);
+    const wavTimeout = await handleGenieOrderRequest(wav, getEnv, fakeFetch);
+    if (
+      wavTimeout.status !== 502 || Number(providerCalls) !== beforeWav + 1 ||
+      !deadlines.some((value) => value > 134_000 && value <= 135_000) ||
+      !logs.includes(
+        "ai-order-parse QA WAV provider failure: INTERPRETER_PROVIDER_TIMEOUT",
+      ) || logs.some((value) => value.includes("synthetic timeout"))
+    ) throw new Error("QA WAV deadline, attempt cap, or redaction changed");
+
+    deadlines.length = 0;
+    await handleGenieOrderRequest(request(), getEnv, fakeFetch);
+    if (
+      !deadlines.some((value) => value > 89_000 && value <= 90_000) ||
+      deadlines.some((value) => value > 90_000)
+    ) throw new Error("non-WAV deadline changed");
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+    console.error = originalLog;
+  }
 });
