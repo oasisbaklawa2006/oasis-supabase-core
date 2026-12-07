@@ -191,7 +191,13 @@ async function buildProviderParts(
   }
   const parts: GeminiPart[] = [
     textPart(SYSTEM_PROMPT),
-    textPart(buildGenieTextPrompt({ text: sourceText, locale: input.locale })),
+    textPart(
+      buildGenieTextPrompt({
+        text: sourceText,
+        locale: input.locale,
+        mode: input.mode,
+      }),
+    ),
   ];
 
   if (input.mode !== "text" && input.mimeType !== XLSX_MIME_TYPE) {

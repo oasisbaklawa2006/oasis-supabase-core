@@ -557,6 +557,30 @@ Deno.test("buildGenieTextPrompt embeds no-invention rules", () => {
   }
 });
 
+Deno.test("word-for-word audio guidance applies only to audio prompts", () => {
+  const input = { text: "Read the attached order evidence.", locale: "en-IN" };
+  const defaultPrompt = buildGenieTextPrompt(input);
+  for (const mode of ["text", "image", "document"] as const) {
+    if (buildGenieTextPrompt({ ...input, mode }) !== defaultPrompt) {
+      throw new Error("non-audio prompt changed");
+    }
+  }
+
+  const audioPrompt = buildGenieTextPrompt({ ...input, mode: "audio" });
+  for (
+    const rule of [
+      "exactly as spoken",
+      "every word in a multi-word name",
+      "similar-sounding words",
+      "omit the line for clarification",
+    ]
+  ) {
+    if (!audioPrompt.includes(rule)) {
+      throw new Error("audio prompt guard missing");
+    }
+  }
+});
+
 Deno.test("extractResponsesText reads structured response text", () => {
   const text = extractResponsesText({
     output: [{ content: [{ type: "output_text", text: '{"lines":[]}' }] }],
