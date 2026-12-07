@@ -67,14 +67,24 @@ def sentinel_absent(db_env):
     neg.require(present is False,"AUDIO_POLICY_SENTINEL_ASSIGNED")
 
 
+def resume_ready(raw, read_rows):
+    """Accept the reviewed installed catalog only while its one-use slot is empty."""
+    installed = c.FRESH and hashlib.sha256(raw).hexdigest() == c.AFTER_CATALOG
+    c.catalog(raw, installed)
+    if installed:
+        neg.require(read_rows() == [], "AUDIO_AUTHORITY_ALREADY_USED")
+    return installed
+
+
 def snapshot(db_env,env):
     sentinel_absent(db_env)
     neg.scope(db_env)
     neg.require(neg.snapshot(db_env)==neg.BASELINE and not shared.markers(db_env,c.RUN), "AUDIO_BASELINE_DRIFT")
     histories(db_env)
-    c.catalog(neg.db(census.CATALOG,db_env))
+    raw_catalog = neg.db(census.CATALOG,db_env)
+    resume_ready(raw_catalog, lambda: json.loads(neg.db(c.LEDGER,db_env)))
     return {**c.binding(env["EXPECTED_SHA"],env["QA_AUDIO_RECIPIENT_SHA"]),
-        "catalog_sha256":c.BEFORE_CATALOG,"protected_sha256":neg.BASELINE,"ddl_sha256":c.SQL_SHA,
+        "catalog_sha256":hashlib.sha256(raw_catalog).hexdigest(),"protected_sha256":neg.BASELINE,"ddl_sha256":c.SQL_SHA,
         "secret_inventory_sha256":shared.inventory_digest(held(0)),
         "functions":c.functions(neg.function_inventory(),0),"provider_review_comment":env["QA_AUDIO_PROVIDER_REVIEW"],"policy_sentinel":c.POLICY_SENTINEL,
         **control.custody(env),"retention_hours":24}
@@ -118,24 +128,35 @@ def transaction_checks(cur,after, *, protected=True):
         neg.require(hashlib.sha256((cur.fetchone()[0]+"\n").encode()).hexdigest()==neg.BASELINE,"AUDIO_TRANSACTION_PRESERVATION_FAILED")
 
 
-def apply_authority(db_env,env):
+def apply_authority(db_env,env, expected_catalog=None):
     conn = connect(db_env)
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT run_id FROM genie_qa_parser_budget.run_window FOR UPDATE")
             cur.execute("SELECT run_id FROM genie_qa_parser_budget.followup_window FOR UPDATE")
-            transaction_checks(cur,False)
+            cur.execute(census.CATALOG)
+            raw_catalog = (cur.fetchone()[0]+"\n").encode()
+
+            def locked_rows():
+                cur.execute("LOCK TABLE genie_qa_parser_budget.audio_final_diagnostic IN SHARE ROW EXCLUSIVE MODE")
+                cur.execute(c.LEDGER)
+                return cur.fetchone()[0]
+
+            installed = resume_ready(raw_catalog, locked_rows)
+            if expected_catalog is not None:
+                neg.require(hashlib.sha256(raw_catalog).hexdigest()==expected_catalog,"AUDIO_PREFLIGHT_DRIFT")
+            transaction_checks(cur,installed)
             neg.assert_exact_main()
             deadline = control.execution(env,1200)
             if c.FRESH:
-                from parser_held_replacement import histories
+                from parser_held_replacement import histories as verify_spent_histories
                 from parser_final_smoke import LEDGER, cursor_read
-                histories(lambda sql: cursor_read(cur,sql))
+                verify_spent_histories(lambda sql: cursor_read(cur,sql))
                 cur.execute(LEDGER)
                 neg.require(cur.fetchone()[0] == [], "AUDIO_FINAL_SMOKE_LEDGER_NOT_EMPTY")
                 cur.execute("SELECT set_config('genie_qa.fresh_wav_target',%s,true)", (neg.REF,))
-            sql = c.source_sql()
-            cur.execute(sql)
+            if not installed:
+                cur.execute(c.source_sql())
             transaction_checks(cur,True)
             neg.assert_exact_main()
             control.execution(env,1200)
@@ -241,7 +262,7 @@ def prepare(db_env,env,before):
                                    "held_sha256":before["secret_inventory_sha256"]})
     # Workflow has already retained durable possible-write intent. A failed or
     # ambiguous DDL commit may not be retried; the finalizer still reconciles.
-    apply_authority(db_env,env)
+    apply_authority(db_env,env,before["catalog_sha256"])
     tokens = {}
     # The separate always-run finalizer uses the durable ownership marker even
     # if provisioning raises before returning its session.
