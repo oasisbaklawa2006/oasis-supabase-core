@@ -15,6 +15,7 @@ on:
       - 'scripts/genie-qa/test_parser_budget_local.sh'
       - 'supabase/functions/ai-order-parse/**'
       - 'supabase/functions/_shared/genieOrderParse*.ts'
+      - 'supabase/functions/_shared/geminiProvider*.ts'
       - 'supabase/functions/_shared/genieSpreadsheet*.ts'
       - 'scripts/genie-qa/negative_http_transport.py'
       - 'scripts/genie-qa/verify_qa_target.py'
@@ -60,7 +61,7 @@ jobs:
       - run: |
           deno fmt --check supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
           deno lint supabase/functions/ai-order-parse/index.ts supabase/functions/_shared/genieOrderParse.ts supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
-          deno test supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts
+          deno test supabase/functions/_shared/genieOrderParse.test.ts supabase/functions/ai-order-parse/index.test.ts supabase/functions/_shared/geminiProvider.test.ts
           deno check supabase/functions/ai-order-parse/index.ts
           PYTHONPATH=scripts/genie-qa /usr/bin/python3 -c 'import json; import parser_audio_diagnostic_contract as c; buyer="00000000-0000-4000-8000-000000000002"; print(json.dumps({"buyer":buyer,"values":c.access_binding(buyer,"2030-01-01T00:19:00Z")}))' > "$RUNNER_TEMP/qa-audio-offline-policy.json"
           deno fmt --check scripts/genie-qa/parser_audio_diagnostic_policy.test.ts

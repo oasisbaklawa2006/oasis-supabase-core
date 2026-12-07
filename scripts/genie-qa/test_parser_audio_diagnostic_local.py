@@ -54,7 +54,7 @@ def main():
         histories = cur.fetchall()
         cur.execute(catalog.CATALOG)
         c.catalog((cur.fetchone()[0]+"\n").encode())
-        cur.execute(c.source_sql())
+        cur.execute(c.candidate_sql())
         cur.execute(catalog.CATALOG)
         raw = (cur.fetchone()[0]+"\n").encode()
         print("AUDIO_LOCAL_AFTER_CATALOG="+hashlib.sha256(raw).hexdigest(),flush=True)

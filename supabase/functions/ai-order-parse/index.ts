@@ -24,6 +24,7 @@ import {
   textPart,
 } from "../_shared/geminiProvider.ts";
 
+const QA_WAV_REQUEST_BUDGET_MS = 135_000;
 const QA_MAX_BODY_BYTES = 1_500_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -209,7 +210,9 @@ export async function handleGenieOrderRequest(
   req: Request,
   getEnv: (name: string) => string | undefined = (name) => Deno.env.get(name),
   fetchImpl: typeof fetch = fetch,
+  now: () => number = () => Math.floor(performance.now()),
 ): Promise<Response> {
+  const requestStartedAt = now();
   if (req.method !== "POST") {
     return json({ ok: false, error: "method not allowed" }, 405);
   }
@@ -302,11 +305,17 @@ export async function handleGenieOrderRequest(
     };
   }
 
+  // Include preparation in the reserved QA WAV deadline and leave 15
+  // seconds of the platform's 150-second idle limit for the response.
+  const qaWav = qa && input.mode === "audio" && input.mimeType === "audio/wav";
   try {
     const raw = await callGeminiGenerateContent(
       apiKey,
       buildGeminiRequest(parts),
       providerFetch,
+      undefined,
+      qaWav ? now : undefined,
+      qaWav ? requestStartedAt + QA_WAV_REQUEST_BUDGET_MS : undefined,
     );
     const lines = validateGenieOrderLines(JSON.parse(raw));
     return json(
@@ -318,9 +327,19 @@ export async function handleGenieOrderRequest(
       },
       200,
     );
-  } catch {
-    // Provider errors may embed buyer evidence. Keep production logs redacted.
-    console.error("ai-order-parse provider failure (redacted)");
+  } catch (error) {
+    // Keep exception text and provider bodies private. QA WAV gets only a
+    // recognized adapter code or a fixed fallback.
+    if (qaWav) {
+      const code = error instanceof Error &&
+          /^INTERPRETER_PROVIDER_(?:[1-5][0-9]{2}|TIMEOUT|TRANSPORT|MALFORMED)$/
+            .test(error.message)
+        ? error.message
+        : "INVALID_OUTPUT_OR_UNCLASSIFIED";
+      console.error("ai-order-parse QA WAV provider failure:", code);
+    } else {
+      console.error("ai-order-parse provider failure (redacted)");
+    }
     return json({ ok: false, error: "AI provider response was invalid" }, 502);
   }
 }

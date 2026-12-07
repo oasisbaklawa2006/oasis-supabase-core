@@ -134,7 +134,10 @@ class DiagnosticTests(unittest.TestCase):
                     owner.local_owner()
 
     def test_source_sql_and_accepted_contract_are_pinned_without_overrides(self):
-        sql=c.source_sql()
+        # The historical run never accepts the new parser source.
+        with self.assertRaisesRegex(neg.Denied, "AUDIO_PARSER_SOURCE_CHANGED"):
+            c.source_sql()
+        sql=c.candidate_sql()
         self.assertIn("CREATE TABLE genie_qa_parser_budget.audio_diagnostic",sql)
         self.assertNotIn("BEGIN;",sql)
         self.assertNotIn("COMMIT;",sql)
@@ -162,7 +165,7 @@ class DiagnosticTests(unittest.TestCase):
                  "QA_DATABASE_URL":"postgresql://postgres:synthetic@db.skhpmltfjgqitntkmclb.supabase.co:5432/postgres",
                  "QA_CA_CERT_PEM":"synthetic","QA_SYNTHETIC_FIXTURE_DIR":tmp}
             with patch.dict(os.environ,env,clear=True),patch.object(control,"acceptance"),patch.object(
-                    control,"retention"),patch.object(c.fixture,"inspect_approved_fixture"),patch.object(neg,"assert_exact_main"),patch.object(
+                    control,"retention"),patch.object(c,"source_sql"),patch.object(c.fixture,"inspect_approved_fixture"),patch.object(neg,"assert_exact_main"),patch.object(
                     life,"snapshot",return_value={"bounded":"proof"}),patch.object(life,"prepare") as prepare,patch.object(
                     life,"connect") as connect,contextlib.redirect_stdout(io.StringIO()):
                 life.main()
@@ -173,7 +176,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_transaction_readback_failure_rolls_back_before_any_identity_or_provider(self):
         conn=MagicMock()
         with patch.object(life,"connect",return_value=conn),patch.object(life,"transaction_checks",side_effect=[None,neg.Denied("drift")]),patch.object(
-                control,"execution",return_value=dt.datetime(2099,1,1,tzinfo=dt.timezone.utc)),patch.object(neg,"assert_exact_main"):
+                control,"execution",return_value=dt.datetime(2099,1,1,tzinfo=dt.timezone.utc)),patch.object(neg,"assert_exact_main"),patch.object(c,"source_sql",side_effect=c.candidate_sql):
             with self.assertRaisesRegex(neg.Denied,"drift"):
                 life.apply_authority({},self.env("diagnose"))
             conn.commit.assert_not_called()

@@ -137,13 +137,13 @@ export async function callGeminiGenerateContent(
   fetchImpl: typeof fetch = fetch,
   sleepImpl: Sleep = defaultSleep,
   nowImpl: Now = Date.now,
+  deadline = nowImpl() + GEMINI_TIMEOUT_MS,
 ): Promise<string> {
   if (!apiKey) throw new Error("WORKER_NOT_CONFIGURED");
-  const startedAt = nowImpl();
   let lastTransientStatus: number | null = null;
 
   for (let attempt = 0; attempt < GEMINI_MAX_ATTEMPTS; attempt += 1) {
-    const remainingMs = GEMINI_TIMEOUT_MS - (nowImpl() - startedAt);
+    const remainingMs = deadline - nowImpl();
     if (remainingMs <= 0) {
       if (lastTransientStatus !== null) {
         throw new Error(`INTERPRETER_PROVIDER_${lastTransientStatus}`);
@@ -191,7 +191,7 @@ export async function callGeminiGenerateContent(
 
     const delayMs = GEMINI_RETRY_DELAYS_MS[attempt] ??
       GEMINI_RETRY_DELAYS_MS[GEMINI_RETRY_DELAYS_MS.length - 1];
-    const remainingAfterResponse = GEMINI_TIMEOUT_MS - (nowImpl() - startedAt);
+    const remainingAfterResponse = deadline - nowImpl();
     if (remainingAfterResponse <= delayMs) {
       throw new Error(`INTERPRETER_PROVIDER_${status}`);
     }
