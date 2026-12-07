@@ -209,3 +209,8 @@ recipient fingerprint and one-day ciphertext retention checks still apply.
 For local decryption at the execution checkout, invoke the existing owner
 helper with QA_AUDIO_FRESH_WAV=true. Verify the ciphertext hash against the
 successful run's final evidence and use the original encrypted private key.
+
+A new preflight can attest an already installed fresh-WAV table when the
+exact catalog matches and no reservation row exists. Execution rechecks that
+catalog and emptiness under lock before provisioning. Any existing reservation
+row requires reconciliation through the separately authorized recovery path.

@@ -173,9 +173,37 @@ class DiagnosticTests(unittest.TestCase):
                 connect.assert_not_called()
                 self.assertEqual(json.loads((Path(tmp)/"preflight.json").read_text()),{"bounded":"proof"})
 
+    def test_resume_requires_exact_installed_catalog_and_empty_slot(self):
+        raw=b"reviewed installed catalog\n"
+        read=MagicMock(return_value=[])
+        with patch.object(c,"FRESH",True),patch.object(c,"AFTER_CATALOG",hashlib.sha256(raw).hexdigest()):
+            self.assertTrue(life.resume_ready(raw,read))
+            read.assert_called_once_with()
+            read.return_value=[{"reserved":False}]
+            with self.assertRaisesRegex(neg.Denied,"AUDIO_AUTHORITY_ALREADY_USED"):
+                life.resume_ready(raw,read)
+            with self.assertRaisesRegex(neg.Denied,"AUDIO_CATALOG_DRIFT"):
+                life.resume_ready(b"drift",read)
+
+    def test_resume_checks_history_without_reinstalling_authority(self):
+        conn=MagicMock()
+        cur=conn.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect=[("reviewed",),([],),([],)]
+        with patch.object(c,"FRESH",True),patch.object(life,"connect",return_value=conn),patch.object(
+                life,"resume_ready",side_effect=lambda raw, read: read()==[]),patch.object(
+                life,"transaction_checks"),patch.object(neg,"assert_exact_main"),patch.object(
+                control,"execution",return_value=dt.datetime(2099,1,1,tzinfo=dt.timezone.utc)),patch.object(
+                life,"histories") as live_history,patch("parser_held_replacement.histories") as spent_history,patch.object(
+                c,"source_sql") as ddl,patch.object(c,"catalog"),patch.object(neg,"db",return_value=b"[]"):
+            life.apply_authority({},self.env("diagnose"))
+            conn.commit.assert_called_once()
+            live_history.assert_called_once_with({})
+            self.assertTrue(callable(spent_history.call_args.args[0]))
+            ddl.assert_not_called()
+
     def test_transaction_readback_failure_rolls_back_before_any_identity_or_provider(self):
         conn=MagicMock()
-        with patch.object(life,"connect",return_value=conn),patch.object(life,"transaction_checks",side_effect=[None,neg.Denied("drift")]),patch.object(
+        with patch.object(life,"resume_ready",return_value=False),patch.object(life,"connect",return_value=conn),patch.object(life,"transaction_checks",side_effect=[None,neg.Denied("drift")]),patch.object(
                 control,"execution",return_value=dt.datetime(2099,1,1,tzinfo=dt.timezone.utc)),patch.object(neg,"assert_exact_main"),patch.object(c,"source_sql",side_effect=c.candidate_sql):
             with self.assertRaisesRegex(neg.Denied,"drift"):
                 life.apply_authority({},self.env("diagnose"))
