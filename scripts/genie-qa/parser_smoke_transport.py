@@ -7,6 +7,7 @@ import signal
 
 import parser_authenticated_smoke as smoke
 import parser_smoke_state as state
+import parser_final_smoke as final_smoke
 import parser_followup_contract as followup
 from negative_http_transport import Denied, require
 
@@ -91,9 +92,10 @@ def main():
     signal.signal(signal.SIGALRM, interrupted)
     signal.alarm(min(PROBE_ALARM_SECONDS, remaining))
     try:
+        options = {"wav_timeout": 155} if final_smoke.selected(env) else {}
         smoke.run_probes(env["QA_PUBLISHABLE_KEY"], tuple(row[1] for row in sessions),
                          Path(env["QA_SYNTHETIC_FIXTURE_DIR"]),
-                         env["QA_APPROVED_MANIFEST_SHA256"], approved=True)
+                         env["QA_APPROVED_MANIFEST_SHA256"], approved=True, **options)
     finally:
         signal.alarm(0)
 

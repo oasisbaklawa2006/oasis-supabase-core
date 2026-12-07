@@ -26,6 +26,7 @@ import parser_smoke_transport as transport
 import parser_function_versions as versions
 import parser_followup_contract as followup
 import parser_followup_catalog as followup_catalog
+import parser_final_smoke as final_smoke
 from verify_qa_target import validate_target
 
 AUTH = "AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE"
@@ -82,9 +83,12 @@ def context(env, *, live_main=True):
             env.get("GITHUB_WORKFLOW_REF") == WORKFLOW and
             env.get("GITHUB_WORKFLOW_SHA") == env.get("EXPECTED_SHA") == env.get("GITHUB_SHA") and
             re.fullmatch(r"[0-9a-f]{40}", env.get("EXPECTED_SHA", "")) and
-            env.get("QA_APPROVED_PARSER_BUNDLE") == PIN,
+            env.get("QA_APPROVED_PARSER_BUNDLE") == (final_smoke.PIN if final_smoke.selected(env) else PIN),
             "QA_SMOKE_SCOPE_DENIED")
     require(env.get("QA_AUTHORIZATION") in (AUTH, followup.AUTH, RECOVERY), "QA_SMOKE_AUTHORIZATION_REQUIRED")
+    if final_smoke.selected(env):
+        require(env.get("GITHUB_RUN_ATTEMPT") == "1" and env["QA_AUTHORIZATION"] in (AUTH, RECOVERY),
+                "QA_FINAL_SMOKE_ONCE_OR_RECOVERY_REQUIRED")
     validate_target(env.get("QA_DATABASE_URL", ""), mode="apply")
     if live_main:
         neg.assert_exact_main()
@@ -114,8 +118,15 @@ def review(env, minimum):
                      "fixture_run=" + env["QA_FIXTURE_RUN"],
                      "fixture_artifact=" + env["QA_FIXTURE_ARTIFACT"],
                      "manifest_sha256=" + env["QA_APPROVED_MANIFEST_SHA256"],
-                     "provider_cap_inr=100", "gemini_only=true",
-                     "synthetic_only=true", "provider_retention_reviewed=true")
+                     "gemini_only=true", "synthetic_only=true", "provider_retention_reviewed=true")
+        if final_smoke.selected(env):
+            required += ("QA-GENIE-V12-FINAL-SIX-SLOT-APPROVED",
+                         "deployment_run=" + final_smoke.DEPLOYMENT_RUN,
+                         "bundle_sha256=" + final_smoke.BUNDLE,
+                         "provider_project=gen-lang-client-0476206640",
+                         "billing_mode=free-tier-billing-disabled", "provider_cap_inr=0")
+        else:
+            required += ("provider_cap_inr=100",)
         if env["QA_AUTHORIZATION"] == followup.AUTH:
             required += ("QA-GENIE-ONE-FOLLOWUP-SMOKE-APPROVED",
                          "legacy_run=" + followup.LEGACY_RUN, "legacy_sha256=" + followup.LEGACY_SHA)
@@ -178,6 +189,8 @@ def markers(db_env, run):
 
 
 def ledger(db_env):
+    if final_smoke.selected(os.environ):
+        return final_smoke.ledger(db_env)
     query = followup.LEDGER if os.environ.get("QA_SMOKE_RUN_ID") == followup.FOLLOWUP_RUN else LEDGER
     rows = json.loads(neg.db(query, db_env))
     require(isinstance(rows, list) and len(rows) <= 1, "QA_SMOKE_LEDGER_AMBIGUOUS")
@@ -221,29 +234,52 @@ def record_recycle(operation):
                                "release_sha": os.environ["EXPECTED_SHA"], "operation": operation})
 
 
-def held_inventory():
-    count = recycle_count()
-    neg.inventory(count)
-    neg.exact_function_set(count)
-    _, tag = inv.approved_credential(neg.management("secrets"))
+def verified_held_secrets(*, is_final):
+    entries = neg.management("secrets")
+    approval, tag = inv.approved_credential(entries)
     require(hmac.compare_digest(tag, os.environ.get("QA_APPROVED_CREDENTIAL_TAG", "")),
             "QA_SMOKE_CREDENTIAL_DRIFT")
+    if is_final:
+        final_smoke.verify_credential(approval, tag)
+        final_smoke.replacement.held_secrets(entries)
+        return {row["name"]: row["value"] for row in entries}
     return secrets_map()
+
+
+def held_inventory():
+    count = recycle_count()
+    is_final = final_smoke.selected(os.environ)
+    if is_final:
+        validate_functions(count)
+    else:
+        neg.inventory(count)
+        neg.exact_function_set(count)
+    return verified_held_secrets(is_final=is_final)
+
+
+def validate_functions(recycles):
+    rows = neg.function_inventory()
+    if final_smoke.selected(os.environ):
+        return final_smoke.inventory(rows, recycles)
+    return versions.validate(rows, recycles)
 
 
 def active_inventory(original, values):
     require(secrets_map() == {**original, **value_digests(values)},
             "QA_SMOKE_ACTIVATION_READBACK")
-    require(os.environ.get("QA_APPROVED_PARSER_BUNDLE") == PIN and recycle_count() == 1,
+    require(os.environ.get("QA_APPROVED_PARSER_BUNDLE") ==
+            (final_smoke.PIN if final_smoke.selected(os.environ) else PIN) and recycle_count() == 1,
             "QA_RECYCLE_ACTIVE_PHASE_INVALID")
     # Exact code identities, JWT flags, hashes and the one recorded POST bump;
     # no provider credential or run-bound access digest is relaxed.
-    functions = versions.validate(neg.function_inventory(), 1)
+    functions = validate_functions(1)
     approval, tag = inv.approved_credential(neg.management("secrets"))
+    if final_smoke.selected(os.environ):
+        final_smoke.verify_credential(approval, tag)
     require(hmac.compare_digest(tag, os.environ.get("QA_APPROVED_CREDENTIAL_TAG", "")),
             "QA_SMOKE_CREDENTIAL_DRIFT")
     require(secrets_map() == {**original, **value_digests(values)} and
-            versions.validate(neg.function_inventory(), 1) == functions,
+            validate_functions(1) == functions,
             "QA_SMOKE_ACTIVATION_READBACK_RACE")
     return {"project_ref": neg.REF, "credential_approval": approval,
             "credential_tag": tag, "functions": functions}
@@ -260,7 +296,7 @@ def mutate_secrets(method, body):
     # Missing/uncertain POST evidence prevents certification after cleanup.
     if method == "POST":
         require(recycle_count() == 0, "QA_RECYCLE_POST_ALREADY_USED")
-        versions.validate(neg.function_inventory(), 0)
+        validate_functions(0)
         record_recycle("POST-ATTEMPT")
     require(not (private / ("version-post.json" if method == "POST" else
                             "version-delete.json")).exists(), "QA_RECYCLE_OPERATION_ALREADY_USED")
@@ -342,9 +378,7 @@ def check_isolation(public, identities):
     print("QA_SMOKE_TWO_BUYER_CART_ISOLATION_PASS", flush=True)
 
 
-def seed(db_env, run, ids, digests, expires, before_commit, *, is_followup=False):
-    require(type(is_followup) is bool and (not is_followup or run == followup.FOLLOWUP_RUN),
-            "QA_FOLLOWUP_FIXED_RUN_REQUIRED")
+def reservation_connection(db_env):
     validate_target(db_env["PGDATABASE"], mode="apply")
     require(not any(k.startswith("PG") for k in os.environ), "AMBIENT_LIBPQ_ENV_DENIED")
     import psycopg2
@@ -353,10 +387,30 @@ def seed(db_env, run, ids, digests, expires, before_commit, *, is_followup=False
                             client_encoding="UTF8", options="-c statement_timeout=15000 -c lock_timeout=2000")
     try:
         conn.set_session(autocommit=False, readonly=False, isolation_level="SERIALIZABLE")
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def seed(db_env, run, ids, digests, expires, before_commit, *, is_followup=False):
+    require(type(is_followup) is bool and (not is_followup or run == followup.FOLLOWUP_RUN),
+            "QA_FOLLOWUP_FIXED_RUN_REQUIRED")
+    is_final = run == final_smoke.RUN
+    conn = reservation_connection(db_env)
+    try:
         with conn.cursor() as cur:
             cur.execute("SELECT current_user, current_setting('transaction_read_only')")
             require(cur.fetchone() == ("postgres", "off"), "QA_SMOKE_DB_AUTHORITY")
-            if is_followup:
+            if is_final:
+                final_smoke.install(cur)
+                cur.execute("""INSERT INTO genie_qa_parser_budget.final_smoke_window
+                (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,
+                 text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)
+                VALUES (%s,clock_timestamp(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (run, expires, ids[0], ids[1], COMPANIES[0], COMPANIES[1],
+                 *(digests[name] for name in ("text_sha","png_sha","pdf_sha","wav_sha","xlsx_sha"))))
+            elif is_followup:
                 cur.execute(followup.HISTORY)
                 followup.validate_history(cur.fetchone()[0])
                 cur.execute(followup_catalog.CATALOG)
@@ -377,7 +431,7 @@ def seed(db_env, run, ids, digests, expires, before_commit, *, is_followup=False
                 (run, expires, ids[0], ids[1], COMPANIES[0], COMPANIES[1],
                  *(digests[name] for name in ("text_sha","png_sha","pdf_sha","wav_sha","xlsx_sha"))))
             require(cur.rowcount == 1, "QA_SMOKE_LEDGER_SEED_FAILED")
-            cur.execute(followup.LEDGER if is_followup else LEDGER)
+            cur.execute(final_smoke.LEDGER if is_final else (followup.LEDGER if is_followup else LEDGER))
             rows = cur.fetchone()[0]
             require(isinstance(rows, list) and len(rows) == 1 and
                     rows[0]["run_id"] == run and rows[0]["reserved_mask"] == 0 and
@@ -585,7 +639,15 @@ def execute(db_env):
             revoke_expected(expected)
         finally:
             cleanup(db_env, service_key(env), neg.public_key(), run, {})
-        held_inventory()
+        if final_smoke.selected(env):
+            require(not set(NAMES).intersection(secrets_map()), "QA_FINAL_SMOKE_ACCESS_REMAINS")
+            final_smoke.close(db_env, run, reservation_connection)
+            # A separate cleanup can establish the held exact code without
+            # guessing whether the aborted original POST/DELETE recycled twice.
+            final_smoke.closed_inventory(neg.function_inventory())
+            verified_held_secrets(is_final=True)
+        else:
+            held_inventory()
         print("QA_SMOKE_RECOVERY_PRESERVATION_PASS", flush=True)
         return
     public = neg.public_key()
@@ -597,7 +659,9 @@ def execute(db_env):
             and not ledger(db_env), "QA_SMOKE_BASELINE_CHANGED_OR_LEDGER_SPENT")
     original_secrets = held_inventory()
     is_followup = env["QA_AUTHORIZATION"] == followup.AUTH
-    if is_followup:
+    if final_smoke.selected(env):
+        final_smoke.replacement.preservation(db_env)
+    elif is_followup:
         followup.validate_history(json.loads(neg.db(followup.HISTORY, db_env)))
         followup_catalog.validate(neg.db(followup_catalog.CATALOG, db_env), "after")
     else:
@@ -727,6 +791,10 @@ def finalize(db_env, run, env):
                 revoked = True
             finally:
                 cleanup(db_env, service_key(env), neg.public_key(), run, tokens)
+            if final_smoke.selected(env):
+                require(not set(NAMES).intersection(secrets_map()), "QA_FINAL_SMOKE_ACCESS_REMAINS")
+                final_smoke.close(db_env, run, reservation_connection)
+                require(neg.snapshot(db_env) == neg.BASELINE, "QA_SMOKE_PRESERVATION_FAILED")
             require(hmac.compare_digest(inventory_digest(held_inventory()), held_sha),
                     "QA_SMOKE_FINAL_SECRET_DRIFT")
         finally:

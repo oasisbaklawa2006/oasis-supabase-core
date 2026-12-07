@@ -36,6 +36,61 @@ def reserve(run=c.RUN,buyer=A,company=c.COMPANY,digest=c.fixture.REQUEST_SHA):
         return cur.fetchone()[0]
 
 
+def final_v12(cur, conn):
+    import parser_final_smoke as final
+
+    ddl = final.source_sql()
+    deny(cur, ddl)
+    cur.execute("SELECT set_config('genie_qa.final_smoke_target','skhpmltfjgqitntkmclb',true)")
+    cur.execute(ddl)
+    raw = final.cursor_read(cur, catalog.CATALOG)
+    print("FINAL_SMOKE_LOCAL_CATALOG=" + hashlib.sha256(raw).hexdigest(), flush=True)
+    final.check_after(raw)
+    cur.execute("""INSERT INTO genie_qa_parser_budget.final_smoke_window
+        (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,text_sha,png_sha,pdf_sha,wav_sha,xlsx_sha)
+        VALUES(%s,clock_timestamp(),clock_timestamp()+interval '20 minutes',%s,%s,%s,%s,
+               repeat('a',64),repeat('b',64),repeat('c',64),repeat('d',64),repeat('e',64))""",
+                (final.RUN, A, B, c.COMPANY, CB))
+    cur.execute("SELECT expires_at FROM genie_qa_parser_budget.final_smoke_window")
+    expiry = cur.fetchone()[0]
+    conn.commit()
+
+    def probe(buyer, company, letter, run=final.RUN, expires=expiry):
+        with connect() as probe_conn, probe_conn.cursor() as probe_cur:
+            probe_cur.execute("SET ROLE service_role")
+            probe_cur.execute("SELECT public.genie_qa_reserve_parser_request_v1(%s,%s,%s,%s,%s)",
+                              (run, buyer, company, letter * 64, expires))
+            return probe_cur.fetchone()[0]
+
+    for args in ((A, CB, "a"), (B, CB, "d"), (B, c.COMPANY, "a"), (A, c.COMPANY, "f"),
+                 (A, c.COMPANY, "a", old.FOLLOWUP_RUN), (A, c.COMPANY, "a", final.RUN, None)):
+        assert probe(*args) is False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: probe(A, c.COMPANY, "a"), range(2)))
+    assert sorted(results) == [False, True]
+    for buyer, company, letter in ((B, CB, "a"), *((A, c.COMPANY, key) for key in "bcde")):
+        assert probe(buyer, company, letter) is True
+        assert probe(buyer, company, letter) is False
+    cur.execute("SET ROLE service_role")
+    deny(cur, "DELETE FROM genie_qa_parser_budget.final_smoke_window")
+    deny(cur, "UPDATE genie_qa_parser_budget.final_smoke_window SET reserved_mask=0")
+    cur.execute("RESET ROLE")
+    cur.execute("SET ROLE authenticated")
+    deny(cur, "SELECT * FROM genie_qa_parser_budget.final_smoke_window")
+    deny(cur, "SELECT public.genie_qa_reserve_parser_request_v1(NULL,NULL,NULL,NULL,NULL)")
+    cur.execute("RESET ROLE")
+    cur.execute("SELECT reserved_mask FROM genie_qa_parser_budget.final_smoke_window")
+    assert cur.fetchone() == (63,)
+    cur.execute("DELETE FROM genie_qa_parser_budget.final_smoke_window WHERE run_id=%s", (final.RUN,))
+    assert cur.rowcount == 1
+    cur.execute("SELECT set_config('genie_qa.final_smoke_target','skhpmltfjgqitntkmclb',true)")
+    deny(cur, ddl)
+    conn.commit()
+    assert probe(A, c.COMPANY, "a") is False
+    assert final.cursor_read(cur, final.LEDGER) == b"[]\n"
+    print("QA_V12_LOCAL_SIX_SLOTS_REPLAY_ROLE_ZERO_ROWS_PASS", flush=True)
+
+
 def main():
     with connect() as conn,conn.cursor() as cur:
         cur.execute((ROOT/"scripts/genie-qa/parser_budget_candidate.sql").read_text())
@@ -112,6 +167,11 @@ def main():
                 raise AssertionError("catalog drift accepted")
             cur.execute("ROLLBACK TO SAVEPOINT drift")
             cur.execute("RELEASE SAVEPOINT drift")
+        final_v12(cur, conn)
+        cur.execute("SELECT to_jsonb(w)::text FROM genie_qa_parser_budget.run_window w UNION ALL SELECT to_jsonb(w)::text FROM genie_qa_parser_budget.followup_window w")
+        assert cur.fetchall() == histories
+        cur.execute("SELECT reserved FROM genie_qa_parser_budget.audio_diagnostic")
+        assert cur.fetchone() == (True,)
     print("QA_AUDIO_LOCAL_HISTORY_ROLE_SINGLE_CASE_CONCURRENCY_PASS",flush=True)
 
 
