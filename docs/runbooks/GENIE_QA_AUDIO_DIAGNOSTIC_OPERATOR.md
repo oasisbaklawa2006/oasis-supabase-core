@@ -7,6 +7,10 @@ Its authorization is **SOURCE-IMPLEMENTATION-ONLY, provider requests0 now**.
 Merging this implementation does not authorize dispatch, provider spend or
 Track1 acceptance. No hosted mutation or provider call is needed for source tests.
 
+The credential and function versions below are the expected post-rotation
+values from the [verified comparison](GENIE_QA_GEMINI_ROTATION_BINDINGS.md).
+Verify the observed QA state with the read-only preflight after replacement.
+
 ## Implemented bounds
 
 - Exact QA project `skhpmltfjgqitntkmclb`, direct verified TLS, current main only,
@@ -22,7 +26,7 @@ Track1 acceptance. No hosted mutation or provider call is needed for source test
   follow-up's remaining column-update privilege is revoked and its row is fully
   frozen. No canonical migration, Edge deployment or production change.
 - The original parser/provider files are hash-bound and live function IDs/code/
-  JWT flags remain exact. Starting versions are gateway18/OTP26/bridge24/parser8;
+  JWT flags remain exact. Starting versions are gateway19/OTP27/bridge25/parser9;
   only precisely recorded own setting POST/DELETE events can advance them twice.
   The existing full-smoke pin/configuration is not changed by this implementation.
 - Compatibility with the unchanged pinned parser's two-UUID policy uses the one
@@ -86,7 +90,7 @@ test and independent review configure these protected QA environment variables:
 | --- | --- |
 | `GENIE_QA_AUDIO_DIAGNOSTIC_RECIPIENT_PUBLIC_KEY` | Contents of generated `recipient-public.pem` only |
 | `GENIE_QA_AUDIO_DIAGNOSTIC_RECIPIENT_SHA256` | Printed public DER fingerprint |
-| `GENIE_QA_AUDIO_DIAGNOSTIC_PARSER_BUNDLE` | `06a7ce0c-6c54-4198-a915-021d63549a2f:8:87e9df117c7f65172f7a4e484fdc2e9820981b9e35233bb96e1e80556b8a4e1e` |
+| `GENIE_QA_AUDIO_DIAGNOSTIC_PARSER_BUNDLE` | `06a7ce0c-6c54-4198-a915-021d63549a2f:9:87e9df117c7f65172f7a4e484fdc2e9820981b9e35233bb96e1e80556b8a4e1e` |
 
 ### Verify actual key/project custody without disclosing the key
 
@@ -113,10 +117,10 @@ The independent owner posts an unedited Core #495 custody comment containing
 `key_project_binding=reviewed`, `cap_enforcement=reviewed`,
 `provider_retention_reviewed=true`, and a nonsensitive HTTPS `proof_reference`
 to the correct AI Studio/Cloud Console metadata (no key/token/auth query).
-The comment is valid for at most24h. Supported cap evidence is either
-`billing_mode=free-tier-billing-disabled` with `provider_cap_inr=0`, or
-`billing_mode=enforced-hard-limit` with `provider_cap_inr=100`. Spend alerts and
-unproved project bindings are rejected. Do not assert a mode without evidence.
+The comment is valid for up to 24 hours. The rotated binding accepts only
+Default Gemini Project `gen-lang-client-0476206640` with
+`billing_mode=free-tier-billing-disabled` and `provider_cap_inr=0`. Verify the
+project and billing state before posting the comment.
 Do not enable billing, logging or sharing to manufacture that evidence.
 
 ## Protected preflight and separate execution

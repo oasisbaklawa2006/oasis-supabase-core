@@ -57,8 +57,8 @@ def acceptance(env):
 def custody(env):
     value = comment(env,env.get("QA_AUDIO_PROVIDER_REVIEW",""))
     project,mode,cap = (field(value,k) for k in ("provider_project","billing_mode","provider_cap_inr"))
-    neg.require(re.fullmatch(r"[a-z][a-z0-9-]{4,61}[a-z0-9]",project)
-        and (mode,cap) in (("free-tier-billing-disabled","0"),("enforced-hard-limit","100")), "AUDIO_PROVIDER_CAP_UNPROVED")
+    neg.require((project, mode, cap) == (c.PROVIDER_PROJECT, "free-tier-billing-disabled", "0"),
+                "AUDIO_PROVIDER_CAP_UNPROVED")
     proof = urlsplit(field(value,"proof_reference"))
     neg.require(proof.scheme=="https" and proof.hostname in ("aistudio.google.com","console.cloud.google.com")
         and not proof.username and not proof.password and not proof.fragment

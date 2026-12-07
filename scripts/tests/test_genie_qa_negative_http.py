@@ -59,6 +59,35 @@ class TransportTests(unittest.TestCase):
                             metadata[slug][field] = original
             t.inventory()
 
+    def test_rotated_held_baseline_rejects_secret_version_and_unexpected_function_drift(self):
+        import hashlib
+        import parser_audio_diagnostic_contract as audio
+
+        values = {"GEMINI_API_KEY": "b" * 64}
+        aggregate = hashlib.sha256(audio.canonical(values)).hexdigest()
+        rows = {slug: dict(zip(audio.FIELDS, (identity, slug, version, "ACTIVE", jwt, digest)))
+                for slug, (identity, version, jwt, digest) in audio.START.items()}
+        with patch.dict(os.environ, {"QA_APPROVED_PARSER_BUNDLE": audio.PIN}, clear=True), patch.object(
+            audio, "HELD_INVENTORY_SHA", aggregate
+        ), patch.object(t, "management", return_value=[{"name": k, "value": v} for k, v in values.items()]) as read, patch.object(
+            t, "function_inventory", return_value=rows
+        ) as inventory:
+            t.inventory()
+            t.exact_function_set()
+            with self.assertRaisesRegex(t.Denied, "HELD_ONLY"):
+                t.inventory(1)
+            inventory.return_value = {**rows, "scratch": {}}
+            t.inventory()
+            with self.assertRaisesRegex(t.Denied, "FUNCTION_SET_DRIFT"):
+                t.exact_function_set()
+            inventory.return_value = {**rows, "ai-order-parse": {**rows["ai-order-parse"], "version": 8}}
+            with self.assertRaisesRegex(t.Denied, "FUNCTION_DRIFT"):
+                t.inventory()
+            inventory.return_value = rows
+            read.return_value = [{"name": "GEMINI_API_KEY", "value": "a" * 64}]
+            with self.assertRaisesRegex(t.Denied, "HELD_INVENTORY_DRIFT"):
+                t.inventory()
+
     def test_held_parser_requires_authenticated_eligible_handler_denial(self):
         buyer = "12345678-1234-1234-1234-123456789abc"
         company = "12345678-1234-1234-1234-123456789def"
