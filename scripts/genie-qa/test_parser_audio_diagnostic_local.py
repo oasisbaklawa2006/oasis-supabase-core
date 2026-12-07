@@ -172,6 +172,34 @@ def main():
         assert cur.fetchall() == histories
         cur.execute("SELECT reserved FROM genie_qa_parser_budget.audio_diagnostic")
         assert cur.fetchone() == (True,)
+        sql = (ROOT / "scripts/genie-qa/parser_audio_final_candidate.sql").read_text()
+        sql = sql.removeprefix("BEGIN;\n").removesuffix("COMMIT;\n")
+        deny(cur, sql)
+        cur.execute("SELECT set_config('genie_qa.fresh_wav_target','skhpmltfjgqitntkmclb',true)")
+        cur.execute(sql)
+        cur.execute(catalog.CATALOG)
+        assert hashlib.sha256((cur.fetchone()[0]+"\n").encode()).hexdigest() == "364c2535e83ffbbb4894f7ed0240a153c29498610c44cdc0ff38e636554dff1e"
+        cur.execute("""INSERT INTO genie_qa_parser_budget.audio_final_diagnostic
+            (run_id,github_run_id,issued_at,expires_at,buyer,company,request_sha)
+            VALUES(%s,988,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '5 minutes',%s,%s,%s)""",
+                    ("cb9d670c-aedd-4bb7-a90c-6350fb5d8d06", A, c.COMPANY, c.fixture.REQUEST_SHA))
+        cur.execute("SELECT expires_at FROM genie_qa_parser_budget.audio_final_diagnostic")
+        fresh_expiry = cur.fetchone()[0]
+        cur.execute("SET ROLE service_role")
+        rpc = "SELECT public.genie_qa_reserve_parser_request_v1(%s,%s,%s,%s,%s)"
+        args = ("cb9d670c-aedd-4bb7-a90c-6350fb5d8d06", A, c.COMPANY, c.fixture.REQUEST_SHA, fresh_expiry)
+        cur.execute(rpc, (args[0], B, *args[2:]))
+        assert cur.fetchone() == (False,)
+        cur.execute(rpc, args)
+        assert cur.fetchone() == (True,)
+        cur.execute(rpc, args)
+        assert cur.fetchone() == (False,)
+        deny(cur, "UPDATE genie_qa_parser_budget.audio_final_diagnostic SET reserved=false")
+        cur.execute("RESET ROLE")
+        deny(cur, "DELETE FROM genie_qa_parser_budget.audio_final_diagnostic")
+        cur.execute("SELECT reserved FROM genie_qa_parser_budget.audio_diagnostic")
+        assert cur.fetchone() == (True,)
+        print("QA_FRESH_WAV_SINGLE_RESERVATION_AND_SPENT_HISTORY_PASS", flush=True)
     print("QA_AUDIO_LOCAL_HISTORY_ROLE_SINGLE_CASE_CONCURRENCY_PASS",flush=True)
 
 

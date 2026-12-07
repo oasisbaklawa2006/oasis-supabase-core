@@ -196,3 +196,16 @@ The existing parser, fixture, model, oracle and production controls are unchange
 Both historical rows remain retained. Track1 still needs a reviewed actual repair
 and independently authorized complete certification; Track2 WhatsApp production
 and Buyer device UAT remain held.
+
+
+## Fresh reservation on the verified QA v14 inventory
+
+The protected diagnostic first needs a successful read-only preflight at current
+main. The independent execution comment includes the original owner-encryption
+fields plus QA-AUDIO-FRESH-WAV-V14-APPROVED, the exact parser_bundle pin and
+billing_mode=free-tier-billing-disabled. The workflow preserves the existing
+spent rows and uses a separate single-use one-WAV reservation. The fixture,
+recipient fingerprint and one-day ciphertext retention checks still apply.
+For local decryption at the execution checkout, invoke the existing owner
+helper with QA_AUDIO_FRESH_WAV=true. Verify the ciphertext hash against the
+successful run's final evidence and use the original encrypted private key.

@@ -10,7 +10,7 @@ RUNS={0:"28af54ba4f403c8d7068ec17cb88d16538862640219600b7b4021839107f9028",
     1:"2db1fb1ed8f9329598bdee6e54bcfd6efbbe10098e1a011fb3455fbc6bcd1a83",
     3:"67b3f520d30dd6d8a77268e88f91e4924f14045672b87fa53014a1dcc4535054",
     7:"e4c26a43c18b6e8c8bdbcf248dbf36bf745950f6cac46523022c26f97f4ea248",
-    9:"6a145a3273b41da8b42f49f7cfdface285dbb45505bb9ac6b50318ddf0145338",
+    9:"af992ccea55809054044264990c00d9ccb7fed0e361ca2c5e89eadd0a2a19fce",
     11:"016f443e6e1e530a788d946dabb6e42d9316650c5bdd6e13d0885dc76594f9ee",
     14:"57765085cdac9eccbc61c0f83faac6a66ec424395d878c14e0b3fb00a073d68b",
     15:"a636cd4a335b87d1d9a9de5e4693981f31d7ba5eb3d2bc49be91a5e6691ee1f6",
@@ -49,11 +49,10 @@ def validate(w):
         "RECOVERY_RUN":"recovery_run_id","RECOVERY_ARTIFACT":"recovery_revocation_artifact_id"}
     variables={"QA_AUDIO_RECIPIENT_PEM":"GENIE_QA_AUDIO_DIAGNOSTIC_RECIPIENT_PUBLIC_KEY",
         "QA_AUDIO_RECIPIENT_SHA":"GENIE_QA_AUDIO_DIAGNOSTIC_RECIPIENT_SHA256",
-        "QA_APPROVED_AUDIO_PARSER_BUNDLE":"GENIE_QA_AUDIO_DIAGNOSTIC_PARSER_BUNDLE",
         "QA_APPROVED_CREDENTIAL_TAG":"GENIE_QA_APPROVED_CREDENTIAL_TAG","QA_WINDOW_APPROVER":"GENIE_QA_WINDOW_APPROVER",
         "APPROVAL_REFERENCE":"GENIE_QA_GEMINI_APPROVAL_REFERENCE","QA_GEMINI_APPROVAL_REFERENCE":"GENIE_QA_GEMINI_APPROVAL_REFERENCE"}
     check(job["env"]=={**{k:expr("inputs."+v) for k,v in bindings.items()},**{k:expr("vars."+v) for k,v in variables.items()},
-        "QA_SMOKE_RUN_ID":c.RUN})
+        "QA_SMOKE_RUN_ID":c.FRESH_RUN,"QA_AUDIO_FRESH_WAV":"true","QA_APPROVED_AUDIO_PARSER_BUNDLE":c.FRESH_PIN})
     steps=job["steps"]
     check(len(steps)==21)
     conditions={4:"inputs.mode != 'recover'",5:"inputs.mode == 'diagnose'",

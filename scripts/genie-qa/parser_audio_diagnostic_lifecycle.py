@@ -24,6 +24,11 @@ from verify_qa_target import validate_target
 
 def histories(db_env):
     c.history(json.loads(neg.db(c.HISTORY,db_env)))
+    if c.FRESH:
+        from parser_held_replacement import histories
+        from parser_final_smoke import LEDGER
+        histories(lambda sql: neg.db(sql,db_env))
+        neg.require(json.loads(neg.db(LEDGER,db_env)) == [], "AUDIO_FINAL_SMOKE_LEDGER_NOT_EMPTY")
 
 
 def inventory_map():
@@ -122,6 +127,13 @@ def apply_authority(db_env,env):
             transaction_checks(cur,False)
             neg.assert_exact_main()
             deadline = control.execution(env,1200)
+            if c.FRESH:
+                from parser_held_replacement import histories
+                from parser_final_smoke import LEDGER, cursor_read
+                histories(lambda sql: cursor_read(cur,sql))
+                cur.execute(LEDGER)
+                neg.require(cur.fetchone()[0] == [], "AUDIO_FINAL_SMOKE_LEDGER_NOT_EMPTY")
+                cur.execute("SELECT set_config('genie_qa.fresh_wav_target',%s,true)", (neg.REF,))
             sql = c.source_sql()
             cur.execute(sql)
             transaction_checks(cur,True)
@@ -192,9 +204,14 @@ def seed(db_env,env,uid,expires,activate):
             # The one verified disposable Auth/profile/session is present.
             # Exact baseline17 is re-established unconditionally on cleanup.
             transaction_checks(cur,True,protected=False)
-            cur.execute("""INSERT INTO genie_qa_parser_budget.audio_diagnostic
+            insertion = """INSERT INTO genie_qa_parser_budget.audio_diagnostic
                 (run_id,github_run_id,issued_at,expires_at,buyer,company,request_sha)
-                VALUES(%s,%s,clock_timestamp(),%s,%s,%s,%s)""",(c.RUN,int(env["GITHUB_RUN_ID"]),expires,uid,c.COMPANY,c.fixture.REQUEST_SHA))
+                VALUES(%s,%s,clock_timestamp(),%s,%s,%s,%s)"""
+            if c.FRESH:
+                insertion = """INSERT INTO genie_qa_parser_budget.audio_final_diagnostic
+                    (run_id,github_run_id,issued_at,expires_at,buyer,company,request_sha)
+                    VALUES(%s,%s,clock_timestamp(),%s,%s,%s,%s)"""
+            cur.execute(insertion,(c.RUN,int(env["GITHUB_RUN_ID"]),expires,uid,c.COMPANY,c.fixture.REQUEST_SHA))
             neg.require(cur.rowcount==1,"AUDIO_SEED_FAILED")
             cur.execute(c.LEDGER)
             rows = cur.fetchone()[0]

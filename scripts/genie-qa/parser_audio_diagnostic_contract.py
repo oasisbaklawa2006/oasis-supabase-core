@@ -1,6 +1,7 @@
 """Fixed accepted diagnostic scope. No live authority is granted by constants."""
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from negative_http_transport import require
@@ -16,6 +17,11 @@ CLEANUP = "AUTHORIZE-GENIE-QA-AUDIO-DIAGNOSTIC-CLEANUP"
 WORKFLOW_PATH = ".github/workflows/genie-qa-parser-audio-diagnostic.yml"
 WORKFLOW = "oasisbaklawa2006/oasis-supabase-core/" + WORKFLOW_PATH + "@refs/heads/main"
 PIN = "06a7ce0c-6c54-4198-a915-021d63549a2f:9:87e9df117c7f65172f7a4e484fdc2e9820981b9e35233bb96e1e80556b8a4e1e"
+FRESH_RUN = "cb9d670c-aedd-4bb7-a90c-6350fb5d8d06"
+FRESH_PIN = "06a7ce0c-6c54-4198-a915-021d63549a2f:14:9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1"
+FRESH = os.environ.get("QA_AUDIO_FRESH_WAV") == "true"
+if FRESH:
+    RUN, PIN = FRESH_RUN, FRESH_PIN
 FIELDS = ("id","slug","version","status","verify_jwt","ezbr_sha256")
 START = {
     "msg91-otp":("a48a673d-5a68-4e58-8448-2373d02876d2",27,False,"47b2b980f89ec5a813dc72e5c4de29128dfb1b4a457ee56d57a3eed3cd5c034f"),
@@ -44,6 +50,17 @@ FROM genie_qa_parser_budget.run_window w),
 'sha',min(encode(sha256(convert_to(to_jsonb(w)::text||chr(10),'UTF8')),'hex')))
 FROM genie_qa_parser_budget.followup_window w))"""
 LEDGER = "SELECT coalesce(jsonb_agg(to_jsonb(w)),'[]'::jsonb) FROM genie_qa_parser_budget.audio_diagnostic w"
+
+
+if FRESH:
+    START = {slug: (identity, version + 4, jwt, digest)
+             for slug, (identity, version, jwt, digest) in START.items()}
+    START["ai-order-parse"] = ("06a7ce0c-6c54-4198-a915-021d63549a2f", 14, True,
+                               "9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1")
+    BEFORE_CATALOG = "ec5346086bf3a2ed4b9dc1c37d997a5ff51d38c8c5e1bd4961f88a496406c3f2"
+    AFTER_CATALOG = "364c2535e83ffbbb4894f7ed0240a153c29498610c44cdc0ff38e636554dff1e"
+    SQL_SHA = "03658f3dbbf04628f4ea6c0f94377027962a19569d6f57d3505972fcc090e3d5"
+    LEDGER = "SELECT coalesce(jsonb_agg(to_jsonb(w)),'[]'::jsonb) FROM genie_qa_parser_budget.audio_final_diagnostic w"
 
 
 def history(value):
@@ -81,7 +98,16 @@ SOURCE_FILES = {'supabase/functions/ai-order-parse/index.ts': '2f452fbd4adf1dbf1
 
 def source_sql():
     root = Path(__file__).resolve().parents[2]
-    require(all(hashlib.sha256((root/name).read_text(encoding="utf-8").encode()).hexdigest()==digest for name,digest in SOURCE_FILES.items()), "AUDIO_PARSER_SOURCE_CHANGED")
+    source = dict(SOURCE_FILES)
+    if FRESH:
+        source["supabase/functions/ai-order-parse/index.ts"] = "af7750c5c8d61cd7f68d487ec45a7c607b3a9125eed6feeb8c7f68a0951e96d4"
+        source["supabase/functions/_shared/geminiProvider.ts"] = "78e8b59fcf0e1894ffafca0fbbe1a5a34f66ad9fe6f0ec94a1aac2ab99a7dd2d"
+    require(all(hashlib.sha256((root/name).read_text(encoding="utf-8").encode()).hexdigest()==digest for name,digest in source.items()), "AUDIO_PARSER_SOURCE_CHANGED")
+    if FRESH:
+        raw = (root / "scripts/genie-qa/parser_audio_final_candidate.sql").read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == "03658f3dbbf04628f4ea6c0f94377027962a19569d6f57d3505972fcc090e3d5"
+                and raw.startswith(b"BEGIN;\n") and raw.endswith(b"COMMIT;\n"), "AUDIO_FRESH_SQL_DRIFT")
+        return raw.decode().removeprefix("BEGIN;\n").removesuffix("COMMIT;\n")
     return candidate_sql()
 
 
