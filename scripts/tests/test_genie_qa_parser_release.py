@@ -97,6 +97,28 @@ class HeldReplacementTests(unittest.TestCase):
             with self.assertRaisesRegex(Denied, "DIAGNOSTIC_HISTORY_DRIFT"):
                 self.release.preservation({})
 
+    def test_final_smoke_recovery_rejects_credential_rotation(self):
+        import parser_final_smoke as final
+
+        tag = final.replacement.previous.TAG
+        approval = final.replacement.previous.PROVIDER_REFERENCE
+        entries = [{"name": "GEMINI_API_KEY", "value": "a" * 64}]
+        with patch.dict(os.environ, {"QA_APPROVED_CREDENTIAL_TAG": tag}), patch.object(
+            transport, "management", return_value=entries
+        ), patch.object(inv, "approved_credential", return_value=(approval, tag)), patch.object(
+            final.replacement, "held_secrets"
+        ) as held:
+            self.assertEqual(lifecycle.verified_held_secrets(is_final=True), {"GEMINI_API_KEY": "a" * 64})
+            held.assert_called_once_with(entries)
+            held.side_effect = Denied("QA_REPLACEMENT_SECRET_DRIFT")
+            with self.assertRaisesRegex(Denied, "QA_REPLACEMENT_SECRET_DRIFT"):
+                lifecycle.verified_held_secrets(is_final=True)
+        with patch.dict(os.environ, {"QA_APPROVED_CREDENTIAL_TAG": "b" * 64}), patch.object(
+            transport, "management", return_value=entries
+        ), patch.object(inv, "approved_credential", return_value=(approval, "b" * 64)):
+            with self.assertRaisesRegex(Denied, "QA_FINAL_SMOKE_CREDENTIAL_DRIFT"):
+                lifecycle.verified_held_secrets(is_final=True)
+
     def test_final_smoke_inventory_requires_exact_v12_and_coherent_recycles(self):
         import parser_final_smoke as final
 

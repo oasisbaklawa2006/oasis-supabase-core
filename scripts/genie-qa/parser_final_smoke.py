@@ -33,8 +33,16 @@ def source_sql():
 
 
 def cursor_read(cur, sql):
-    cur.execute("SELECT snapshot::text FROM (" + sql + ") AS state(snapshot)")
-    return (cur.fetchone()[0] + "\n").encode()
+    from psycopg2.extensions import new_type, register_type
+
+    neg.require(sql in (catalog.CATALOG, replacement.previous.HISTORY, replacement.DIAGNOSTIC_HISTORY, LEDGER),
+                "QA_FINAL_SMOKE_QUERY_DENIED")
+    # Preserve the server's JSON text for hashes without changing the caller's
+    # JSON decoder or composing any SQL around the fixed census statements.
+    with cur.connection.cursor() as reader:
+        register_type(new_type((114, 3802), "QA_FINAL_JSON_TEXT", lambda value, _: value), reader)
+        reader.execute(sql)
+        return (reader.fetchone()[0] + "\n").encode()
 
 
 def check_after(raw):

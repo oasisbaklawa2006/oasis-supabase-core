@@ -234,14 +234,7 @@ def record_recycle(operation):
                                "release_sha": os.environ["EXPECTED_SHA"], "operation": operation})
 
 
-def held_inventory():
-    count = recycle_count()
-    is_final = final_smoke.selected(os.environ)
-    if is_final:
-        validate_functions(count)
-    else:
-        neg.inventory(count)
-        neg.exact_function_set(count)
+def verified_held_secrets(*, is_final):
     entries = neg.management("secrets")
     approval, tag = inv.approved_credential(entries)
     require(hmac.compare_digest(tag, os.environ.get("QA_APPROVED_CREDENTIAL_TAG", "")),
@@ -251,6 +244,17 @@ def held_inventory():
         final_smoke.replacement.held_secrets(entries)
         return {row["name"]: row["value"] for row in entries}
     return secrets_map()
+
+
+def held_inventory():
+    count = recycle_count()
+    is_final = final_smoke.selected(os.environ)
+    if is_final:
+        validate_functions(count)
+    else:
+        neg.inventory(count)
+        neg.exact_function_set(count)
+    return verified_held_secrets(is_final=is_final)
 
 
 def validate_functions(recycles):
@@ -641,6 +645,7 @@ def execute(db_env):
             # A separate cleanup can establish the held exact code without
             # guessing whether the aborted original POST/DELETE recycled twice.
             final_smoke.closed_inventory(neg.function_inventory())
+            verified_held_secrets(is_final=True)
         else:
             held_inventory()
         print("QA_SMOKE_RECOVERY_PRESERVATION_PASS", flush=True)
