@@ -76,6 +76,7 @@ def utc(value):
 
 
 def context(env, *, live_main=True):
+    v17_cleanup = final_smoke.v17(env) and env.get("QA_AUTHORIZATION") == RECOVERY
     require(env.get("GITHUB_ACTIONS") == "true" and
             env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
             env.get("GITHUB_REPOSITORY") == "oasisbaklawa2006/oasis-supabase-core" and
@@ -83,13 +84,17 @@ def context(env, *, live_main=True):
             env.get("GITHUB_WORKFLOW_REF") == WORKFLOW and
             env.get("GITHUB_WORKFLOW_SHA") == env.get("EXPECTED_SHA") == env.get("GITHUB_SHA") and
             re.fullmatch(r"[0-9a-f]{40}", env.get("EXPECTED_SHA", "")) and
-            env.get("QA_APPROVED_PARSER_BUNDLE") == (final_smoke.pin(env) if final_smoke.selected(env) else PIN),
+            (v17_cleanup or env.get("QA_APPROVED_PARSER_BUNDLE") ==
+             (final_smoke.pin(env) if final_smoke.selected(env) else PIN)),
             "QA_SMOKE_SCOPE_DENIED")
     require(env.get("QA_AUTHORIZATION") in (AUTH, followup.AUTH, RECOVERY), "QA_SMOKE_AUTHORIZATION_REQUIRED")
     if final_smoke.selected(env):
         require(env.get("GITHUB_RUN_ATTEMPT") == "1" and env["QA_AUTHORIZATION"] in (AUTH, RECOVERY),
                 "QA_FINAL_SMOKE_ONCE_OR_RECOVERY_REQUIRED")
-    if final_smoke.v17(env):
+    if v17_cleanup:
+        require(not env.get("QA_NEGATIVE_RUN") and not env.get("QA_REPLACEMENT_DEPLOYMENT_RUN"),
+                "QA_V17_RECOVERY_PAID_INPUT_DENIED")
+    elif final_smoke.v17(env):
         require(re.fullmatch(r"06a7ce0c-6c54-4198-a915-021d63549a2f:17:[0-9a-f]{64}", final_smoke.pin(env))
                 and re.fullmatch(r"[1-9][0-9]*", env.get("QA_REPLACEMENT_DEPLOYMENT_RUN", "")),
                 "QA_V17_SMOKE_BINDING_INVALID")
@@ -117,7 +122,7 @@ def review(env, minimum):
                 "QA-GENIE-SIX-SLOT-SMOKE-APPROVED",
                 "release_sha=" + env["EXPECTED_SHA"],
                 "run_id=" + env["QA_SMOKE_RUN_ID"])
-    if final_smoke.v17(env):
+    if final_smoke.v17(env) and env["QA_AUTHORIZATION"] != RECOVERY:
         required += ("QA-GENIE-V17-FINAL-SIX-SLOT-APPROVED",
                      "deployment_run="+env["QA_REPLACEMENT_DEPLOYMENT_RUN"],
                      "bundle_sha256="+final_smoke.bundle(env),
@@ -661,10 +666,12 @@ def execute(db_env):
         if final_smoke.selected(env):
             require(not set(NAMES).intersection(secrets_map()), "QA_FINAL_SMOKE_ACCESS_REMAINS")
             final_smoke.close(db_env, run, reservation_connection)
-            # A separate cleanup can establish the held exact code without
-            # guessing whether the aborted original POST/DELETE recycled twice.
-            final_smoke.closed_inventory(neg.function_inventory())
             verified_held_secrets(is_final=True)
+            if final_smoke.v17(env):
+                require(neg.snapshot(db_env) == neg.BASELINE, "QA_SMOKE_PRESERVATION_FAILED")
+                print("QA_V17_RECOVERY_CLEANUP_PASS", flush=True)
+                return
+            final_smoke.closed_inventory(neg.function_inventory())
         else:
             held_inventory()
         print("QA_SMOKE_RECOVERY_PRESERVATION_PASS", flush=True)

@@ -85,7 +85,7 @@ jobs:
             test "$GITHUB_RUN_ATTEMPT" = 1
           fi
           if [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SMOKE-CLEANUP ]]; then
-            if [[ "$QA_SMOKE_RUN_ID" != 5915b360-7f66-4d61-a87d-9c0da66b7682 ]]; then test -z "$QA_NEGATIVE_RUN"; fi
+            test -z "$QA_NEGATIVE_RUN$QA_REPLACEMENT_DEPLOYMENT_RUN"
             if [[ -n "$QA_RECORD_RUN$QA_RECORD_ARTIFACT" ]]; then
               [[ "$QA_RECORD_RUN" =~ ^[1-9][0-9]*$ ]]
               [[ "$QA_RECORD_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
@@ -93,7 +93,7 @@ jobs:
               record_sha=$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RECORD_RUN" | jq -er 'select(.status=="completed" and .path==".github/workflows/genie-qa-parser-smoke.yml" and .head_branch=="main") | .head_sha | select(type=="string" and test("^[0-9a-f]{40}$"))')
               printf 'QA_SMOKE_REVOCATION_RELEASE_SHA=%s\n' "$record_sha" >> "$GITHUB_ENV"
             fi
-            if [[ "$QA_SMOKE_RUN_ID" != 5915b360-7f66-4d61-a87d-9c0da66b7682 ]]; then exit 0; fi
+            exit 0
           else
             test -z "$QA_RECORD_RUN$QA_RECORD_ARTIFACT"
             [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE || "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE ]]

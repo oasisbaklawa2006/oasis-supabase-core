@@ -613,6 +613,49 @@ class ParserReleaseTests(unittest.TestCase):
                 lifecycle.revoke_expected(expected)
                 change.assert_called_once_with("DELETE", list(lifecycle.NAMES))
 
+    def test_v17_recovery_runs_without_paid_smoke_evidence(self):
+        from parser_final_smoke import V17_RUN
+
+        sha = "a" * 40
+        env = {
+            "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REPOSITORY": "oasisbaklawa2006/oasis-supabase-core",
+            "GITHUB_REF": "refs/heads/main", "GITHUB_WORKFLOW_REF": lifecycle.WORKFLOW,
+            "GITHUB_WORKFLOW_SHA": sha, "EXPECTED_SHA": sha, "GITHUB_SHA": sha,
+            "GITHUB_RUN_ATTEMPT": "1", "QA_AUTHORIZATION": lifecycle.RECOVERY,
+            "QA_SMOKE_RUN_ID": V17_RUN, "QA_SMOKE_PHASE": "prepare",
+            "QA_WINDOW_APPROVER": "dineshmutrejabackup-cmd",
+        }
+        comment = {
+            "user": {"login": "dineshmutrejabackup-cmd"},
+            "created_at": "2026-12-07T08:00:00Z", "updated_at": "2026-12-07T08:00:00Z",
+            "body": "\n".join(("QA-PARSER-EXCLUSIVE-WINDOW", "MAIN-MERGE-FREEZE",
+                              "QA-GENIE-SMOKE-CLEANUP-APPROVED", "release_sha="+sha,
+                              "run_id="+V17_RUN, "expires_at=2026-12-07T08:59:00Z")),
+        }
+        current = dt.datetime(2026, 12, 7, 8, 10, tzinfo=dt.timezone.utc)
+        with contextlib.ExitStack() as mocks:
+            mocks.enter_context(patch.dict(os.environ, env, clear=True))
+            mocks.enter_context(patch.object(lifecycle, "validate_target"))
+            mocks.enter_context(patch.object(transport, "assert_exact_main"))
+            mocks.enter_context(patch.object(upgrade, "read_github_comment", return_value=comment))
+            mocks.enter_context(patch.object(lifecycle, "now", return_value=current))
+            mocks.enter_context(patch.object(lifecycle, "ledger", return_value=[]))
+            mocks.enter_context(patch.object(lifecycle, "recovery_expected", return_value={}))
+            revoke = mocks.enter_context(patch.object(lifecycle, "revoke_expected"))
+            cleanup = mocks.enter_context(patch.object(lifecycle, "cleanup"))
+            mocks.enter_context(patch.object(lifecycle, "service_key"))
+            mocks.enter_context(patch.object(transport, "public_key"))
+            mocks.enter_context(patch.object(lifecycle, "secrets_map", return_value={}))
+            mocks.enter_context(patch.object(lifecycle.final_smoke, "close"))
+            mocks.enter_context(patch.object(lifecycle, "verified_held_secrets"))
+            mocks.enter_context(patch.object(transport, "snapshot", return_value=transport.BASELINE))
+            inventory = mocks.enter_context(patch.object(lifecycle.final_smoke, "closed_inventory"))
+            lifecycle.execute({})
+            revoke.assert_called_once_with({})
+            cleanup.assert_called_once()
+            inventory.assert_not_called()
+
     def test_smoke_lifecycle_exact_binding_and_recovery(self):
         run = "00000000-0000-4000-8000-000000000001"
         ids = ["00000000-0000-4000-8000-000000000002",
