@@ -163,6 +163,46 @@ def exact_v19_wav(cur):
     print("QA_V19_WAV_ONE_SLOT_AND_SPENT_HISTORY_PASS", flush=True)
 
 
+def exact_five_slots(cur):
+    import parser_final_smoke as final
+    from unittest.mock import patch
+
+    run = final.FIVE_RUN
+    with patch.dict("os.environ", {"QA_SMOKE_RUN_ID": run}):
+        sql = final.source_sql()
+    deny(cur, sql)
+    cur.execute("SELECT set_config('genie_qa.five_slot_smoke_target','skhpmltfjgqitntkmclb',true)")
+    cur.execute(sql)
+    with patch.dict("os.environ", {"QA_SMOKE_RUN_ID": run}):
+        final.check_after(final.cursor_read(cur, catalog.CATALOG))
+    cur.execute("""INSERT INTO genie_qa_parser_budget.five_slot_smoke_window
+        (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,text_sha,png_sha,pdf_sha,xlsx_sha)
+        VALUES(%s,clock_timestamp(),clock_timestamp()+interval '20 minutes',%s,%s,%s,%s,
+               repeat('a',64),repeat('b',64),repeat('c',64),repeat('e',64))
+        RETURNING expires_at""", (run, A, B, c.COMPANY, CB))
+    expires = cur.fetchone()[0]
+    cur.execute("SET ROLE service_role")
+    rpc = "SELECT public.genie_qa_reserve_parser_request_v1(%s,%s,%s,%s,%s)"
+    for buyer, company, letter, expected in ((A, c.COMPANY, "d", False), (B, CB, "b", False),
+                                              (B, CB, "a", True),
+                                              *((A, c.COMPANY, key, True) for key in "abce")):
+        args = (run, buyer, company, letter*64, expires)
+        cur.execute(rpc, args)
+        assert cur.fetchone() == (expected,)
+        cur.execute(rpc, args)
+        assert cur.fetchone() == (False,)
+    cur.execute("SELECT reserved_mask FROM genie_qa_parser_budget.five_slot_smoke_window")
+    assert cur.fetchone() == (47,)
+    deny(cur, "DELETE FROM genie_qa_parser_budget.five_slot_smoke_window")
+    deny(cur, "UPDATE genie_qa_parser_budget.five_slot_smoke_window SET reserved_mask=0")
+    cur.execute("RESET ROLE")
+    cur.execute("DELETE FROM genie_qa_parser_budget.five_slot_smoke_window WHERE run_id=%s", (run,))
+    deny(cur, sql)
+    cur.execute("SELECT reserved FROM genie_qa_parser_budget.audio_v19_diagnostic")
+    assert cur.fetchone() == (True,)
+    print("QA_LOCAL_FIVE_SLOTS_WAV_DENIED_AND_HISTORY_PRESERVED", flush=True)
+
+
 def main():
     with connect() as conn,conn.cursor() as cur:
         cur.execute((ROOT/"scripts/genie-qa/parser_budget_candidate.sql").read_text())
@@ -274,6 +314,7 @@ def main():
         print("QA_FRESH_WAV_SINGLE_RESERVATION_AND_SPENT_HISTORY_PASS", flush=True)
         exact_v17(cur)
         exact_v19_wav(cur)
+        exact_five_slots(cur)
     print("QA_AUDIO_LOCAL_HISTORY_ROLE_SINGLE_CASE_CONCURRENCY_PASS",flush=True)
 
 

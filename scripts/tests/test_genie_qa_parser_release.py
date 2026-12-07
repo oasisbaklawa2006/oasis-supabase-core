@@ -754,6 +754,25 @@ class ParserReleaseTests(unittest.TestCase):
             self.assertEqual([args[2] for args in calls if args[4] == 200],
                              [tokens[0], tokens[1], *([tokens[0]] * 4)])
 
+    def test_five_slot_probes_keep_strict_checks_and_skip_wav(self):
+        key = "sb_publishable_synthetic"
+        tokens = ("synthetic-a", "synthetic-b", "synthetic-denied")
+        fixtures = [(name, {"mode": mode, "file_name": name},
+                     smoke.EXPECTED_XLSX if mime == smoke.MIME_XLSX else smoke.EXPECTED)
+                    for name, mode, mime in smoke.MEDIA]
+        with patch.object(smoke, "verified_media", return_value=fixtures), patch.object(
+                smoke, "verify_identities"), patch.object(
+                smoke, "negative_probes") as negatives, patch.object(smoke, "probe") as probe:
+            smoke.run_probes(key, tokens, Path("synthetic-fixtures"), "a" * 64,
+                             approved=True, include_wav=False)
+        negatives.assert_called_once_with(key, tokens[0], tokens[2])
+        calls = [entry.args for entry in probe.call_args_list]
+        self.assertEqual([args[1] for args in calls],
+                         ["cross_buyer_media", "text_a", "text_b", "order.png", "order.pdf",
+                          "xlsxwriter_formulas.xlsx", "replay_text_a", "replay_text_b"])
+        self.assertEqual([args[5] for args in calls if args[4] == 200],
+                         [smoke.EXPECTED] * 4 + [smoke.EXPECTED_XLSX])
+
     def test_explicit_probe_interface_stops_before_positive_on_failed_negative(self):
         key = "sb_publishable_synthetic"
         tokens = ("synthetic-a", "synthetic-b", "synthetic-denied")

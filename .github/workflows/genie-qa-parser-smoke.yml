@@ -7,7 +7,7 @@ on:
         required: true
         type: string
       authorization:
-        description: AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE, AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE or AUTHORIZE-GENIE-QA-SMOKE-CLEANUP
+        description: AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE, AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE, AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE or AUTHORIZE-GENIE-QA-SMOKE-CLEANUP
         required: true
         type: string
       run_id:
@@ -62,7 +62,7 @@ jobs:
       QA_APPROVED_MANIFEST_SHA256: ${{ vars.GENIE_QA_SMOKE_MANIFEST_SHA256 }}
       GENIE_QA_SYNTHETIC_SMOKE_APPROVED: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
       APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
-      QA_APPROVED_PARSER_BUNDLE: ${{ inputs.run_id == '7d0e61c9-9158-47fb-b15b-3556b76f35e2' && '06a7ce0c-6c54-4198-a915-021d63549a2f:12:9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1' || vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+      QA_APPROVED_PARSER_BUNDLE: ${{ inputs.run_id == '0e6a8350-3304-40fd-bda6-3fbe50a37725' && '06a7ce0c-6c54-4198-a915-021d63549a2f:19:c218b9fd075252e03835093e87ec0830de0a3ab7c5e2f8b6f4a9e9581bec107a' || inputs.run_id == '7d0e61c9-9158-47fb-b15b-3556b76f35e2' && '06a7ce0c-6c54-4198-a915-021d63549a2f:12:9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1' || vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
       QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
     steps:
       - name: Record protected job start
@@ -96,7 +96,7 @@ jobs:
             exit 0
           else
             test -z "$QA_RECORD_RUN$QA_RECORD_ARTIFACT"
-            [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE || "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE ]]
+            [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE || "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE || "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE ]]
           fi
           if [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE ]]; then test "$QA_SMOKE_RUN_ID" = c5c119ed-6986-4ce9-965d-a664a3a23c99; fi
           test "$GENIE_QA_SYNTHETIC_SMOKE_APPROVED" = true
@@ -108,7 +108,13 @@ jobs:
           timeout 60s gh run view "$QA_NEGATIVE_RUN" --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/negative-run.log"
           grep -Fq 'QA_AUTHENTICATED_DISPOSABLE_PARSER_HOLD: HTTP 401 PASS' "$RUNNER_TEMP/negative-run.log"
           grep -Fq 'FULL_NEGATIVE_GATE_PASS' "$RUNNER_TEMP/negative-run.log"
-          if [[ "$QA_SMOKE_RUN_ID" == 5915b360-7f66-4d61-a87d-9c0da66b7682 ]]; then
+          if [[ "$QA_SMOKE_RUN_ID" == 0e6a8350-3304-40fd-bda6-3fbe50a37725 ]]; then
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE
+            test "$QA_REPLACEMENT_DEPLOYMENT_RUN" = 47817615114
+            grep -Eq '[[:space:]]QA_NEGATIVE_REPLACEMENT_RUN:47817615114$' "$RUNNER_TEMP/negative-run.log"
+            grep -Eq '[[:space:]]QA_NEGATIVE_REPLACEMENT_BUNDLE:c218b9fd075252e03835093e87ec0830de0a3ab7c5e2f8b6f4a9e9581bec107a$' "$RUNNER_TEMP/negative-run.log"
+          elif [[ "$QA_SMOKE_RUN_ID" == 5915b360-7f66-4d61-a87d-9c0da66b7682 ]]; then
             test "$GITHUB_RUN_ATTEMPT" = 1
             [[ "$QA_REPLACEMENT_DEPLOYMENT_RUN" =~ ^[1-9][0-9]*$ ]]
             bound_run=$(sed -nE 's/^.*[[:space:]]QA_NEGATIVE_REPLACEMENT_RUN:([0-9]+)$/\1/p' "$RUNNER_TEMP/negative-run.log")
@@ -136,7 +142,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-psycopg2
       - name: Retrieve independently approved synthetic fixtures
-        if: (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE')
+        if: (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ vars.GENIE_QA_SMOKE_FIXTURE_ARTIFACT_ID }}
@@ -154,7 +160,7 @@ jobs:
           path: ${{ runner.temp }}/revocation-record
           merge-multiple: true
       - name: Verify exact synthetic request plan without provider calls
-        if: (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE')
+        if: (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE')
         run: |
           python3 scripts/genie-qa/parser_request_plan.py "$RUNNER_TEMP/reviewed-synthetic-fixtures" "$QA_APPROVED_MANIFEST_SHA256" > "$RUNNER_TEMP/parser-request-plan.json"
       - name: Durable intent before any possible write
@@ -192,7 +198,7 @@ jobs:
           timeout --kill-after=120s 600s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee "$RUNNER_TEMP/parser-smoke-result.txt"
       - name: Run bounded probes without privileged credentials
         id: probes
-        if: (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE') && steps.prepare.outcome == 'success'
+        if: (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE') && steps.prepare.outcome == 'success'
         env:
           QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
           QA_SYNTHETIC_FIXTURE_DIR: ${{ runner.temp }}/reviewed-synthetic-fixtures
@@ -200,7 +206,7 @@ jobs:
           set -euo pipefail
           timeout --kill-after=10s 1100s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_transport.py | tee -a "$RUNNER_TEMP/parser-smoke-result.txt"
       - name: Always reconcile own run and remove temporary access and sessions
-        if: always() && (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE') && (steps.prepare.outcome == 'success' || steps.prepare.outcome == 'failure' || steps.prepare.outcome == 'cancelled')
+        if: always() && (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE') && (steps.prepare.outcome == 'success' || steps.prepare.outcome == 'failure' || steps.prepare.outcome == 'cancelled')
         env:
           GH_TOKEN: ${{ github.token }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_PARSER_MANAGEMENT_TOKEN }}
@@ -219,7 +225,7 @@ jobs:
           set -euo pipefail
           timeout --kill-after=60s 600s /usr/bin/python3 -u scripts/genie-qa/parser_smoke_lifecycle.py | tee -a "$RUNNER_TEMP/parser-smoke-result.txt"
       - name: Preserve run-bound revocation digest record for separately authorized recovery
-        if: always() && (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE')
+        if: always() && (inputs.authorization == 'AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-ONE-FOLLOWUP-SMOKE' || inputs.authorization == 'AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: genie-qa-smoke-revocation-${{ github.run_id }}-${{ github.run_attempt }}
