@@ -10,8 +10,14 @@ on:
         description: AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP or separately approved AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP-WITH-HELD-PARSER
         required: true
         type: string
+      replacement_run_id:
+        description: Successful same-SHA held v11 replacement deployment run ID
+        required: false
+        type: string
+        default: ""
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: genie-qa-msg91-edge-commission
   cancel-in-progress: false
@@ -35,6 +41,33 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Bind the exact successful replacement run
+        if: inputs.replacement_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.expected_head_sha }}
+          REPLACEMENT_RUN: ${{ inputs.replacement_run_id }}
+          QA_AUTHORIZATION: ${{ inputs.authorization }}
+        run: |
+          set -euo pipefail
+          [[ "$REPLACEMENT_RUN" =~ ^[1-9][0-9]*$ ]]
+          test "$RELEASE_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP-WITH-HELD-PARSER
+          timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REPLACEMENT_RUN" |
+            jq -e --arg sha "$RELEASE_SHA" '
+              .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch"
+              and .status == "completed" and .conclusion == "success" and .run_attempt == 1
+              and .path == ".github/workflows/genie-qa-parser-release.yml"
+            ' >/dev/null
+      - name: Read attested replacement evidence
+        if: inputs.replacement_run_id != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: genie-qa-parser-${{ github.sha }}-1
+          run-id: ${{ inputs.replacement_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/reviewed-replacement
       - name: Provision Ubuntu-packaged PostgreSQL driver without credentials
         run: |
           sudo apt-get update
@@ -50,5 +83,6 @@ jobs:
           QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
           QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
           QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_ROTATED_NEGATIVE_PARSER_BUNDLE || vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
-          QA_HELD_BUYER_JWT: ${{ secrets.GENIE_QA_HELD_BUYER_JWT }}
+          QA_REPLACEMENT_RUN: ${{ inputs.replacement_run_id }}
+          QA_HELD_BUYER_JWT: ${{ inputs.replacement_run_id == '' && secrets.GENIE_QA_HELD_BUYER_JWT || '' }}
         run: /usr/bin/python3 scripts/genie-qa/negative_http_transport.py

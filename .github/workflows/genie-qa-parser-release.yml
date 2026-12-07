@@ -11,6 +11,10 @@ on:
         required: true
         type: boolean
         default: false
+      replace_held:
+        description: Replace the exact held QA v11 parser with the approved WAV fix
+        type: boolean
+        default: false
       approval_reference:
         description: Core#495:QA-PARSER-APPROVED:<reviewed-comment-id> (provider policy and budget included)
         required: true
@@ -40,6 +44,7 @@ concurrency:
 env:
   QA_REF: skhpmltfjgqitntkmclb
   CLI_VERSION: 2.117.0
+  REPLACE_HELD: ${{ inputs.replace_held }}
   RELEASE_SHA: ${{ inputs.release_sha }}
   APPROVAL_REFERENCE: ${{ inputs.approval_reference }}
 jobs:
@@ -133,8 +138,19 @@ jobs:
             test -z "$PRIOR_ARTIFACT"
             test -z "$WINDOW_REFERENCE"
           fi
-          python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-baseline.json"
           python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/parser-manifest.json"
+          if [[ "$REPLACE_HELD" == true ]]; then
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            python3 scripts/genie-qa/parser_held_replacement.py candidate-closure "$RUNNER_TEMP/parser-manifest.json"
+            python3 scripts/genie-qa/parser_held_replacement.py before "$RUNNER_TEMP/qa-baseline.json"
+            dir="$(mktemp -d)"
+            trap 'rm -rf "$dir"' EXIT
+            (cd "$dir" && timeout --kill-after=10s 180s supabase --workdir "$dir" functions download ai-order-parse --project-ref "$QA_REF" --use-api)
+            python3 scripts/edge-function-source-manifest.py "$dir/supabase/functions" ai-order-parse --output "$RUNNER_TEMP/qa-live-before.json"
+            python3 scripts/genie-qa/parser_held_replacement.py old-closure "$RUNNER_TEMP/qa-live-before.json"
+          else
+            python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-baseline.json"
+          fi
       - name: Capture protected state before release
         env:
           QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
@@ -156,6 +172,9 @@ jobs:
           for file in qa-baseline.json parser-manifest.json qa-state-before.json; do
             cmp "reviewed-preflight/$file" "$RUNNER_TEMP/$file"
           done
+          if [[ "$REPLACE_HELD" == true ]]; then
+            cmp reviewed-preflight/qa-live-before.json "$RUNNER_TEMP/qa-live-before.json"
+          fi
       - name: Record possible deployment attempt before any write
         if: inputs.deploy == true
         run: |
@@ -187,7 +206,11 @@ jobs:
           # GitHub concurrency alone is not a lock on the Supabase dashboard/API.
           test -n "$QA_WINDOW_APPROVER"
           gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py
-          python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-immediate.json"
+          if [[ "$REPLACE_HELD" == true ]]; then
+            python3 scripts/genie-qa/parser_held_replacement.py before "$RUNNER_TEMP/qa-immediate.json"
+          else
+            python3 scripts/genie-qa/parser_release_inventory.py before "$RUNNER_TEMP/qa-immediate.json"
+          fi
           cmp "$RUNNER_TEMP/qa-baseline.json" "$RUNNER_TEMP/qa-immediate.json"
           # Fail closed if slow setup has consumed the job's readback reserve.
           start="$(cat "$RUNNER_TEMP/qa-job-start")"
@@ -214,14 +237,16 @@ jobs:
           test -f "$RUNNER_TEMP/qa-deploy-attempted"
           python3 scripts/genie-qa/parser_release_inventory.py observe "$RUNNER_TEMP/qa-observed.json"
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-window-deadline"
-          python3 scripts/genie-qa/parser_release_inventory.py after "$RUNNER_TEMP/qa-after.json"
+          inventory_script=parser_release_inventory
+          if [[ "$REPLACE_HELD" == true ]]; then inventory_script=parser_held_replacement; fi
+          python3 "scripts/genie-qa/$inventory_script.py" after "$RUNNER_TEMP/qa-after.json"
           jq -e --slurpfile before "$RUNNER_TEMP/qa-baseline.json" '.credential_approval==$before[0].credential_approval and .credential_tag==$before[0].credential_tag' "$RUNNER_TEMP/qa-after.json" >/dev/null
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
           (cd "$dir" && timeout --kill-after=10s 180s supabase --workdir "$dir" functions download ai-order-parse --project-ref "$QA_REF" --use-api)
           python3 scripts/edge-function-source-manifest.py "$dir/supabase/functions" ai-order-parse --output "$RUNNER_TEMP/parser-deployed.json"
           cmp "$RUNNER_TEMP/parser-manifest.json" "$RUNNER_TEMP/parser-deployed.json"
-          python3 scripts/genie-qa/parser_release_inventory.py after "$RUNNER_TEMP/qa-final-inventory.json"
+          python3 "scripts/genie-qa/$inventory_script.py" after "$RUNNER_TEMP/qa-final-inventory.json"
           cmp "$RUNNER_TEMP/qa-after.json" "$RUNNER_TEMP/qa-final-inventory.json"
       - name: Verify protected state after release attempt
         if: always() && inputs.deploy == true
@@ -244,6 +269,9 @@ jobs:
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/issues/comments/$WINDOW_REFERENCE" | python3 scripts/genie-qa/parser_window.py --deadline-file "$RUNNER_TEMP/qa-window-deadline"
           test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$RELEASE_SHA"
           echo "QA named function deployed in server-held state; exact source closure, JWT, protected state and writer deadline verified. Runtime smoke remains separate." >> "$GITHUB_STEP_SUMMARY"
+      - name: Record successful held-parser replacement binding
+        if: inputs.deploy == true && inputs.replace_held == true
+        run: python3 scripts/genie-qa/parser_held_replacement.py attest "$RUNNER_TEMP/qa-replacement.json"
       - name: Record sanitized preflight evidence
         if: inputs.deploy == false
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -253,6 +281,7 @@ jobs:
             ${{ runner.temp }}/qa-baseline.json
             ${{ runner.temp }}/parser-manifest.json
             ${{ runner.temp }}/qa-state-before.json
+            ${{ runner.temp }}/qa-live-before.json
           if-no-files-found: error
       - name: Record sanitized deployment evidence
         if: always() && inputs.deploy == true
@@ -271,4 +300,6 @@ jobs:
             ${{ runner.temp }}/parser-deployed.json
             ${{ runner.temp }}/qa-state-before.json
             ${{ runner.temp }}/qa-state-after.json
+            ${{ runner.temp }}/qa-live-before.json
+            ${{ runner.temp }}/qa-replacement.json
           if-no-files-found: error

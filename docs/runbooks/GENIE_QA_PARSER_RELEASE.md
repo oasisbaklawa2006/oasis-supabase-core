@@ -116,3 +116,34 @@ permissions and key custody still belong to the protected independent review.
 Track 1 acceptance still requires real six-slot results, denials/replay/company
 isolation, revocation, identity cleanup and preservation evidence. This source
 repair does not clear Track 2 WhatsApp production or Buyer build/device UAT.
+
+## Held QA v11 replacement from #665
+
+Use `genie-qa-parser-release.yml` with `replace_held=true`, current reviewed
+`main` as `release_sha`, and `Core#495:QA-PARSER-APPROVED:7454572538` as the
+provider approval reference. Start with `deploy=false` and leave the three
+deployment evidence inputs empty. The protected preflight verifies the held
+v11 identity and exact four-function inventory, the old and candidate source
+closures, Gemini credential binding, the 17 protected fingerprints, and the
+expired diagnostic and smoke histories.
+
+For `deploy=true`, supply that exact successful preflight run and artifact,
+and the independently authored Core #495 approval comment ID. Use the same
+writer-window lines documented above and add
+`QA-PARSER-V11-REPLACEMENT-APPROVED`. Keep the main merge freeze and exclusive
+QA writer window in effect through readback. The release replaces only
+`ai-order-parse`. It requires v12 with the same function ID, JWT verification
+enabled, a changed bundle SHA256, exact candidate source closure, and unchanged
+sibling functions, credentials and database state. If the write result is
+uncertain, reconcile QA metadata and read back the source before authorizing a
+recovery.
+
+Dispatch `genie-qa-negative-http.yml` on the same `main` with
+`AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP-WITH-HELD-PARSER` and
+`replacement_run_id` set to the successful deployment run. The negative
+workflow takes the expected bundle SHA256 from the deployed-and-verified
+artifact and compares it against live QA. It uses the existing disposable
+synthetic buyer and its cleanup checks. No environment pin hand edit is needed
+for this negative path. This release preserves the spent reservations. A new
+protected six-slot workflow needs independently approved budget authority and
+an exact deployment/negative-run binding before it can execute.

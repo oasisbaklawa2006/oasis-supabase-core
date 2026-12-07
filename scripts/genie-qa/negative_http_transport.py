@@ -35,7 +35,8 @@ DISPOSABLE_HELD_AUTHORIZATION = "AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP-WIT
 def disposable_held_parser():
     selected = os.environ.get("QA_AUTHORIZATION") == DISPOSABLE_HELD_AUTHORIZATION
     if selected:
-        require(bool(os.environ.get("QA_APPROVED_PARSER_BUNDLE")), "QA_PARSER_PIN_REQUIRED")
+        require(bool(os.environ.get("QA_APPROVED_PARSER_BUNDLE") or os.environ.get("QA_REPLACEMENT_RUN")),
+                "QA_PARSER_PIN_REQUIRED")
         require(not os.environ.get("QA_HELD_BUYER_JWT"), "QA_HELD_BUYER_MODE_AMBIGUOUS")
     return selected
 
@@ -84,6 +85,17 @@ def inventory(recycles=None):
     secrets = management("secrets")
     require(isinstance(secrets, list) and all(isinstance(s, dict) and isinstance(s.get("name"), str) for s in secrets), "SECRET_INVENTORY_INVALID")
     names = {s["name"] for s in secrets}
+    if os.environ.get("QA_REPLACEMENT_RUN"):
+        from parser_held_replacement import held_secrets, replacement_inventory, reviewed_binding
+        binding = reviewed_binding()
+        require(recycles is None, "QA_REPLACEMENT_NEGATIVE_HELD_ONLY")
+        held_secrets(secrets)
+        rows = function_inventory()
+        # The existing scratch function is independently tracked and checked.
+        from parser_audio_diagnostic_contract import START
+        replacement_inventory({slug: rows.get(slug) for slug in START}, after=True,
+                              bundle_sha=binding["bundle_sha256"])
+        return
     require(not names.intersection({"QA_MSG91_PROVIDER_ENABLED", "MSG91_AUTH_KEY", "OPENAI_API_KEY", "GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID"}), "ACTIVATION_OR_PROHIBITED_SECRET_PRESENT")
     # The independently reviewed recycle-aware parser pin selects a separate
     # exact starting inventory. Historical commissioning paths stay unchanged.
@@ -284,6 +296,11 @@ def function_inventory():
 
 def exact_function_set(recycles=None):
     rows = function_inventory()
+    if os.environ.get("QA_REPLACEMENT_RUN"):
+        from parser_held_replacement import replacement_inventory, reviewed_binding
+        require(recycles is None, "QA_REPLACEMENT_NEGATIVE_HELD_ONLY")
+        replacement_inventory(rows, after=True, bundle_sha=reviewed_binding()["bundle_sha256"])
+        return
     from parser_audio_diagnostic_contract import PIN as ROTATED_PIN, functions as validate_rotated
     from parser_function_versions import PIN, validate
     pin = os.environ.get("QA_APPROVED_PARSER_BUNDLE", "")
@@ -707,6 +724,10 @@ def main():
             and os.environ.get("QA_AUTHORIZATION") in (STANDARD_AUTHORIZATION, DISPOSABLE_HELD_AUTHORIZATION),
             "WORKFLOW_SCOPE_DENIED")
     disposable_held_parser()
+    replacement = bool(os.environ.get("QA_REPLACEMENT_RUN"))
+    if replacement:
+        from parser_held_replacement import preservation, reviewed_binding
+        reviewed_binding()
     assert_exact_main()
     try:
         validate_target(os.environ.get("QA_DATABASE_URL", ""), mode="apply")
@@ -720,6 +741,9 @@ def main():
         env = {"PGDATABASE": os.environ["QA_DATABASE_URL"], "PGSSLROOTCERT": str(ca)}
         scope(env)
         require(snapshot(env) == BASELINE, "QA_BASELINE_CHANGED")
+        if replacement:
+            preservation(env)
+            exact_function_set()
         inventory()
         try:
             key = public_key()
@@ -731,9 +755,13 @@ def main():
                     scope(env)
                 finally:
                     require(snapshot(env) == BASELINE, "QA_PROTECTED_STATE_CHANGED")
+                    if replacement:
+                        preservation(env)
             finally:
                 inventory()
                 exact_function_set()
+        if replacement:
+            assert_exact_main()
         print("QA_NEGATIVE_HTTP_PRESERVATION_PASS; 17 protected table fingerprints unchanged")
         print("FULL_NEGATIVE_GATE_PASS")
 
