@@ -1,0 +1,140 @@
+"""Exact held QA v11 replacement and negative-gate evidence binding."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+import negative_http_transport as neg
+import parser_audio_diagnostic_contract as previous
+import parser_release_inventory as release
+
+SLUG = "ai-order-parse"
+BASE_PARSER = previous.START[SLUG]
+NEXT_VERSION = 12
+CANDIDATE_CLOSURE = "355781bbefccdedee90357f83c2bacec6768ac3c72197d8a5a02198508ae0a37"
+OLD_CLOSURE = "7d7192af09943587141855644a85d5ed19d220cc2ebedcc900b1b952f36975ae"
+DIAGNOSTIC_ROW_SHA = "8ba997b87729a79a39ffff679cddf3407154f714d044af25dfc9ede4e9710b72"
+DIAGNOSTIC_HISTORY = """SELECT jsonb_build_object('count',count(*),
+'expired',bool_and(expires_at<clock_timestamp()),'reserved',bool_and(reserved),
+'sha',min(encode(sha256(convert_to(to_jsonb(w)::text||chr(10),'UTF8')),'hex')))
+FROM genie_qa_parser_budget.audio_diagnostic w"""
+
+
+def held_secrets(entries):
+    release.validate_secret_names(entries)
+    values = {row["name"]: row.get("value") for row in entries}
+    neg.require(not {"GENIE_QA_PARSER_ACCESS", "GENIE_QA_SMOKE_RUN_ID"} & values.keys()
+                and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                        for value in values.values()),
+                "QA_REPLACEMENT_MUST_BE_HELD")
+    neg.require(hashlib.sha256(previous.canonical(values)).hexdigest()
+                == previous.HELD_INVENTORY_SHA, "QA_REPLACEMENT_SECRET_DRIFT")
+
+
+def replacement_inventory(rows, *, after, bundle_sha=None):
+    """Require exactly one version change on the existing parser identity."""
+    if not after:
+        return previous.functions(rows, 2)
+    neg.require(isinstance(rows, dict) and rows.keys() == previous.START.keys(),
+                "QA_REPLACEMENT_FUNCTION_SET_DRIFT")
+    parser = rows[SLUG]
+    neg.require(isinstance(parser, dict), "QA_REPLACEMENT_PARSER_MISSING")
+    identity, _, jwt, old_digest = BASE_PARSER
+    digest = parser.get("ezbr_sha256")
+    neg.require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                and digest != old_digest and (bundle_sha is None or digest == bundle_sha),
+                "QA_REPLACEMENT_BUNDLE_DRIFT")
+    neg.require(type(parser.get("version")) is int and
+                {field: parser.get(field) for field in previous.FIELDS}
+                == dict(zip(previous.FIELDS, (identity, SLUG, NEXT_VERSION, "ACTIVE", jwt, digest)))
+                and parser.get("verify_jwt") is True, "QA_REPLACEMENT_IDENTITY_DRIFT")
+    normalized = {**rows, SLUG: {**parser, "version": NEXT_VERSION - 1,
+                                 "ezbr_sha256": old_digest}}
+    return [
+        {**row, "version": NEXT_VERSION, "ezbr_sha256": digest} if row["slug"] == SLUG else row
+        for row in previous.functions(normalized, 2)
+    ]
+
+
+def snapshot(phase):
+    entries = neg.management("secrets")
+    held_secrets(entries)
+    approval, tag = release.approved_credential(entries)
+    neg.require((approval, tag) == (previous.PROVIDER_REFERENCE, previous.TAG),
+                "QA_REPLACEMENT_CREDENTIAL_DRIFT")
+    return {"project_ref": neg.REF, "credential_approval": approval, "credential_tag": tag,
+            "functions": replacement_inventory(neg.function_inventory(), after=phase == "after")}
+
+
+def preservation(db_env):
+    import parser_followup_catalog as census
+
+    previous.history(json.loads(neg.db(previous.HISTORY, db_env)))
+    digest = previous.catalog(neg.db(census.CATALOG, db_env), after=True)
+    history = json.loads(neg.db(DIAGNOSTIC_HISTORY, db_env))
+    neg.require(history == {"count": 1, "expired": True, "reserved": True, "sha": DIAGNOSTIC_ROW_SHA},
+                "QA_REPLACEMENT_DIAGNOSTIC_HISTORY_DRIFT")
+    return {"catalog_sha256": digest, "diagnostic_history_sha256": DIAGNOSTIC_ROW_SHA}
+
+
+def deployment_binding(release_sha, run_id, inventory):
+    neg.require(re.fullmatch(r"[0-9a-f]{40}", release_sha) is not None
+                and re.fullmatch(r"[1-9][0-9]*", run_id) is not None,
+                "QA_REPLACEMENT_EVIDENCE_CONTEXT_INVALID")
+    parser = next(row for row in inventory["functions"] if row["slug"] == SLUG)
+    return {"project_ref": neg.REF, "release_sha": release_sha, "deployment_run_id": run_id,
+            "closure_sha256": CANDIDATE_CLOSURE, "bundle_sha256": parser["ezbr_sha256"]}
+
+
+def reviewed_binding():
+    run = os.environ.get("QA_REPLACEMENT_RUN", "")
+    if not run:
+        return None
+    neg.require(os.environ.get("QA_AUTHORIZATION") == neg.DISPOSABLE_HELD_AUTHORIZATION,
+                "QA_REPLACEMENT_NEGATIVE_AUTH_REQUIRED")
+    neg.require(re.fullmatch(r"[1-9][0-9]*", run) is not None, "QA_REPLACEMENT_RUN_INVALID")
+    path = Path(os.environ["RUNNER_TEMP"]) / "reviewed-replacement" / "qa-replacement.json"
+    neg.require(path.is_file() and path.stat().st_size <= 1024, "QA_REPLACEMENT_EVIDENCE_MISSING")
+    value = json.loads(path.read_bytes())
+    neg.require(isinstance(value, dict) and set(value) == {
+        "project_ref", "release_sha", "deployment_run_id", "closure_sha256", "bundle_sha256"
+    }, "QA_REPLACEMENT_EVIDENCE_INVALID")
+    neg.require(value["project_ref"] == neg.REF
+                and value["release_sha"] == os.environ.get("EXPECTED_SHA")
+                and value["deployment_run_id"] == run and value["closure_sha256"] == CANDIDATE_CLOSURE
+                and isinstance(value["bundle_sha256"], str)
+                and re.fullmatch(r"[0-9a-f]{64}", value["bundle_sha256"]),
+                "QA_REPLACEMENT_EVIDENCE_MISMATCH")
+    return value
+
+
+def main():
+    mode, path = sys.argv[1:]
+    path = Path(path)
+    if mode in ("before", "after"):
+        value = snapshot(mode)
+        path.write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
+    elif mode in ("old-closure", "candidate-closure"):
+        expected = OLD_CLOSURE if mode == "old-closure" else CANDIDATE_CLOSURE
+        neg.require(json.loads(path.read_bytes())["closureSha256"] == expected,
+                    "QA_REPLACEMENT_SOURCE_CLOSURE_DRIFT")
+    elif mode == "attest":
+        state = json.loads((path.parent / "qa-final-inventory.json").read_bytes())
+        value = deployment_binding(os.environ["RELEASE_SHA"], os.environ["GITHUB_RUN_ID"], state)
+        path.write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
+    else:
+        raise neg.Denied("QA_REPLACEMENT_MODE_INVALID")
+    print("QA_PARSER_REPLACEMENT_PASS:" + mode)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except neg.Denied as exc:
+        print("QA_PARSER_REPLACEMENT_STOP:" + str(exc))
+        raise SystemExit(1) from None
+    except Exception:
+        print("QA_PARSER_REPLACEMENT_STOP:INVALID_EVIDENCE")
+        raise SystemExit(1) from None

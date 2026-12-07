@@ -5,6 +5,7 @@ on:
       - '.github/workflows/genie-qa-negative-http.yml'
       - '.github/workflows/genie-qa-negative-http-ci.yml'
       - 'scripts/genie-qa/negative_http_transport.py'
+      - 'scripts/genie-qa/parser_held_replacement.py'
       - 'scripts/genie-qa/parser_function_versions.py'
       - 'scripts/genie-qa/negative_http_probe_template.ts'
       - 'scripts/genie-qa/central-buyer-login-gateway.snapshot.txt'

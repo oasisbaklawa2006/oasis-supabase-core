@@ -68,8 +68,15 @@ def main():
             )""", env)
         rpc_fingerprints = json.loads(rpc_state)
         validate_rpc_fingerprints(rpc_fingerprints)
+        protected_sha = snapshot(env)
         output = {"ledger_count": len(live), "latest_version": live[-1],
-                  "protected_state_sha256": snapshot(env), "rpc_fingerprints": rpc_fingerprints}
+                  "protected_state_sha256": protected_sha, "rpc_fingerprints": rpc_fingerprints}
+        if os.environ.get("REPLACE_HELD") == "true":
+            from negative_http_transport import BASELINE
+            from parser_held_replacement import preservation
+
+            require(protected_sha == BASELINE, "QA_REPLACEMENT_PROTECTED_STATE_DRIFT")
+            output.update(preservation(env))
     Path(sys.argv[1]).write_text(json.dumps(output, sort_keys=True) + "\n", encoding="utf-8")
     print("QA_PARSER_PRESERVATION_CENSUS_PASS")
 

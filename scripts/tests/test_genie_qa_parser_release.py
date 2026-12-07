@@ -23,6 +23,98 @@ import negative_http_transport as transport
 from negative_http_transport import Denied
 
 
+class HeldReplacementTests(unittest.TestCase):
+    def setUp(self):
+        import parser_held_replacement as replacement
+
+        self.release = replacement
+        self.before = {
+            slug: dict(zip(replacement.previous.FIELDS, (identity, slug, version + 2, "ACTIVE", jwt, digest)))
+            for slug, (identity, version, jwt, digest) in replacement.previous.START.items()
+        }
+        self.after = {**self.before, "ai-order-parse": {
+            **self.before["ai-order-parse"], "version": 12, "ezbr_sha256": "e" * 64,
+        }}
+
+    def test_only_exact_parser_replacement_is_accepted(self):
+        self.assertEqual(len(self.release.replacement_inventory(self.before, after=False)), 4)
+        self.assertEqual(len(self.release.replacement_inventory(self.after, after=True, bundle_sha="e" * 64)), 4)
+        parser = self.after["ai-order-parse"]
+        for drift in ({"version": 13}, {"verify_jwt": False}, {"id": "bad"},
+                      {"version": 11}, {"ezbr_sha256": self.before["ai-order-parse"]["ezbr_sha256"]}):
+            with self.subTest(drift=drift), self.assertRaises(Denied):
+                self.release.replacement_inventory({**self.after, "ai-order-parse": {**parser, **drift}}, after=True)
+        otp = self.after["msg91-otp"]
+        with self.assertRaises(Denied):
+            self.release.replacement_inventory({**self.after, "msg91-otp": {**otp, "version": 30}}, after=True)
+        with self.assertRaises(Denied):
+            self.release.replacement_inventory(self.after, after=True, bundle_sha="b" * 64)
+        with self.assertRaises(Denied):
+            self.release.replacement_inventory(self.after, after=False)
+
+    def test_negative_gate_uses_exact_attestation_and_live_bundle(self):
+        sha, run = "a" * 40, "98765"
+        binding = self.release.deployment_binding(sha, run, {"functions": list(self.after.values())})
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            "QA_REPLACEMENT_RUN": run, "RUNNER_TEMP": directory, "EXPECTED_SHA": sha,
+            "QA_AUTHORIZATION": transport.DISPOSABLE_HELD_AUTHORIZATION,
+        }, clear=True):
+            folder = Path(directory) / "reviewed-replacement"
+            folder.mkdir()
+            evidence = folder / "qa-replacement.json"
+            evidence.write_text(json.dumps(binding))
+            self.assertEqual(self.release.reviewed_binding(), binding)
+            self.assertTrue(transport.disposable_held_parser())
+            with patch.object(transport, "function_inventory", return_value=self.after):
+                transport.exact_function_set()
+            with patch.object(transport, "function_inventory", return_value=self.before), self.assertRaises(Denied):
+                transport.exact_function_set()
+            for field, value in (("release_sha", "c" * 40), ("deployment_run_id", "234"),
+                                 ("project_ref", "foreign"), ("bundle_sha256", "bad"),
+                                 ("closure_sha256", "0" * 64)):
+                with self.subTest(field=field), self.assertRaises(Denied):
+                    evidence.write_text(json.dumps({**binding, field: value}))
+                    self.release.reviewed_binding()
+            evidence.write_text(json.dumps(binding))
+            with patch.dict(os.environ, {"QA_AUTHORIZATION": transport.STANDARD_AUTHORIZATION}), self.assertRaises(Denied):
+                self.release.reviewed_binding()
+
+    def test_replacement_preserves_expired_diagnostic_history(self):
+        from parser_followup_catalog import CATALOG
+
+        previous = self.release.previous
+        with patch.object(transport, "db") as mock_db, patch.object(previous, "history"), patch.object(
+            previous, "catalog", return_value=previous.AFTER_CATALOG
+        ):
+            record = {"count": 1, "expired": True, "reserved": True, "sha": self.release.DIAGNOSTIC_ROW_SHA}
+            mock_db.side_effect = [b"{}", b"catalog", json.dumps(record)]
+            self.assertEqual(self.release.preservation({}), {
+                "catalog_sha256": previous.AFTER_CATALOG,
+                "diagnostic_history_sha256": self.release.DIAGNOSTIC_ROW_SHA,
+            })
+            self.assertEqual(mock_db.call_args_list[1].args, (CATALOG, {}))
+            mock_db.side_effect = [b"{}", b"catalog", json.dumps({**record, "expired": False})]
+            with self.assertRaisesRegex(Denied, "DIAGNOSTIC_HISTORY_DRIFT"):
+                self.release.preservation({})
+
+    def test_replacement_requires_exact_independent_window_marker(self):
+        now = dt.datetime(2026, 12, 7, 5, 0, tzinfo=dt.timezone.utc)
+        env = {"RELEASE_SHA": "a" * 40, "PRIOR_RUN": "1234",
+               "QA_WINDOW_APPROVER": "dineshmutrejabackup-cmd", "REPLACE_HELD": "true"}
+        comment = {
+            "issue_url": "https://api.github.com/repos/oasisbaklawa2006/oasis-supabase-core/issues/495",
+            "user": {"login": env["QA_WINDOW_APPROVER"]},
+            "created_at": "2026-12-07T04:59:00Z", "updated_at": "2026-12-07T04:59:00Z",
+            "body": "\n".join(("QA-PARSER-EXCLUSIVE-WINDOW", "MAIN-MERGE-FREEZE",
+                                "release_sha=" + env["RELEASE_SHA"], "preflight_run=1234",
+                                "expires_at=2026-12-07T05:58:00Z")),
+        }
+        with self.assertRaisesRegex(Denied, "WINDOW_REPLACEMENT_APPROVAL_REQUIRED"):
+            window.validate(comment, env, now, 900)
+        comment["body"] += "\nQA-PARSER-V11-REPLACEMENT-APPROVED"
+        self.assertEqual(window.validate(comment, env, now, 900), "2026-12-07T05:58:00Z")
+
+
 class ParserReleaseTests(unittest.TestCase):
     def test_reviewed_kilogram_speech_aliases_preserve_exact_name_and_quantity(self):
         expected = [("synthetic genie cashew", 9, "kg")]
