@@ -13,6 +13,12 @@ import parser_release_inventory as release
 SLUG = "ai-order-parse"
 BASE_PARSER = previous.START[SLUG]
 NEXT_VERSION = 12
+V19_DEPLOYMENT_RUN = "47817615114"
+V19_DEPLOYMENT_SHA = "f9eaa650f83957e72189baa03fa379f559ca5e69"
+V19_BUNDLE = "c218b9fd075252e03835093e87ec0830de0a3ab7c5e2f8b6f4a9e9581bec107a"
+V19_CATALOG = "9053268af4ed2c0dc6b2019dbfd8e9c757e8cda3c61677d0d824413056e951bb"
+V19_DIAGNOSTIC_LEDGER = """SELECT coalesce(jsonb_agg(to_jsonb(w)),'[]'::jsonb)
+FROM genie_qa_parser_budget.audio_v19_diagnostic w"""
 V16_CLOSURE = "f9fcfef4d3955228477e0cb4f7de91fe40cfcd89b346283fa349f4139dc85e46"
 V16_CATALOG = "364c2535e83ffbbb4894f7ed0240a153c29498610c44cdc0ff38e636554dff1e"
 V16_BUNDLE = "9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1"
@@ -71,7 +77,25 @@ def v16_inventory(rows, *, after, bundle_sha=None):
     return result
 
 
+def v19_inventory(rows, recycles=0):
+    neg.require(type(recycles) is int and recycles in (0, 1, 2),
+                "QA_V19_RECYCLE_INVALID")
+    neg.require(all(isinstance(row, dict) and type(row.get("version")) is int
+                    for row in rows.values()), "QA_V19_FUNCTION_VERSION_INVALID")
+    offset = 2 + recycles
+    base = {slug: {**row, "version": row["version"] - offset} for slug, row in rows.items()}
+    return [{**row, "version": row["version"] + offset}
+            for row in v16_inventory(base, after=True, bundle_sha=V19_BUNDLE)]
+
+
+def v19_selected():
+    return os.environ.get("QA_REPLACEMENT_V19") == "true"
+
+
 def replacement_inventory(rows, *, after, bundle_sha=None):
+    if v19_selected():
+        neg.require(after and bundle_sha == V19_BUNDLE, "QA_V19_REPLACEMENT_BINDING_INVALID")
+        return v19_inventory(rows)
     if v16_selected():
         return v16_inventory(rows, after=after, bundle_sha=bundle_sha)
     """Require exactly one version change on the existing parser identity."""
@@ -133,9 +157,28 @@ def v16_preservation(read):
             "spent_wav_history_sha256": V16_SPENT_WAV_SHA}
 
 
+def v19_histories(read):
+    from parser_final_smoke import V17_LEDGER
+
+    v16_histories(read)
+    neg.require(json.loads(read(V17_LEDGER)) == [], "QA_V19_PRIOR_SMOKE_WINDOW_PRESENT")
+    neg.require(json.loads(read(V19_DIAGNOSTIC_LEDGER)) == [], "QA_V19_DIAGNOSTIC_WINDOW_PRESENT")
+
+
+def v19_preservation(read):
+    import parser_followup_catalog as census
+
+    v19_histories(read)
+    digest = hashlib.sha256(read(census.CATALOG)).hexdigest()
+    neg.require(digest == V19_CATALOG, "QA_V19_CATALOG_DRIFT")
+    return {"catalog_sha256": digest}
+
+
 def preservation(db_env):
     import parser_followup_catalog as census
 
+    if v19_selected():
+        return v19_preservation(lambda sql: neg.db(sql, db_env))
     if v16_selected():
         return v16_preservation(lambda sql: neg.db(sql, db_env))
     histories(lambda sql: neg.db(sql, db_env))
@@ -165,18 +208,22 @@ def reviewed_binding():
     neg.require(isinstance(value, dict) and set(value) == {
         "project_ref", "release_sha", "deployment_run_id", "closure_sha256", "bundle_sha256"
     }, "QA_REPLACEMENT_EVIDENCE_INVALID")
-    # Only the verified v12 deploy can be carried forward to an unchanged
-    # candidate closure. All other deployments remain same-head only.
+    # A historical deployment is accepted only for the explicitly pinned
+    # v12 or held v19 inventory backed by the unchanged candidate closure.
     import parser_final_smoke as final_smoke
 
     anchor = not v16_selected() and run == final_smoke.DEPLOYMENT_RUN
     release_sha = final_smoke.DEPLOYMENT_SHA if anchor else os.environ.get("EXPECTED_SHA")
+    if v19_selected():
+        neg.require(run == V19_DEPLOYMENT_RUN and value["bundle_sha256"] == V19_BUNDLE,
+                    "QA_V19_DEPLOYMENT_BUNDLE_DRIFT")
+        release_sha = V19_DEPLOYMENT_SHA
     neg.require(not anchor or value["bundle_sha256"] == final_smoke.BUNDLE,
                 "QA_REPLACEMENT_DEPLOYMENT_BUNDLE_DRIFT")
     neg.require(value["project_ref"] == neg.REF
                 and value["release_sha"] == release_sha
                 and value["deployment_run_id"] == run
-                and value["closure_sha256"] == (V16_CLOSURE if v16_selected() else CANDIDATE_CLOSURE)
+                and value["closure_sha256"] == (V16_CLOSURE if (v16_selected() or v19_selected()) else CANDIDATE_CLOSURE)
                 and isinstance(value["bundle_sha256"], str)
                 and re.fullmatch(r"[0-9a-f]{64}", value["bundle_sha256"]),
                 "QA_REPLACEMENT_EVIDENCE_MISMATCH")

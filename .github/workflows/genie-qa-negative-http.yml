@@ -60,6 +60,10 @@ jobs:
             replacement_sha=56cf0b09cbb05b4fbb9a732d44144feb797ccce8
             python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/candidate.json"
             python3 scripts/genie-qa/parser_held_replacement.py candidate-closure "$RUNNER_TEMP/candidate.json"
+          elif [[ "$REPLACEMENT_RUN" == 47817615114 ]]; then
+            replacement_sha=f9eaa650f83957e72189baa03fa379f559ca5e69
+            python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/candidate.json"
+            QA_REPLACEMENT_V16=true python3 scripts/genie-qa/parser_held_replacement.py candidate-closure "$RUNNER_TEMP/candidate.json"
           fi
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REPLACEMENT_RUN" |
             jq -e --arg sha "$replacement_sha" '
@@ -92,6 +96,7 @@ jobs:
           QA_PUBLISHABLE_KEY: ${{ secrets.GENIE_QA_TRANSPORT_PUBLISHABLE_KEY }}
           QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_ROTATED_NEGATIVE_PARSER_BUNDLE || vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
           QA_REPLACEMENT_RUN: ${{ inputs.replacement_run_id }}
+          QA_REPLACEMENT_V19: ${{ inputs.replacement_run_id == '47817615114' }}
           QA_REPLACEMENT_V16: ${{ inputs.replacement_run_id != '' && inputs.replacement_run_id != '47752309957' }}
           QA_HELD_BUYER_JWT: ${{ inputs.replacement_run_id == '' && secrets.GENIE_QA_HELD_BUYER_JWT || '' }}
         run: /usr/bin/python3 scripts/genie-qa/negative_http_transport.py

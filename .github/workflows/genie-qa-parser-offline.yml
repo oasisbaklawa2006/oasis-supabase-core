@@ -10,6 +10,7 @@ on:
       - 'scripts/genie-qa/parser_audio_diagnostic_candidate.sql'
       - 'scripts/genie-qa/parser_audio_final_candidate.sql'
       - 'scripts/genie-qa/parser_audio_v19_candidate.sql'
+      - 'scripts/genie-qa/parser_five_slot_smoke_candidate.sql'
       - 'scripts/genie-qa/parser_final_smoke_candidate.sql'
       - 'scripts/genie-qa/parser_final_smoke_v17_candidate.sql'
       - 'scripts/genie-qa/verify_audio_diagnostic_workflow.py'

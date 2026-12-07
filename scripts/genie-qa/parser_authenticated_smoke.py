@@ -200,7 +200,7 @@ def negative_probes(key, buyer, denied):
     probe(key, "unsupported_xls", buyer, media_request("invalid.xls", "document", "application/vnd.ms-excel", b"abcd"), 400)
 
 
-def run_probes(key, tokens, directory, manifest_digest, *, approved, wav_timeout=110):
+def run_probes(key, tokens, directory, manifest_digest, *, approved, wav_timeout=110, include_wav=True):
     """Fixed synthetic probes; no shell, process launch or privileged credentials."""
     require(approved is True, "PROVIDER_SMOKE_NOT_APPROVED")
     require(re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key) is not None, "PUBLIC_KEY_REQUIRED")
@@ -211,10 +211,12 @@ def run_probes(key, tokens, directory, manifest_digest, *, approved, wav_timeout
     # B has only its text slot, not A's media slots. This exact fixture
     # must fail at the ledger before any provider call or slot consumption.
     probe(key, "cross_buyer_media", b, cases[0][1], 429)
-    # Six positive calls total; up to 18 upstream attempts. No retry here.
+    # No transport retry. The five-slot QA gate omits audio.
     probe(key, "text_a", a, ORDER, 200, EXPECTED)
     probe(key, "text_b", b, ORDER, 200, EXPECTED)
     for name, request, expected in cases:
+        if name == "order.wav" and not include_wav:
+            continue
         if name == "order.wav" and wav_timeout != 110:
             probe(key, name, a, request, 200, expected, timeout=wav_timeout)
         else:
@@ -222,6 +224,8 @@ def run_probes(key, tokens, directory, manifest_digest, *, approved, wav_timeout
     # Replay is denied even with valid identity, access policy and raw bytes.
     probe(key, "replay_text_a", a, ORDER, 429)
     probe(key, "replay_text_b", b, ORDER, 429)
+    if not include_wav:
+        print("QA_PARSER_FIVE_SLOT_SMOKE_PASS")
     print("QA_PARSER_SYNTHETIC_SMOKE_PASS; no commercial commit invoked")
 
 

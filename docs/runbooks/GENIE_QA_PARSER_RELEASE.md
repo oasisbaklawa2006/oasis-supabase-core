@@ -180,3 +180,29 @@ unchanged protected fingerprints. The empty final-smoke table prevents another
 seed. If recovery is needed, use the original UUID and an independently
 approved cleanup dispatch after expiry. It revokes only the original run's
 access and removes only its row and synthetic identities.
+
+## Held v19 five-slot release smoke
+
+On merged Core main, run `genie-qa-negative-http.yml` with the exact current
+`expected_head_sha`, authorization `AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP-WITH-HELD-PARSER`,
+and `replacement_run_id=47817615114`. This verifies the historical deployment
+evidence against the current source closure and the live held v19 inventory.
+Require `FULL_NEGATIVE_GATE_PASS` before authorizing smoke.
+
+Dispatch `genie-qa-parser-smoke.yml` on the same main SHA using
+`AUTHORIZE-GENIE-QA-FIVE-SLOT-SMOKE`,
+`run_id=0e6a8350-3304-40fd-bda6-3fbe50a37725`, the passing same-main
+`negative_run_id`, `replacement_run_id=47817615114`, and the unedited
+independent review on Core #495. Leave both revocation record inputs blank.
+Use `QA-GENIE-FIVE-SLOT-SMOKE-APPROVED` in place of the six-slot marker,
+include the deployment run and bundle SHA-256
+`c218b9fd075252e03835093e87ec0830de0a3ab7c5e2f8b6f4a9e9581bec107a`,
+and retain the existing exclusive window, freeze, fixture and free-tier
+provider fields.
+
+The positive slots are both text buyers, PNG, PDF and XLSX. WAV is excluded
+from this release gate. The reviewed fixture manifest and strict assertions
+for the retained probes still apply. Require mask 47, zero temporary budget
+rows, and baseline preservation. For cleanup-only recovery use the same
+reservation UUID and the documented cleanup inputs, with negative and
+replacement run IDs blank.

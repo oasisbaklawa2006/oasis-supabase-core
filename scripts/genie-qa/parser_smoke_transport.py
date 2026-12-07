@@ -39,10 +39,12 @@ def validate_context(env):
             and env.get("GITHUB_WORKFLOW_REF") == WORKFLOW
             and re.fullmatch(SHA, env.get("EXPECTED_SHA", ""))
             and env.get("GITHUB_WORKFLOW_SHA") == env.get("GITHUB_SHA") == env.get("EXPECTED_SHA")
-            and env.get("QA_AUTHORIZATION") in (AUTH, followup.AUTH)
+            and env.get("QA_AUTHORIZATION") in (AUTH, followup.AUTH, final_smoke.FIVE_AUTH)
             and env.get("GENIE_QA_SYNTHETIC_SMOKE_APPROVED") == "true"
             and re.fullmatch(UUID, env.get("QA_SMOKE_RUN_ID", "")),
             "QA_SMOKE_TRANSPORT_SCOPE_DENIED")
+    require(final_smoke.five(env) == (env.get("QA_AUTHORIZATION") == final_smoke.FIVE_AUTH),
+            "QA_FIVE_SLOT_EXPLICIT_AUTHORIZATION_REQUIRED")
     require(env.get("QA_AUTHORIZATION") != followup.AUTH or env.get("QA_SMOKE_RUN_ID") == followup.FOLLOWUP_RUN,
             "QA_FOLLOWUP_FIXED_RUN_REQUIRED")
     require(env.get("QA_SMOKE_RUN_ID") != followup.FOLLOWUP_RUN or env.get("QA_AUTHORIZATION") == followup.AUTH,
@@ -93,6 +95,8 @@ def main():
     signal.alarm(min(PROBE_ALARM_SECONDS, remaining))
     try:
         options = {"wav_timeout": 155} if final_smoke.selected(env) else {}
+        if final_smoke.five(env):
+            options = {"include_wav": False}
         smoke.run_probes(env["QA_PUBLISHABLE_KEY"], tuple(row[1] for row in sessions),
                          Path(env["QA_SYNTHETIC_FIXTURE_DIR"]),
                          env["QA_APPROVED_MANIFEST_SHA256"], approved=True, **options)

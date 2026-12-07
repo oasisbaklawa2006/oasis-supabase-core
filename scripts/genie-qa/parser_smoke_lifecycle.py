@@ -76,7 +76,7 @@ def utc(value):
 
 
 def context(env, *, live_main=True):
-    v17_cleanup = final_smoke.v17(env) and env.get("QA_AUTHORIZATION") == RECOVERY
+    v17_cleanup = (final_smoke.v17(env) or final_smoke.five(env)) and env.get("QA_AUTHORIZATION") == RECOVERY
     require(env.get("GITHUB_ACTIONS") == "true" and
             env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
             env.get("GITHUB_REPOSITORY") == "oasisbaklawa2006/oasis-supabase-core" and
@@ -87,13 +87,19 @@ def context(env, *, live_main=True):
             (v17_cleanup or env.get("QA_APPROVED_PARSER_BUNDLE") ==
              (final_smoke.pin(env) if final_smoke.selected(env) else PIN)),
             "QA_SMOKE_SCOPE_DENIED")
-    require(env.get("QA_AUTHORIZATION") in (AUTH, followup.AUTH, RECOVERY), "QA_SMOKE_AUTHORIZATION_REQUIRED")
+    require(env.get("QA_AUTHORIZATION") in (AUTH, followup.AUTH, final_smoke.FIVE_AUTH, RECOVERY), "QA_SMOKE_AUTHORIZATION_REQUIRED")
     if final_smoke.selected(env):
-        require(env.get("GITHUB_RUN_ATTEMPT") == "1" and env["QA_AUTHORIZATION"] in (AUTH, RECOVERY),
+        require(env.get("GITHUB_RUN_ATTEMPT") == "1" and env["QA_AUTHORIZATION"] in
+                (final_smoke.FIVE_AUTH if final_smoke.five(env) else AUTH, RECOVERY),
                 "QA_FINAL_SMOKE_ONCE_OR_RECOVERY_REQUIRED")
+    require(env["QA_AUTHORIZATION"] != final_smoke.FIVE_AUTH or final_smoke.five(env),
+            "QA_FIVE_SLOT_FIXED_RUN_REQUIRED")
     if v17_cleanup:
         require(not env.get("QA_NEGATIVE_RUN") and not env.get("QA_REPLACEMENT_DEPLOYMENT_RUN"),
                 "QA_V17_RECOVERY_PAID_INPUT_DENIED")
+    elif final_smoke.five(env):
+        require(env.get("QA_REPLACEMENT_DEPLOYMENT_RUN") == final_smoke.replacement.V19_DEPLOYMENT_RUN,
+                "QA_FIVE_SLOT_DEPLOYMENT_BINDING_INVALID")
     elif final_smoke.v17(env):
         require(re.fullmatch(r"06a7ce0c-6c54-4198-a915-021d63549a2f:17:[0-9a-f]{64}", final_smoke.pin(env))
                 and re.fullmatch(r"[1-9][0-9]*", env.get("QA_REPLACEMENT_DEPLOYMENT_RUN", "")),
@@ -119,6 +125,7 @@ def review(env, minimum):
     lines = body.splitlines()
     required = ("QA-PARSER-EXCLUSIVE-WINDOW", "MAIN-MERGE-FREEZE",
                 "QA-GENIE-SMOKE-CLEANUP-APPROVED" if env["QA_AUTHORIZATION"] == RECOVERY else
+                "QA-GENIE-FIVE-SLOT-SMOKE-APPROVED" if final_smoke.five(env) else
                 "QA-GENIE-SIX-SLOT-SMOKE-APPROVED",
                 "release_sha=" + env["EXPECTED_SHA"],
                 "run_id=" + env["QA_SMOKE_RUN_ID"])
@@ -127,7 +134,7 @@ def review(env, minimum):
                      "deployment_run="+env["QA_REPLACEMENT_DEPLOYMENT_RUN"],
                      "bundle_sha256="+final_smoke.bundle(env),
                      "negative_run="+env["QA_NEGATIVE_RUN"])
-    if env["QA_AUTHORIZATION"] in (AUTH, followup.AUTH):
+    if env["QA_AUTHORIZATION"] in (AUTH, followup.AUTH, final_smoke.FIVE_AUTH):
         if not final_smoke.v17(env):
             required += ("negative_run=" + env["QA_NEGATIVE_RUN"],)
         required += ("fixture_run=" + env["QA_FIXTURE_RUN"],
@@ -135,7 +142,10 @@ def review(env, minimum):
                      "manifest_sha256=" + env["QA_APPROVED_MANIFEST_SHA256"],
                      "gemini_only=true", "synthetic_only=true", "provider_retention_reviewed=true")
         if final_smoke.selected(env):
-            if not final_smoke.v17(env):
+            if final_smoke.five(env):
+                required += ("deployment_run=" + final_smoke.replacement.V19_DEPLOYMENT_RUN,
+                             "bundle_sha256=" + final_smoke.bundle(env))
+            elif not final_smoke.v17(env):
                 required += ("QA-GENIE-V12-FINAL-SIX-SLOT-APPROVED",
                              "deployment_run=" + final_smoke.DEPLOYMENT_RUN,
                              "bundle_sha256=" + final_smoke.BUNDLE)
@@ -412,13 +422,21 @@ def reservation_connection(db_env):
 def seed(db_env, run, ids, digests, expires, before_commit, *, is_followup=False):
     require(type(is_followup) is bool and (not is_followup or run == followup.FOLLOWUP_RUN),
             "QA_FOLLOWUP_FIXED_RUN_REQUIRED")
-    is_final = run in (final_smoke.RUN, final_smoke.V17_RUN)
+    is_final = run in (final_smoke.RUN, final_smoke.V17_RUN, final_smoke.FIVE_RUN)
     conn = reservation_connection(db_env)
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT current_user, current_setting('transaction_read_only')")
             require(cur.fetchone() == ("postgres", "off"), "QA_SMOKE_DB_AUTHORITY")
-            if run == final_smoke.V17_RUN:
+            if run == final_smoke.FIVE_RUN:
+                final_smoke.install(cur)
+                cur.execute("""INSERT INTO genie_qa_parser_budget.five_slot_smoke_window
+                (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,
+                 text_sha,png_sha,pdf_sha,xlsx_sha)
+                VALUES (%s,clock_timestamp(),%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (run, expires, ids[0], ids[1], COMPANIES[0], COMPANIES[1],
+                 *(digests[name] for name in ("text_sha","png_sha","pdf_sha","xlsx_sha"))))
+            elif run == final_smoke.V17_RUN:
                 final_smoke.install(cur)
                 cur.execute("""INSERT INTO genie_qa_parser_budget.final_smoke_v17_window
                 (run_id,issued_at,expires_at,buyer_a,buyer_b,company_a,company_b,
@@ -648,7 +666,7 @@ def execute(db_env):
     context(env, live_main=phase != "finalize")
     run = run_id(env)
     if phase == "finalize":
-        require(env["QA_AUTHORIZATION"] in (AUTH, followup.AUTH), "QA_SMOKE_FINALIZE_SCOPE")
+        require(env["QA_AUTHORIZATION"] in (AUTH, followup.AUTH, final_smoke.FIVE_AUTH), "QA_SMOKE_FINALIZE_SCOPE")
         finalize(db_env, run, env)
         return
     if env["QA_AUTHORIZATION"] == RECOVERY:
@@ -667,9 +685,10 @@ def execute(db_env):
             require(not set(NAMES).intersection(secrets_map()), "QA_FINAL_SMOKE_ACCESS_REMAINS")
             final_smoke.close(db_env, run, reservation_connection)
             verified_held_secrets(is_final=True)
-            if final_smoke.v17(env):
+            if final_smoke.v17(env) or final_smoke.five(env):
                 require(neg.snapshot(db_env) == neg.BASELINE, "QA_SMOKE_PRESERVATION_FAILED")
-                print("QA_V17_RECOVERY_CLEANUP_PASS", flush=True)
+                print("QA_FIVE_SLOT_RECOVERY_CLEANUP_PASS" if final_smoke.five(env)
+                      else "QA_V17_RECOVERY_CLEANUP_PASS", flush=True)
                 return
             final_smoke.closed_inventory(neg.function_inventory())
         else:
@@ -681,11 +700,15 @@ def execute(db_env):
     require(env.get("GENIE_QA_SYNTHETIC_SMOKE_APPROVED") == "true", "QA_SMOKE_PROVIDER_NOT_APPROVED")
     expiry = review(env, 2100)
     neg.scope(db_env)
+    if final_smoke.five(env):
+        require(neg.db(final_smoke.FIVE_EXISTS, db_env) == b"false\n", "QA_FIVE_SLOT_RESERVATION_SPENT")
     require(neg.snapshot(db_env) == neg.BASELINE and not markers(db_env, run)
             and not ledger(db_env), "QA_SMOKE_BASELINE_CHANGED_OR_LEDGER_SPENT")
     original_secrets = held_inventory()
     is_followup = env["QA_AUTHORIZATION"] == followup.AUTH
-    if final_smoke.v17(env):
+    if final_smoke.five(env):
+        final_smoke.replacement.v19_preservation(lambda sql: neg.db(sql, db_env))
+    elif final_smoke.v17(env):
         final_smoke.replacement.v16_preservation(lambda sql: neg.db(sql,db_env))
     elif final_smoke.selected(env):
         final_smoke.replacement.preservation(db_env)
@@ -696,6 +719,8 @@ def execute(db_env):
         budget.validate_after(json.loads(neg.db(budget.SCHEMA_AFTER, db_env)), budget.source_sql()[2])
     fixture_dir = Path(env["QA_SYNTHETIC_FIXTURE_DIR"])
     digests = smoke.approved_request_digests(fixture_dir, env["QA_APPROVED_MANIFEST_SHA256"])
+    if final_smoke.five(env):
+        del digests["wav_sha"]
     private = state.directory(env)
     state.create(private)
     state.write(private, "intent.json", {
@@ -808,9 +833,11 @@ def finalize(db_env, run, env):
                                         active_sha), "QA_SMOKE_ACTIVE_INVENTORY_DRIFT")
             check_isolation(neg.public_key(), sessions)
             rows = ledger(db_env)
+            mask = 47 if final_smoke.five(env) else 63
             require(len(rows) == 1 and rows[0]["run_id"] == run and
-                    rows[0]["reserved_mask"] == 63, "QA_SMOKE_SIX_SLOT_MASK_NOT_COMPLETE")
-            print("QA_SMOKE_SIX_SLOT_RESERVATION_MASK_63", flush=True)
+                    rows[0]["reserved_mask"] == mask, "QA_SMOKE_RESERVATION_MASK_NOT_COMPLETE")
+            print("QA_SMOKE_FIVE_SLOT_RESERVATION_MASK_47" if final_smoke.five(env)
+                  else "QA_SMOKE_SIX_SLOT_RESERVATION_MASK_63", flush=True)
             certified = True
     finally:
         try:
