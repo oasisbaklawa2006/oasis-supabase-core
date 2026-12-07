@@ -30,7 +30,9 @@ def execute(db_env,env):
     expiry,created = control.utc(control.field(review,"expires_at")),control.utc(review["created_at"])
     neg.require(created<=control.now()<expiry and expiry-created<=dt.timedelta(hours=1)
         and (expiry-control.now()).total_seconds()>=120,"AUDIO_RECOVERY_WINDOW_EXPIRED")
-    present = json.loads(neg.db("SELECT (to_regclass('genie_qa_parser_budget.audio_diagnostic') IS NOT NULL)::text",db_env))
+    presence = ("SELECT (to_regclass('genie_qa_parser_budget.audio_final_diagnostic') IS NOT NULL)::text"
+                if c.FRESH else "SELECT (to_regclass('genie_qa_parser_budget.audio_diagnostic') IS NOT NULL)::text")
+    present = json.loads(neg.db(presence,db_env))
     rows = json.loads(neg.db(c.LEDGER,db_env)) if present else []
     neg.require(isinstance(rows,list) and len(rows)<=1,"AUDIO_RECOVERY_LEDGER_INVALID")
     expected = None

@@ -8,6 +8,7 @@ on:
       - 'scripts/genie-qa/parser_budget_candidate.sql'
       - 'scripts/genie-qa/parser_followup_candidate.sql'
       - 'scripts/genie-qa/parser_audio_diagnostic_candidate.sql'
+      - 'scripts/genie-qa/parser_audio_final_candidate.sql'
       - 'scripts/genie-qa/parser_final_smoke_candidate.sql'
       - 'scripts/genie-qa/verify_audio_diagnostic_workflow.py'
       - 'scripts/genie-qa/test_parser_audio_diagnostic_local.*'
@@ -55,6 +56,7 @@ jobs:
           /usr/bin/python3 -m unittest discover -s scripts/tests -p test_genie_qa_followup.py -v
           /usr/bin/python3 -m py_compile scripts/genie-qa/parser_audio_diagnostic_*.py scripts/genie-qa/verify_audio_diagnostic_workflow.py
           /usr/bin/python3 -m unittest discover -s scripts/tests -p test_genie_qa_audio_diagnostic.py -v
+          QA_AUDIO_FRESH_WAV=true PYTHONPATH=scripts/genie-qa /usr/bin/python3 -c 'from parser_audio_diagnostic_contract import source_sql; source_sql()'
           /usr/bin/python3 -m unittest discover -s scripts/tests -p test_genie_qa_gemini_rotation.py -v
       - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
         with:

@@ -117,6 +117,9 @@ def execution(env, minimum):
         "provider_cap_inr="+facts["provider_cap_inr"],"upstream_attempt_limit=3","parser_invocation_limit=1",
         "capture=owner-encrypted","retention_hours=24","recipient_test_decryption=reviewed",
         "synthetic_only=true","gemini_only=true","provider_retention_reviewed=true","provider_controls_frozen=true"))
+    if c.FRESH:
+        lines(value,("QA-AUDIO-FRESH-WAV-V14-APPROVED","parser_bundle="+c.PIN,
+                     "billing_mode=free-tier-billing-disabled"))
     expiry,created = utc(field(value,"expires_at")),utc(value["created_at"])
     neg.require(created<=now()<expiry and expiry-created<=dt.timedelta(hours=1)
         and (expiry-now()).total_seconds()>=minimum, "AUDIO_EXECUTION_WINDOW_EXPIRED")
