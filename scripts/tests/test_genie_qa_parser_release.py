@@ -87,15 +87,48 @@ class HeldReplacementTests(unittest.TestCase):
             previous, "catalog", return_value=previous.AFTER_CATALOG
         ):
             record = {"count": 1, "expired": True, "reserved": True, "sha": self.release.DIAGNOSTIC_ROW_SHA}
-            mock_db.side_effect = [b"{}", b"catalog", json.dumps(record)]
+            mock_db.side_effect = [b"{}", json.dumps(record), b"catalog"]
             self.assertEqual(self.release.preservation({}), {
                 "catalog_sha256": previous.AFTER_CATALOG,
                 "diagnostic_history_sha256": self.release.DIAGNOSTIC_ROW_SHA,
             })
-            self.assertEqual(mock_db.call_args_list[1].args, (CATALOG, {}))
-            mock_db.side_effect = [b"{}", b"catalog", json.dumps({**record, "expired": False})]
+            self.assertEqual(mock_db.call_args_list[2].args, (CATALOG, {}))
+            mock_db.side_effect = [b"{}", json.dumps({**record, "expired": False})]
             with self.assertRaisesRegex(Denied, "DIAGNOSTIC_HISTORY_DRIFT"):
                 self.release.preservation({})
+
+    def test_final_smoke_inventory_requires_exact_v12_and_coherent_recycles(self):
+        import parser_final_smoke as final
+
+        rows = {**self.after, "ai-order-parse": {**self.after["ai-order-parse"], "ezbr_sha256": final.BUNDLE}}
+        for count in (0, 1, 2):
+            recycled = {slug: {**row, "version": row["version"] + count} for slug, row in rows.items()}
+            self.assertEqual(final.inventory(recycled, count), [recycled[slug] for slug in sorted(recycled)])
+            with self.assertRaises(Denied):
+                final.inventory(recycled, (count + 1) % 3)
+        with self.assertRaises(Denied):
+            final.inventory(self.after, 0)
+
+    def test_negative_rebinds_only_fixed_v12_deployment_across_main(self):
+        import parser_final_smoke as final
+
+        run, current = final.DEPLOYMENT_RUN, "a" * 40
+        binding = {"project_ref": transport.REF, "release_sha": final.DEPLOYMENT_SHA,
+                   "deployment_run_id": run, "closure_sha256": self.release.CANDIDATE_CLOSURE,
+                   "bundle_sha256": final.BUNDLE}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            "QA_REPLACEMENT_RUN": run, "RUNNER_TEMP": directory, "EXPECTED_SHA": current,
+            "QA_AUTHORIZATION": transport.DISPOSABLE_HELD_AUTHORIZATION,
+        }, clear=True):
+            folder = Path(directory) / "reviewed-replacement"
+            folder.mkdir()
+            evidence = folder / "qa-replacement.json"
+            evidence.write_text(json.dumps(binding))
+            self.assertEqual(self.release.reviewed_binding(), binding)
+            for drift in ({"bundle_sha256": "b" * 64}, {"release_sha": current}):
+                evidence.write_text(json.dumps({**binding, **drift}))
+                with self.assertRaises(Denied):
+                    self.release.reviewed_binding()
 
     def test_replacement_requires_exact_independent_window_marker(self):
         now = dt.datetime(2026, 12, 7, 5, 0, tzinfo=dt.timezone.utc)

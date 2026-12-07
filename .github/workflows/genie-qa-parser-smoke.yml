@@ -56,7 +56,7 @@ jobs:
       QA_APPROVED_MANIFEST_SHA256: ${{ vars.GENIE_QA_SMOKE_MANIFEST_SHA256 }}
       GENIE_QA_SYNTHETIC_SMOKE_APPROVED: ${{ vars.GENIE_QA_SYNTHETIC_SMOKE_APPROVED }}
       APPROVAL_REFERENCE: ${{ vars.GENIE_QA_GEMINI_APPROVAL_REFERENCE }}
-      QA_APPROVED_PARSER_BUNDLE: ${{ vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
+      QA_APPROVED_PARSER_BUNDLE: ${{ inputs.run_id == '7d0e61c9-9158-47fb-b15b-3556b76f35e2' && '06a7ce0c-6c54-4198-a915-021d63549a2f:12:9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1' || vars.GENIE_QA_APPROVED_PARSER_BUNDLE }}
       QA_WINDOW_APPROVER: ${{ vars.GENIE_QA_WINDOW_APPROVER }}
     steps:
       - name: Record protected job start
@@ -75,6 +75,9 @@ jobs:
           [[ "$QA_SMOKE_REVIEW_COMMENT" =~ ^[1-9][0-9]*$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_SHA"
           test "$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$EXPECTED_SHA"
+          if [[ "$QA_SMOKE_RUN_ID" == 7d0e61c9-9158-47fb-b15b-3556b76f35e2 ]]; then
+            test "$GITHUB_RUN_ATTEMPT" = 1
+          fi
           if [[ "$QA_AUTHORIZATION" == AUTHORIZE-GENIE-QA-SMOKE-CLEANUP ]]; then
             test -z "$QA_NEGATIVE_RUN"
             if [[ -n "$QA_RECORD_RUN$QA_RECORD_ARTIFACT" ]]; then
@@ -98,7 +101,13 @@ jobs:
           timeout 60s gh run view "$QA_NEGATIVE_RUN" --repo "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/negative-run.log"
           grep -Fq 'QA_AUTHENTICATED_DISPOSABLE_PARSER_HOLD: HTTP 401 PASS' "$RUNNER_TEMP/negative-run.log"
           grep -Fq 'FULL_NEGATIVE_GATE_PASS' "$RUNNER_TEMP/negative-run.log"
-          grep -Fq "QA_APPROVED_PARSER_BUNDLE: $QA_APPROVED_PARSER_BUNDLE" "$RUNNER_TEMP/negative-run.log"
+          if [[ "$QA_SMOKE_RUN_ID" == 7d0e61c9-9158-47fb-b15b-3556b76f35e2 ]]; then
+            test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE
+            grep -Eq '[[:space:]]QA_NEGATIVE_REPLACEMENT_RUN:47752309957$' "$RUNNER_TEMP/negative-run.log"
+            grep -Eq '[[:space:]]QA_NEGATIVE_REPLACEMENT_BUNDLE:9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1$' "$RUNNER_TEMP/negative-run.log"
+          else
+            grep -Fq "QA_APPROVED_PARSER_BUNDLE: $QA_APPROVED_PARSER_BUNDLE" "$RUNNER_TEMP/negative-run.log"
+          fi
           rm -f "$RUNNER_TEMP/negative-run.log"
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_FIXTURE_ARTIFACT" | jq -e --argjson run "$QA_FIXTURE_RUN" '.expired==false and .workflow_run.id==$run and .name=="genie-qa-reviewed-synthetic-fixtures" and .size_in_bytes<=5242880' >/dev/null
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_FIXTURE_RUN" | jq -e '.status=="completed" and .conclusion=="success"' >/dev/null

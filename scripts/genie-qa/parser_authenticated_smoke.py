@@ -137,9 +137,9 @@ def request_bytes(request):
     return raw
 
 
-def probe(key, label, token, request, expected_status, expected_lines=None):
+def probe(key, label, token, request, expected_status, expected_lines=None, *, timeout=110):
     status, body = http(ENDPOINT, headers(key, token), raw=request_bytes(request),
-                        method="POST", timeout=110)
+                        method="POST", timeout=timeout)
     verify_response(status, body, expected_status, expected_lines, label)
     print(label + ":HTTP_" + str(status) + ":PASS")
 
@@ -200,7 +200,7 @@ def negative_probes(key, buyer, denied):
     probe(key, "unsupported_xls", buyer, media_request("invalid.xls", "document", "application/vnd.ms-excel", b"abcd"), 400)
 
 
-def run_probes(key, tokens, directory, manifest_digest, *, approved):
+def run_probes(key, tokens, directory, manifest_digest, *, approved, wav_timeout=110):
     """Fixed synthetic probes; no shell, process launch or privileged credentials."""
     require(approved is True, "PROVIDER_SMOKE_NOT_APPROVED")
     require(re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key) is not None, "PUBLIC_KEY_REQUIRED")
@@ -215,7 +215,10 @@ def run_probes(key, tokens, directory, manifest_digest, *, approved):
     probe(key, "text_a", a, ORDER, 200, EXPECTED)
     probe(key, "text_b", b, ORDER, 200, EXPECTED)
     for name, request, expected in cases:
-        probe(key, name, a, request, 200, expected)
+        if name == "order.wav" and wav_timeout != 110:
+            probe(key, name, a, request, 200, expected, timeout=wav_timeout)
+        else:
+            probe(key, name, a, request, 200, expected)
     # Replay is denied even with valid identity, access policy and raw bytes.
     probe(key, "replay_text_a", a, ORDER, 429)
     probe(key, "replay_text_b", b, ORDER, 429)

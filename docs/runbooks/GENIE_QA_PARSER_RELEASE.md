@@ -147,3 +147,36 @@ synthetic buyer and its cleanup checks. No environment pin hand edit is needed
 for this negative path. This release preserves the spent reservations. A new
 protected six-slot workflow needs independently approved budget authority and
 an exact deployment/negative-run binding before it can execute.
+
+## Final v12 six-slot certification
+
+The protected final run uses `7d0e61c9-9158-47fb-b15b-3556b76f35e2` and
+`AUTHORIZE-GENIE-QA-SIX-SLOT-PAID-SMOKE`. The Edge Function stays on the exact
+v12 source and JWT setting attested by deployment run `47752309957`. After
+merging this change, first run negative HTTP on the new exact main SHA with
+`replacement_run_id=47752309957` and
+`AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP-WITH-HELD-PARSER`. The workflow
+validates the earlier deployment against the unchanged source closure and
+matches the live bundle. The final smoke requires that new negative pass.
+
+The unedited Core #495 attestation binds the new main SHA, final UUID, passing
+negative run, and existing fixture IDs and manifest. In addition to the usual
+exclusive window, merge freeze, synthetic-only, Gemini-only and retention
+lines, require `QA-GENIE-V12-FINAL-SIX-SLOT-APPROVED`,
+`deployment_run=47752309957`,
+`bundle_sha256=9f763fdcd26506534211c7be6b09940a67a63531ceb883006091c4fdb964e6e1`,
+`provider_project=gen-lang-client-0476206640`,
+`billing_mode=free-tier-billing-disabled` and `provider_cap_inr=0`. Verify
+the free-tier credential and billing state before attesting. The dispatch
+authorization name is retained from the existing smoke workflow.
+
+The protected QA connection stages the schema, RPC branch, and single seed in
+one serializable transaction. The seed is bound to the reviewed fixture hashes,
+two synthetic identities and a bounded expiry. The service role can consume
+one unused slot at a time. The existing diagnostic branch and all three spent
+ledgers remain intact. Certification requires the six exact fixture results,
+mask 63, replay denial, zero temporary identities and reservation rows, and
+unchanged protected fingerprints. The empty final-smoke table prevents another
+seed. If recovery is needed, use the original UUID and an independently
+approved cleanup dispatch after expiry. It revokes only the original run's
+access and removes only its row and synthetic identities.

@@ -68,14 +68,18 @@ def snapshot(phase):
             "functions": replacement_inventory(neg.function_inventory(), after=phase == "after")}
 
 
+def histories(read):
+    previous.history(json.loads(read(previous.HISTORY)))
+    history = json.loads(read(DIAGNOSTIC_HISTORY))
+    neg.require(history == {"count": 1, "expired": True, "reserved": True, "sha": DIAGNOSTIC_ROW_SHA},
+                "QA_REPLACEMENT_DIAGNOSTIC_HISTORY_DRIFT")
+
+
 def preservation(db_env):
     import parser_followup_catalog as census
 
-    previous.history(json.loads(neg.db(previous.HISTORY, db_env)))
+    histories(lambda sql: neg.db(sql, db_env))
     digest = previous.catalog(neg.db(census.CATALOG, db_env), after=True)
-    history = json.loads(neg.db(DIAGNOSTIC_HISTORY, db_env))
-    neg.require(history == {"count": 1, "expired": True, "reserved": True, "sha": DIAGNOSTIC_ROW_SHA},
-                "QA_REPLACEMENT_DIAGNOSTIC_HISTORY_DRIFT")
     return {"catalog_sha256": digest, "diagnostic_history_sha256": DIAGNOSTIC_ROW_SHA}
 
 
@@ -101,8 +105,16 @@ def reviewed_binding():
     neg.require(isinstance(value, dict) and set(value) == {
         "project_ref", "release_sha", "deployment_run_id", "closure_sha256", "bundle_sha256"
     }, "QA_REPLACEMENT_EVIDENCE_INVALID")
+    # Only the verified v12 deploy can be carried forward to an unchanged
+    # candidate closure. All other deployments remain same-head only.
+    import parser_final_smoke as final_smoke
+
+    anchor = run == final_smoke.DEPLOYMENT_RUN
+    release_sha = final_smoke.DEPLOYMENT_SHA if anchor else os.environ.get("EXPECTED_SHA")
+    neg.require(not anchor or value["bundle_sha256"] == final_smoke.BUNDLE,
+                "QA_REPLACEMENT_DEPLOYMENT_BUNDLE_DRIFT")
     neg.require(value["project_ref"] == neg.REF
-                and value["release_sha"] == os.environ.get("EXPECTED_SHA")
+                and value["release_sha"] == release_sha
                 and value["deployment_run_id"] == run and value["closure_sha256"] == CANDIDATE_CLOSURE
                 and isinstance(value["bundle_sha256"], str)
                 and re.fullmatch(r"[0-9a-f]{64}", value["bundle_sha256"]),

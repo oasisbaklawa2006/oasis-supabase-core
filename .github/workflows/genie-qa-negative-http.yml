@@ -42,6 +42,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Bind the exact successful replacement run
+        id: replacement
         if: inputs.replacement_run_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,17 +55,24 @@ jobs:
           test "$RELEASE_SHA" = "$GITHUB_SHA"
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$QA_AUTHORIZATION" = AUTHORIZE-GENIE-QA-DISPOSABLE-NEGATIVE-HTTP-WITH-HELD-PARSER
+          replacement_sha="$RELEASE_SHA"
+          if [[ "$REPLACEMENT_RUN" == 47752309957 ]]; then
+            replacement_sha=56cf0b09cbb05b4fbb9a732d44144feb797ccce8
+            python3 scripts/edge-function-source-manifest.py supabase/functions ai-order-parse --output "$RUNNER_TEMP/candidate.json"
+            python3 scripts/genie-qa/parser_held_replacement.py candidate-closure "$RUNNER_TEMP/candidate.json"
+          fi
           timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REPLACEMENT_RUN" |
-            jq -e --arg sha "$RELEASE_SHA" '
+            jq -e --arg sha "$replacement_sha" '
               .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch"
               and .status == "completed" and .conclusion == "success" and .run_attempt == 1
               and .path == ".github/workflows/genie-qa-parser-release.yml"
             ' >/dev/null
+          printf 'sha=%s\n' "$replacement_sha" >> "$GITHUB_OUTPUT"
       - name: Read attested replacement evidence
         if: inputs.replacement_run_id != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: genie-qa-parser-${{ github.sha }}-1
+          name: genie-qa-parser-${{ steps.replacement.outputs.sha }}-1
           run-id: ${{ inputs.replacement_run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/reviewed-replacement

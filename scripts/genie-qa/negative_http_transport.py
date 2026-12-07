@@ -727,7 +727,7 @@ def main():
     replacement = bool(os.environ.get("QA_REPLACEMENT_RUN"))
     if replacement:
         from parser_held_replacement import preservation, reviewed_binding
-        reviewed_binding()
+        deployment = reviewed_binding()
     assert_exact_main()
     try:
         validate_target(os.environ.get("QA_DATABASE_URL", ""), mode="apply")
@@ -762,6 +762,8 @@ def main():
                 exact_function_set()
         if replacement:
             assert_exact_main()
+            print("QA_NEGATIVE_REPLACEMENT_RUN:" + deployment["deployment_run_id"])
+            print("QA_NEGATIVE_REPLACEMENT_BUNDLE:" + deployment["bundle_sha256"])
         print("QA_NEGATIVE_HTTP_PRESERVATION_PASS; 17 protected table fingerprints unchanged")
         print("FULL_NEGATIVE_GATE_PASS")
 
