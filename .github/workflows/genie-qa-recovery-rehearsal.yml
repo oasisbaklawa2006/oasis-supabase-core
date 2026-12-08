@@ -60,6 +60,7 @@ jobs:
               QA_SOURCE_RUN=46138007769
               QA_ARTIFACT_DIGEST=6c0996ead189f39f2e4acb300f491fbf20bcaee47e85532ea836099e1ff8493a
               QA_ARTIFACT_NAME=genie-qa-encrypted-recovery-46138007769-1
+              QA_EXPECTED_ROLE_CENSUS='17|057a237eec6befc015350eb2022fec32b3b5a58a2ba224856519f9beb190df3e|27|0afe6b27cd5aa43aa262ca4a8bc2804872aac69196d560d64c77eb25f287ff8a'
               approved_baseline=516:20261119200100:2920c9c362103ca727a790bb35ebb2ae552a043b7b65b48664587ad200a73f53
               ;;
             16135034767)
@@ -67,6 +68,7 @@ jobs:
               QA_SOURCE_RUN=47988572430
               QA_ARTIFACT_DIGEST=916eb4b597ae3d35ed0f261c860d57f597eaef7b439c6c0fcd1c1a88ddc37c6d
               QA_ARTIFACT_NAME=genie-qa-encrypted-recovery-47988572430-1
+              QA_EXPECTED_ROLE_CENSUS='18|ed8cdb7b21f115022f9a9c3157c6652310ecc3d246359162c1db10d705d0018b|29|32d165ce589d74c9a0029267f8b83fa81f6b10fe9ae5f9643551349dad07f051'
               approved_baseline=533:20261126060000:5a0094bb85895a2f1f510b9adbc99fa152ccf0cb887f5e46790ddff194c662f5
               ;;
             *)
@@ -84,6 +86,7 @@ jobs:
             printf 'QA_SOURCE_RUN=%s\n' "$QA_SOURCE_RUN"
             printf 'QA_ARTIFACT_DIGEST=%s\n' "$QA_ARTIFACT_DIGEST"
             printf 'QA_ARTIFACT_NAME=%s\n' "$QA_ARTIFACT_NAME"
+            printf 'QA_EXPECTED_ROLE_CENSUS=%s\n' "$QA_EXPECTED_ROLE_CENSUS"
           } >> "$GITHUB_ENV"
           private="$RUNNER_TEMP/genie-qa-rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           mkdir -m 700 "$private"
@@ -135,7 +138,7 @@ jobs:
           set -euo pipefail
           bash scripts/genie-qa/rehearse_pg17_restore.sh --archive \
             "$QA_REHEARSAL_PRIVATE/recovery" "$QA_REHEARSAL_PRIVATE/census.sql" \
-            scripts/genie-qa/rehearsal_expected_extensions.txt
+            scripts/genie-qa/rehearsal_expected_extensions.txt "$QA_EXPECTED_ROLE_CENSUS"
           echo "QA_REHEARSAL_ARTIFACT_ID=$QA_ARTIFACT_ID"
           echo "QA_REHEARSAL_BASELINE_SHA256=$QA_BASELINE_SHA"
           echo "QA_REHEARSAL_LEDGER=$QA_LEDGER_COUNT:$QA_MAX_VERSION"
