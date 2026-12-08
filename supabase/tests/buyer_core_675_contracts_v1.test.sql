@@ -4,7 +4,7 @@
 -- local Postgres 16 harness (see the PR description / Core #675).
 begin;
 
-select plan(39);
+select plan(40);
 
 -- new buyer RPCs exist with the expected signatures
 select has_function('public', 'buyer_notifications_v1', array['integer', 'timestamp with time zone'], 'buyer_notifications_v1 exists');
@@ -82,8 +82,21 @@ select ok(
 );
 select ok(
   position('IF EXISTS (SELECT 1 FROM public.orders o WHERE o.company_id=v_company_id' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure))
-  < position('DISPATCH_DATE_IN_PAST' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure)),
-  'replays are decided before the dispatch-date and expiry checks'
+  < position('DISPATCH_DATE_IN_PAST' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure))
+  and position('IF EXISTS (SELECT 1 FROM public.orders o WHERE o.company_id=v_company_id' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure))
+  < position('FOR UPDATE' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure))
+  and position('IF EXISTS (SELECT 1 FROM public.orders o WHERE o.company_id=v_company_id' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure))
+  < position('DRAFT_EXPIRED' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure))
+  and position('IF EXISTS (SELECT 1 FROM public.orders o WHERE o.company_id=v_company_id' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure))
+  < position('QUOTE_EXPIRED' in pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure)),
+  'replays are decided before the dispatch-date, active-draft lookup, draft-age and quote-expiry checks'
+);
+
+-- sweep takes the shared cart advisory lock before touching a draft
+select ok(
+  position('customer_draft:' in pg_get_functiondef('public.customer_expire_stale_company_drafts_v1(uuid)'::regprocedure))
+  between 1 and position('for update' in pg_get_functiondef('public.customer_expire_stale_company_drafts_v1(uuid)'::regprocedure)),
+  'draft expiry sweep takes the customer_draft advisory lock before the draft row lock'
 );
 
 -- timeline stages and quote payload

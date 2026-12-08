@@ -153,6 +153,10 @@ declare
   v_draft record;
   v_count integer := 0;
 begin
+  -- Same lock order as every cart mutator (20261113125100): shared company advisory lock first, then the draft
+  -- row. Without it a buyer edit could race this sweep and have its lines deleted. Re-entrant for callers that
+  -- already hold it (get_customer_order_draft_v1).
+  perform pg_advisory_xact_lock(hashtextextended('customer_draft:' || p_company_id::text, 0));
   for v_draft in
     select d.id, d.created_by
     from public.customer_order_drafts d
@@ -664,7 +668,7 @@ begin
   if not found then
     raise exception 'SUPPORT_TICKET_NOT_FOUND' using errcode = 'P0002';
   end if;
-  if lower(coalesce(v_status, '')) in ('resolved', 'closed', 'rejected', 'cancelled') then
+  if lower(coalesce(v_status, '')) in ('resolved', 'closed', 'rejected', 'cancelled', 'canceled') then
     raise exception 'SUPPORT_TICKET_CLOSED' using errcode = '22023';
   end if;
 
