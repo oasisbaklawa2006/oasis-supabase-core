@@ -7,6 +7,22 @@ on:
         description: Exact current protected Core main SHA
         required: true
         type: string
+      artifact_id:
+        description: Approved encrypted recovery artifact ID
+        required: true
+        type: string
+      expected_ledger_count:
+        description: Exact number of archived migration versions
+        required: true
+        type: string
+      expected_max_version:
+        description: Exact latest archived migration version
+        required: true
+        type: string
+      expected_state_sha256:
+        description: Reviewed SHA-256 of the protected-state census
+        required: true
+        type: string
 permissions:
   actions: read
   contents: read
@@ -21,11 +37,10 @@ jobs:
     timeout-minutes: 35
     env:
       EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
-      QA_SOURCE_SHA: 22aae673ee858ddbbce221b40480396fc3b814cb
-      QA_SOURCE_RUN: '46138007769'
-      QA_ARTIFACT_ID: '15260339741'
-      QA_ARTIFACT_DIGEST: 6c0996ead189f39f2e4acb300f491fbf20bcaee47e85532ea836099e1ff8493a
-      QA_BASELINE_SHA: 2920c9c362103ca727a790bb35ebb2ae552a043b7b65b48664587ad200a73f53
+      QA_ARTIFACT_ID: ${{ inputs.artifact_id }}
+      QA_LEDGER_COUNT: ${{ inputs.expected_ledger_count }}
+      QA_MAX_VERSION: ${{ inputs.expected_max_version }}
+      QA_BASELINE_SHA: ${{ inputs.expected_state_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,7 +53,38 @@ jobs:
           umask 077
           [[ "$EXPECTED_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          # Each artifact, source run, ZIP digest and baseline must be reviewed together.
+          case "$QA_ARTIFACT_ID" in
+            15260339741)
+              QA_SOURCE_SHA=22aae673ee858ddbbce221b40480396fc3b814cb
+              QA_SOURCE_RUN=46138007769
+              QA_ARTIFACT_DIGEST=6c0996ead189f39f2e4acb300f491fbf20bcaee47e85532ea836099e1ff8493a
+              QA_ARTIFACT_NAME=genie-qa-encrypted-recovery-46138007769-1
+              approved_baseline=516:20261119200100:2920c9c362103ca727a790bb35ebb2ae552a043b7b65b48664587ad200a73f53
+              ;;
+            16135034767)
+              QA_SOURCE_SHA=1a446571798df8ee237b7fa6ce097837c2db3d39
+              QA_SOURCE_RUN=47988572430
+              QA_ARTIFACT_DIGEST=916eb4b597ae3d35ed0f261c860d57f597eaef7b439c6c0fcd1c1a88ddc37c6d
+              QA_ARTIFACT_NAME=genie-qa-encrypted-recovery-47988572430-1
+              approved_baseline=533:20261126060000:5a0094bb85895a2f1f510b9adbc99fa152ccf0cb887f5e46790ddff194c662f5
+              ;;
+            *)
+              echo "::error::QA_REHEARSAL_ARTIFACT_NOT_APPROVED"
+              exit 1
+              ;;
+          esac
+          if [[ "$QA_LEDGER_COUNT:$QA_MAX_VERSION:$QA_BASELINE_SHA" != "$approved_baseline" ]]; then
+            echo "::error::QA_REHEARSAL_BASELINE_MISMATCH"
+            exit 1
+          fi
           git merge-base --is-ancestor "$QA_SOURCE_SHA" HEAD
+          {
+            printf 'QA_SOURCE_SHA=%s\n' "$QA_SOURCE_SHA"
+            printf 'QA_SOURCE_RUN=%s\n' "$QA_SOURCE_RUN"
+            printf 'QA_ARTIFACT_DIGEST=%s\n' "$QA_ARTIFACT_DIGEST"
+            printf 'QA_ARTIFACT_NAME=%s\n' "$QA_ARTIFACT_NAME"
+          } >> "$GITHUB_ENV"
           private="$RUNNER_TEMP/genie-qa-rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           mkdir -m 700 "$private"
           echo "QA_REHEARSAL_PRIVATE=$private" >> "$GITHUB_ENV"
@@ -55,10 +101,10 @@ jobs:
             -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
             "$api" >"$QA_REHEARSAL_PRIVATE/artifact.json"
           jq -e --arg id "$QA_ARTIFACT_ID" --arg run "$QA_SOURCE_RUN" --arg sha "$QA_SOURCE_SHA" \
-            --arg digest "sha256:$QA_ARTIFACT_DIGEST" \
+            --arg digest "sha256:$QA_ARTIFACT_DIGEST" --arg name "$QA_ARTIFACT_NAME" \
             '(.id|tostring)==$id and (.workflow_run.id|tostring)==$run and
              .workflow_run.head_branch=="main" and .workflow_run.head_sha==$sha and
-             .digest==$digest and .expired==false and .name=="genie-qa-encrypted-recovery-46138007769-1"' \
+             .digest==$digest and .expired==false and .name==$name' \
              "$QA_REHEARSAL_PRIVATE/artifact.json" >/dev/null
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
             --max-filesize 268435456 -H "Authorization: Bearer $GH_TOKEN" \
@@ -82,7 +128,7 @@ jobs:
           unset GENIE_QA_BACKUP_PASSPHRASE
           python3 scripts/genie-qa/verify_rehearsal_archive.py tar \
             "$QA_REHEARSAL_PRIVATE/recovery.tar" "$QA_REHEARSAL_PRIVATE/recovery" \
-            "$QA_SOURCE_SHA" "$QA_BASELINE_SHA" 516 20261119200100
+            "$QA_SOURCE_SHA" "$QA_BASELINE_SHA" "$QA_LEDGER_COUNT" "$QA_MAX_VERSION"
       - name: Restore and compare only inside network-isolated disposable PostgreSQL
         shell: bash
         run: |
@@ -92,6 +138,7 @@ jobs:
             scripts/genie-qa/rehearsal_expected_extensions.txt
           echo "QA_REHEARSAL_ARTIFACT_ID=$QA_ARTIFACT_ID"
           echo "QA_REHEARSAL_BASELINE_SHA256=$QA_BASELINE_SHA"
+          echo "QA_REHEARSAL_LEDGER=$QA_LEDGER_COUNT:$QA_MAX_VERSION"
           echo 'Independent protected reviewer must separately attest applicability; no hosted restore or forward apply performed.'
       - name: Remove private recovery workspace
         if: always()
