@@ -117,7 +117,7 @@ SQL
   db_exec "$1" "$2" psql -X -qAt -v ON_ERROR_STOP=1 -c "$query"
 }
 restore_archive() {
-  local archive="$1" sql="$2" expected_extensions="$3" cid role=supabase_admin
+  local archive="$1" sql="$2" expected_extensions="$3" expected_role_census="$4" cid role=supabase_admin
   start_cluster "$role"
   cid="$cluster"
   # PostgreSQL records grants by the original bootstrap superuser (OID 10).
@@ -141,15 +141,8 @@ restore_archive() {
   echo 'QA_REHEARSAL_ARCHIVED_ROLES_REPLAYED'
   role_census "$cid" "$role" >"$private/restored-roles.txt" 2>"$private/role-census.log" \
     || fail QA_REHEARSAL_ROLE_CENSUS_FAILED
-  if [[ "$rehearsal_mode" == --smoke ]]; then
-    cmp -s "$archive/roles-census.txt" "$private/restored-roles.txt" \
-      || fail QA_REHEARSAL_ROLE_GRANTS_MISMATCH
-  else
-    # Independently observed QA role/grant census, 28 Nov 2026, post-preflight.
-    # No passwords or role configuration values are included.
-    grep -Fxq '17|057a237eec6befc015350eb2022fec32b3b5a58a2ba224856519f9beb190df3e|27|0afe6b27cd5aa43aa262ca4a8bc2804872aac69196d560d64c77eb25f287ff8a' \
-      "$private/restored-roles.txt" || fail QA_REHEARSAL_ROLE_GRANTS_MISMATCH
-  fi
+  cmp -s "$expected_role_census" "$private/restored-roles.txt" \
+    || fail QA_REHEARSAL_ROLE_GRANTS_MISMATCH
   echo 'QA_REHEARSAL_ROLE_ATTRIBUTES_AND_GRANTORS_MATCH'
   db_exec "$cid" "$role" psql -X -q -v ON_ERROR_STOP=1 \
     -c 'alter database postgres owner to postgres' >"$private/database-owner.log" 2>&1 \
@@ -218,13 +211,16 @@ smoke() {
   role_census "$cid" "$role" >"$fixture/roles-census.txt" 2>"$private/fixture-role-census.log" \
     || fail QA_REHEARSAL_FIXTURE_ROLE_CENSUS_FAILED
   db_exec "$cid" "$role" pg_dumpall --roles-only --no-role-passwords --no-password >"$fixture/roles.sql" 2>"$private/fixture-roles.log"
-  restore_archive "$fixture" "$sql" "$expected"
+  restore_archive "$fixture" "$sql" "$expected" "$fixture/roles-census.txt"
   echo 'QA_REHEARSAL_SYNTHETIC_RESTORE_PASS'
 }
 case "$1" in
   --archive)
-    [[ "$#" == 4 ]] || fail QA_REHEARSAL_INVALID_ARGUMENTS
-    restore_archive "$2" "$3" "$4"
+    [[ "$#" == 5 ]] || fail QA_REHEARSAL_INVALID_ARGUMENTS
+    [[ "$5" =~ ^[1-9][0-9]*\|[0-9a-f]{64}\|[0-9]+\|[0-9a-f]{64}$ ]] \
+      || fail QA_REHEARSAL_ROLE_CENSUS_INVALID
+    printf '%s\n' "$5" >"$private/expected-roles.txt"
+    restore_archive "$2" "$3" "$4" "$private/expected-roles.txt"
     echo 'QA_REHEARSAL_ARCHIVE_RESTORE_PASS'
     ;;
   --smoke)
