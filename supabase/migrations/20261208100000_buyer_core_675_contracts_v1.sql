@@ -154,9 +154,11 @@ declare
   v_count integer := 0;
 begin
   -- Same lock order as every cart mutator (20261113125100): shared company advisory lock first, then the draft
-  -- row. Without it a buyer edit could race this sweep and have its lines deleted. Re-entrant for callers that
-  -- already hold it (get_customer_order_draft_v1).
-  perform pg_advisory_xact_lock(hashtextextended('customer_draft:' || p_company_id::text, 0));
+  -- row. Try variant: a company with a buyer mid-edit is skipped (the next sweep retries it) rather than blocking
+  -- the whole global sweep. Re-entrant, so get_customer_order_draft_v1 (which already holds it) always proceeds.
+  if not pg_try_advisory_xact_lock(hashtextextended('customer_draft:' || p_company_id::text, 0)) then
+    return 0;
+  end if;
   for v_draft in
     select d.id, d.created_by
     from public.customer_order_drafts d

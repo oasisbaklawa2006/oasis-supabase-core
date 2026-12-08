@@ -94,9 +94,10 @@ select ok(
 
 -- sweep takes the shared cart advisory lock before touching a draft
 select ok(
-  position('customer_draft:' in pg_get_functiondef('public.customer_expire_stale_company_drafts_v1(uuid)'::regprocedure))
+  pg_get_functiondef('public.customer_expire_stale_company_drafts_v1(uuid)'::regprocedure) like '%pg_try_advisory_xact_lock%'
+  and position('customer_draft:' in pg_get_functiondef('public.customer_expire_stale_company_drafts_v1(uuid)'::regprocedure))
   between 1 and position('for update' in pg_get_functiondef('public.customer_expire_stale_company_drafts_v1(uuid)'::regprocedure)),
-  'draft expiry sweep takes the customer_draft advisory lock before the draft row lock'
+  'draft expiry sweep try-locks the customer_draft advisory lock before the draft row lock'
 );
 
 -- timeline stages and quote payload
