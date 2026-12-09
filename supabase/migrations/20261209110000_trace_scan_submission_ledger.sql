@@ -43,3 +43,15 @@ drop policy if exists "ols_auth_write" on public.ols_central_scan_submissions;
 drop policy if exists "ols_auth_update" on public.ols_central_scan_submissions;
 revoke all on public.ols_central_scan_submissions from public, anon, authenticated;
 grant select, insert, update on public.ols_central_scan_submissions to service_role;
+
+-- Preserve historical rows for reconciliation while enforcing real receipts
+-- on every new or updated row.
+alter table public.ols_central_scan_submissions
+  drop constraint if exists ols_central_scan_submissions_receipt_check;
+alter table public.ols_central_scan_submissions
+  add constraint ols_central_scan_submissions_receipt_check
+  check (status <> 'submitted' or (
+    submitted_at is not null
+    and nullif(btrim(central_reference), '') is not null
+    and btrim(central_reference) not ilike 'dry-run-%'
+  )) not valid;
