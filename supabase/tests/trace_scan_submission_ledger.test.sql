@@ -1,8 +1,8 @@
 -- Contract test for 20261209110000_trace_scan_submission_ledger.
 begin;
-select plan(10);
-select has_table('public', 'ols_central_scan_submissions');
-select has_index('public', 'ols_central_scan_submissions', 'ols_central_scan_submissions_status_idx');
+select plan(12);
+select has_table('public', 'ols_central_scan_submissions', 'Core owns the Trace ledger');
+select has_index('public', 'ols_central_scan_submissions', 'ols_central_scan_submissions_status_idx', 'status lookup is indexed');
 select ok((select relrowsecurity from pg_class
            where oid = 'public.ols_central_scan_submissions'::regclass), 'RLS enabled');
 select is((select count(*) from pg_policy
@@ -18,8 +18,14 @@ select throws_ok($$insert into public.ols_central_scan_submissions (idempotency_
                    values ('trace-ledger-pgtap')$$, '23505', null, 'duplicate key rejected');
 select throws_ok($$update public.ols_central_scan_submissions set status = 'unknown'
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'invalid state rejected');
+select throws_ok($$update public.ols_central_scan_submissions
+                   set status = 'submitted', submitted_at = now(), central_reference = 'DRY-RUN-1'
+                   where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'dry-run cannot acknowledge');
+select throws_ok($$update public.ols_central_scan_submissions
+                   set status = 'submitted'
+                   where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'missing receipt cannot acknowledge');
 select lives_ok($$update public.ols_central_scan_submissions
-                 set status = 'submitted', central_reference = 'test-receipt'
+                 set status = 'submitted', central_reference = 'test-receipt', submitted_at = now()
                  where idempotency_key = 'trace-ledger-pgtap'$$, 'service can acknowledge a submission');
 reset role;
 select * from finish();
