@@ -152,10 +152,15 @@ class TransportTests(unittest.TestCase):
             t.stage_probe("b"*24, "a"*64, 123456789, held_parser="true")
 
     def test_fixture_denial_not_classification(self):
-        self.assertTrue(t.classify_denial({"ok": True, "state": "ambiguous", "allowOtp": False}))
-        for body in ({"ok": True, "state": "approved", "allowOtp": True},
+        for state in ("ambiguous", "sign_in_gated"):
+            self.assertTrue(t.classify_denial({"ok": True, "state": state, "allowOtp": False}))
+            for invalid in (True, None, 0, "false"):
+                self.assertFalse(t.classify_denial({"ok": True, "state": state, "allowOtp": invalid}))
+            self.assertFalse(t.classify_denial({"ok": False, "state": state, "allowOtp": False}))
+            self.assertFalse(t.classify_denial({"ok": True, "state": state}))
+        for body in (None, [], {"ok": True, "state": "approved", "allowOtp": True},
                      {"ok": True, "state": "rejected", "allowOtp": False},
-                     {"ok": False, "state": "ambiguous", "allowOtp": False}):
+                     {"ok": True, "state": ["sign_in_gated"], "allowOtp": False}):
             self.assertFalse(t.classify_denial(body))
 
     def test_stale_only(self):

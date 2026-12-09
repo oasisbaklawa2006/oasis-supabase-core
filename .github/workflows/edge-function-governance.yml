@@ -122,6 +122,12 @@ jobs:
       - name: Validate registry and configuration reconciliation
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/check-edge-registry-config-reconciliation.sh
+      - name: Typecheck QA Buyer payment Edge entrypoint
+        if: needs.path-scope.outputs.edge_static == 'true'
+        run: deno check supabase/functions/payment-provider-create-session/index.ts supabase/functions/_shared/qaBuyerPayment.test.ts
+      - name: Test QA Buyer payment and quote contracts (offline)
+        if: needs.path-scope.outputs.edge_static == 'true'
+        run: deno test supabase/functions/_shared/qaBuyerPayment.test.ts supabase/functions/_shared/paymentProviderSessionContract.test.ts
       - name: Validate WhatsApp Gemini retry contract
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/check-whatsapp-gemini-retry-contract.sh

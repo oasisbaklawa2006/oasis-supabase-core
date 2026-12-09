@@ -232,7 +232,11 @@ def scope(env):
                       "fixture_auth": 0, "a_total": 3906, "b_total": 525}, "QA_SCOPE_DRIFT")
 
 def classify_denial(body):
-    return isinstance(body, dict) and body.get("ok") is True and body.get("allowOtp") is False and body.get("state") == "ambiguous"
+    # The pinned historical gateway returns ambiguous; the staged QA overlay
+    # returns sign_in_gated. Both must explicitly deny OTP, never grant access.
+    return (isinstance(body, dict) and body.get("ok") is True
+            and body.get("allowOtp") is False
+            and body.get("state") in ("ambiguous", "sign_in_gated"))
 
 def cas_payload(row):
     require(row.get("quantity") == 18 and row.get("product_id") == "a6182000-0000-4000-8000-000000000003", "QA_CAS_TARGET_DRIFT")

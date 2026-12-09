@@ -34,6 +34,7 @@ expected=(
   gifting-enquiries
   retail-checkout
   razorpay-webhook
+  payment-provider-create-session
   generate-bi-monthly-ledger
   generate-rescue-ledger
 )
@@ -55,7 +56,7 @@ for fn in ai-order-parse test-integration whatsapp-content-interpret whatsapp-pa
   [[ -f "supabase/functions/${fn}/index.ts" ]] \
     || { echo "EDGE REGISTRY CONFIG VIOLATION: ${fn} source missing" >&2; exit 1; }
 done
-for candidate in admin-provision-user whatsapp-packet-ai-consumer whatsapp-operator-reply-consumer retail-checkout razorpay-webhook; do
+for candidate in admin-provision-user whatsapp-packet-ai-consumer whatsapp-operator-reply-consumer retail-checkout razorpay-webhook payment-provider-create-session; do
   if grep -Eq "^${candidate}," "$registry"; then
     echo "EDGE REGISTRY CONFIG VIOLATION: ${candidate} must not appear in the live-inventory registry until governed deployment and runtime certification" >&2; exit 1
   fi
@@ -70,6 +71,11 @@ for fn in retail-checkout razorpay-webhook; do
   grep -A1 -Fx "[functions.${fn}]" "$config" | grep -Fxq 'verify_jwt = false' || { echo "EDGE REGISTRY CONFIG VIOLATION: ${fn} must use its own credential (verify_jwt = false)" >&2; exit 1; }
   [[ -f "supabase/functions/${fn}/index.ts" ]] || { echo "EDGE REGISTRY CONFIG VIOLATION: ${fn} source missing" >&2; exit 1; }
 done
+
+# QA payment candidate: buyer bearer and provider receipt are checked in the handler.
+grep -A1 -Fx '[functions.payment-provider-create-session]' "$config" | grep -Fxq 'verify_jwt = false' || { echo 'EDGE REGISTRY CONFIG VIOLATION: QA payment custom-auth mode mismatch' >&2; exit 1; }
+[[ -f 'supabase/functions/payment-provider-create-session/index.ts' ]] || { echo 'EDGE REGISTRY CONFIG VIOLATION: QA payment source missing' >&2; exit 1; }
+grep -Fq '../_shared/qaBuyerPayment.ts' 'supabase/functions/payment-provider-create-session/index.ts' || { echo 'EDGE REGISTRY CONFIG VIOLATION: QA payment governed handler missing' >&2; exit 1; }
 
 count=$(grep -c '^\[functions\.' "$config")
 expected_count=${#expected[@]}

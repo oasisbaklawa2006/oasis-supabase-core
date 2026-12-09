@@ -104,3 +104,8 @@ verify_jwt = false
 # ever created locally; downstream catalogue resolution remains authoritative.
 [functions.ai-order-parse]
 verify_jwt = true
+
+# QA-only candidate. Buyer requests verify their bearer with Auth.
+# The provider callback authenticates using the signed Easebuzz response.
+[functions.payment-provider-create-session]
+verify_jwt = false
