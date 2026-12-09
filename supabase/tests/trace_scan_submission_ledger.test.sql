@@ -1,0 +1,26 @@
+-- Contract test for 20261209110000_trace_scan_submission_ledger.
+begin;
+select plan(10);
+select has_table('public', 'ols_central_scan_submissions');
+select has_index('public', 'ols_central_scan_submissions', 'ols_central_scan_submissions_status_idx');
+select ok((select relrowsecurity from pg_class
+           where oid = 'public.ols_central_scan_submissions'::regclass), 'RLS enabled');
+select is((select count(*) from pg_policy
+           where polrelid = 'public.ols_central_scan_submissions'::regclass), 0::bigint, 'no direct client policy');
+select ok(not has_table_privilege('anon', 'public.ols_central_scan_submissions', 'SELECT,INSERT,UPDATE'),
+          'anonymous role cannot access the ledger');
+select ok(not has_table_privilege('authenticated', 'public.ols_central_scan_submissions', 'SELECT,INSERT,UPDATE'),
+          'authenticated role cannot bypass the submit service');
+set local role service_role;
+select lives_ok($$insert into public.ols_central_scan_submissions (idempotency_key, status)
+                 values ('trace-ledger-pgtap', 'retry_pending')$$, 'service can enqueue a submission');
+select throws_ok($$insert into public.ols_central_scan_submissions (idempotency_key)
+                   values ('trace-ledger-pgtap')$$, '23505', null, 'duplicate key rejected');
+select throws_ok($$update public.ols_central_scan_submissions set status = 'unknown'
+                   where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'invalid state rejected');
+select lives_ok($$update public.ols_central_scan_submissions
+                 set status = 'submitted', central_reference = 'test-receipt'
+                 where idempotency_key = 'trace-ledger-pgtap'$$, 'service can acknowledge a submission');
+reset role;
+select * from finish();
+rollback;
