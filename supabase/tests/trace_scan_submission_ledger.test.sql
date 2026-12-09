@@ -1,6 +1,6 @@
 -- Contract test for 20261209110000_trace_scan_submission_ledger.
 begin;
-select plan(12);
+select plan(17);
 select has_table('public', 'ols_central_scan_submissions', 'Core owns the Trace ledger');
 select has_index('public', 'ols_central_scan_submissions', 'ols_central_scan_submissions_status_idx', 'status lookup is indexed');
 select ok((select relrowsecurity from pg_class
@@ -24,7 +24,22 @@ select throws_ok($$update public.ols_central_scan_submissions
 select throws_ok($$update public.ols_central_scan_submissions
                    set status = 'submitted'
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'missing receipt cannot acknowledge');
-select lives_ok($$update public.ols_central_scan_submissions
+select throws_ok($update public.ols_central_scan_submissions
+                   set status = 'submitted', submitted_at = now(), central_reference = null
+                   where idempotency_key = 'trace-ledger-pgtap'$, '23514', null, 'null receipt with timestamp rejected');
+select throws_ok($update public.ols_central_scan_submissions
+                   set status = 'submitted', submitted_at = now(), central_reference = E'\t\n'
+                   where idempotency_key = 'trace-ledger-pgtap'$, '23514', null, 'tab/newline-only receipt rejected');
+select throws_ok($update public.ols_central_scan_submissions
+                   set status = 'submitted', submitted_at = now(), central_reference = chr(160)
+                   where idempotency_key = 'trace-ledger-pgtap'$, '23514', null, 'nonbreaking-space receipt rejected');
+select throws_ok($update public.ols_central_scan_submissions
+                   set status = 'submitted', submitted_at = now(), central_reference = 'dry run 1'
+                   where idempotency_key = 'trace-ledger-pgtap'$, '23514', null, 'space-separated dry-run rejected');
+select throws_ok($update public.ols_central_scan_submissions
+                   set status = 'submitted', submitted_at = now(), central_reference = '  DRY_run-1'
+                   where idempotency_key = 'trace-ledger-pgtap'$, '23514', null, 'underscore dry-run rejected');
+select lives_ok($update public.ols_central_scan_submissions
                  set status = 'submitted', central_reference = 'test-receipt', submitted_at = now()
                  where idempotency_key = 'trace-ledger-pgtap'$$, 'service can acknowledge a submission');
 reset role;

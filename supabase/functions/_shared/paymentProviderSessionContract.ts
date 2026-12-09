@@ -19,6 +19,11 @@ export interface QaEasebuzzSessionAdapter {
 
 const QUOTE_TTL_MS = 30 * 60_000;
 
+// Runtime input may come from an untyped JSON or provider boundary.
+function isInrCurrency(value: unknown): value is "INR" {
+  return value === "INR";
+}
+
 export function isPaymentIdempotencyKey(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9._-]{16,128}$/.test(value);
 }
@@ -34,9 +39,9 @@ export function validatePaymentQuote(
       now < start || expiry <= start || expiry - start > QUOTE_TTL_MS ||
       !/^[a-f0-9]{32}$/.test(issued.fingerprint) ||
       !Number.isSafeInteger(issued.amountMinor) || issued.amountMinor <= 0 ||
-      issued.currency !== "INR") return "authority_unavailable";
+      !isInrCurrency(issued.currency)) return "authority_unavailable";
   if (now >= expiry) return "quote_expired";
   if (current.fingerprint !== issued.fingerprint || current.amountMinor !== issued.amountMinor ||
-      current.currency !== issued.currency) return "quote_changed";
+      !isInrCurrency(current.currency)) return "quote_changed";
   return "valid";
 }

@@ -52,6 +52,9 @@ alter table public.ols_central_scan_submissions
   add constraint ols_central_scan_submissions_receipt_check
   check (status <> 'submitted' or (
     submitted_at is not null
-    and nullif(btrim(central_reference), '') is not null
-    and btrim(central_reference) not ilike 'dry-run-%'
+    and central_reference is not null
+    and replace(central_reference, chr(160), ' ') !~ '^[[:space:]]*
+  )) not valid;
+
+    and replace(central_reference, chr(160), ' ') !~* '^[[:space:]]*dry[[:space:]_-]*run'
   )) not valid;

@@ -40,3 +40,9 @@ Deno.test("payment quote verification fails closed on malformed or overlong auth
   equal(validatePaymentQuote({ ...quote, expiresAt: "invalid" }, quote, start), "authority_unavailable");
   equal(validatePaymentQuote({ ...quote, expiresAt: new Date(start + ttl + 1).toISOString() }, quote, start), "authority_unavailable");
 });
+
+Deno.test("payment quote verification rejects runtime currency mismatches", () => {
+  const invalidCurrency = "USD" as unknown as PaymentQuoteAuthority["currency"];
+  equal(validatePaymentQuote({ ...quote, currency: invalidCurrency }, quote, start), "authority_unavailable");
+  equal(validatePaymentQuote(quote, { ...quote, currency: invalidCurrency }, start), "quote_changed");
+});
