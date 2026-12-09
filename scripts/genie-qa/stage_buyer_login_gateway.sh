@@ -17,7 +17,7 @@ if source.count(marker) != 1:
     raise SystemExit("gateway source marker mismatch")
 source = 'import { allowQaBuyerPreflight } from "./qa-gateway-guard.mjs";\n' + source.replace(
     marker,
-    '    if (!allowQaBuyerPreflight((name: string) => Deno.env.get(name), body)) return json({ ok: true, ...result("ambiguous", "mobile") });\n' + marker,
+    '    if (!allowQaBuyerPreflight((name: string) => Deno.env.get(name), body)) return json({ ok: true, state: "sign_in_gated", allowOtp: false, message: "Sign-in is currently unavailable. Please contact Oasis support." });\n' + marker,
 )
 # The original snapshot stays byte-exact for provenance. Remove the email-only
 # functions and dispatch branch from the QA bundle rather than retaining an

@@ -150,7 +150,7 @@ test("stages only the QA gateway and attests its source closure", t => {
 
   const source = readFileSync(join(functions, manifest.entrypoint), "utf8");
   const guardImport = /^import \{ allowQaBuyerPreflight \} from "\.\/qa-gateway-guard\.mjs";\n/m;
-  const guardCheck = /^    if \(!allowQaBuyerPreflight.*Deno\.env\.get\(name\), body\)\) return json\(\{ ok: true, \.\.\.result\("ambiguous", "mobile"\) \}\);\n/m;
+  const guardCheck = /^    if \(!allowQaBuyerPreflight.*Deno\.env\.get\(name\), body\)\) return json\(\{ ok: true, state: "sign_in_gated", allowOtp: false, message: "Sign-in is currently unavailable\. Please contact Oasis support\." \}\);\n/m;
   assert.match(source, guardImport);
   assert.match(source, guardCheck);
   assert.ok(source.search(guardCheck) < source.indexOf("if (await isRateLimited("),
