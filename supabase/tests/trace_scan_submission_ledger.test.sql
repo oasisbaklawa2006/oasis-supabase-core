@@ -28,7 +28,7 @@ select throws_ok($$update public.ols_central_scan_submissions
                    set status = 'submitted', submitted_at = now(), central_reference = null
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'null receipt with timestamp rejected');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = E'\t\n\r\f\v'
+                   set status = 'submitted', submitted_at = now(), central_reference = E'\t\n\r\f' || chr(11)
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'control-whitespace-only receipt rejected');
 select throws_ok($$update public.ols_central_scan_submissions
                    set status = 'submitted', submitted_at = now(), central_reference = chr(160)
