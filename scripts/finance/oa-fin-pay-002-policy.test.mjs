@@ -40,3 +40,12 @@ function runVectors(assert) {
 }
 
 test("OA-FIN-PAY-002 policy vectors", () => runVectors((condition, message) => assert.ok(condition, message)));
+
+test("transition graphs reject inherited-property and non-string keys", () => {
+  const evidence = { evidenceRef: "proof", bankMatched: true, financeVerified: true, bankOutcomeVerified: true };
+  for (const key of ["__proto__", "constructor", "prototype", "toString", "hasOwnProperty", null, {}, ["declared"]]) {
+    assert.throws(() => nextInstrumentState(key, "deposited", evidence), /Invalid instrument transition/);
+    assert.throws(() => nextWithdrawalState(key, "paid", evidence), /Invalid withdrawal transition/);
+  }
+  assert.deepEqual(nextInstrumentState("declared", "deposited", evidence), {state:"deposited",requiresReversal:false,requiresHold:false});
+});
