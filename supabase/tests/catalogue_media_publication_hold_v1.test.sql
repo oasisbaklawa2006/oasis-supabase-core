@@ -130,16 +130,16 @@ SET LOCAL ROLE authenticated;
 SELECT throws_like($$SELECT public.approve_catalogue_media_submission('39000000-0000-0000-0000-000000000011')$$,
  'Media requires governed publication before approval', 'authenticated reviewer wrapper holds signed image transformation');
 SELECT throws_like($$SELECT public.approve_catalogue_draft_internal('catalogue_media_submissions', '39000000-0000-0000-0000-000000000012')$$,
- 'Media requires governed publication before approval', 'authenticated reviewer dispatcher holds private image transformation');
+ 'permission denied for function approve_catalogue_draft_internal', 'authenticated reviewer cannot call the dispatcher directly');
 SELECT lives_ok($$SELECT public.approve_catalogue_media_submission('39000000-0000-0000-0000-000000000022')$$,
  'authenticated reviewer wrapper accepts a valid IPv4 durable URL');
-SELECT lives_ok($$SELECT public.approve_catalogue_draft_internal('catalogue_media_submissions', '39000000-0000-0000-0000-000000000023')$$,
- 'authenticated reviewer dispatcher accepts public image transformation');
+SELECT lives_ok($$SELECT public.approve_catalogue_media_submission('39000000-0000-0000-0000-000000000023')$$,
+ 'authenticated reviewer wrapper accepts public image transformation');
 SET LOCAL request.jwt.claim.sub = '19000000-0000-0000-0000-000000000002';
 SELECT throws_like($$SELECT public.approve_catalogue_media_submission('39000000-0000-0000-0000-000000000013')$$,
  'Catalogue reviewer permission required', 'authenticated non-reviewer wrapper remains denied');
 SELECT throws_like($$SELECT public.approve_catalogue_draft_internal('catalogue_media_submissions', '39000000-0000-0000-0000-000000000014')$$,
- 'Catalogue reviewer permission required', 'authenticated non-reviewer dispatcher remains denied');
+ 'permission denied for function approve_catalogue_draft_internal', 'authenticated non-reviewer cannot call the dispatcher directly');
 RESET ROLE;
 -- Regression: fragment-only dot segments and staging-like filenames are public URL evidence.
 -- Real request-path traversal and recognized private bucket routes remain held.
