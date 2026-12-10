@@ -126,7 +126,7 @@ jobs:
       - name: Read QA baseline and verify required secret names
         shell: bash
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.STUDIO_QA_DEPLOY_TOKEN }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_MSG91_MANAGEMENT_TOKEN }}
         run: |
           set -euo pipefail
           test "$QA_PROJECT_REF" = skhpmltfjgqitntkmclb
@@ -167,7 +167,7 @@ jobs:
         if: inputs.mode == 'deploy'
         shell: bash
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.STUDIO_QA_DEPLOY_TOKEN }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_MSG91_MANAGEMENT_TOKEN }}
           SUPABASE_YES: "true"
         run: |
           set -euo pipefail
