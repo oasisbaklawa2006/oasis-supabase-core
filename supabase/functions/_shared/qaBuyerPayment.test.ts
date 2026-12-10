@@ -110,10 +110,12 @@ Deno.test("oversized body is rejected without reserving payment", async () => {
 });
 
 Deno.test("disabled or absent Easebuzz flag never reserves or reconciles a payment", async () => {
-  for (const flag of [undefined, "false"]) {
+  for (const [flag, credentialsConfigured] of [
+    [undefined, false], ["false", false], [undefined, true], ["false", true],
+  ] as const) {
     let calls = 0;
     const disabledEnv = (k: string) => k === "QA_EASEBUZZ_ENABLED" ? flag
-      : k.startsWith("QA_EASEBUZZ_") ? undefined : env[k];
+      : !credentialsConfigured && k.startsWith("QA_EASEBUZZ_") ? undefined : env[k];
     const send: typeof fetch = async (target) => {
       calls++;
       if (String(target) === qa + "/auth/v1/user") return Response.json({ id });
