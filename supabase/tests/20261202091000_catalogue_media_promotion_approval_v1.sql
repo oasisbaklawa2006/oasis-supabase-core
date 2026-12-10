@@ -1,4 +1,5 @@
--- Contract for 20261202091000_catalogue_media_promotion_approval_v1.sql (rejection paths; rolls back).
+-- Contracts: 20261202091000_catalogue_media_promotion_approval_v1.sql and
+-- 20261209170000_gate4_trace_and_media_authority.sql (disposable fixtures; rolls back).
 begin;
 select plan(50);
 

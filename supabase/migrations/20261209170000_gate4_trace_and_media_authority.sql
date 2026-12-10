@@ -68,6 +68,9 @@ BEGIN
 END;
 $function$;
 
+REVOKE ALL ON FUNCTION public.enforce_catalogue_media_publication_hold_v1()
+  FROM PUBLIC, anon, authenticated;
+
 COMMENT ON FUNCTION public.enforce_catalogue_media_publication_hold_v1() IS
   'Holds private references, requires verified copy evidence for governed media approval, and publishes approved promoted hero images atomically.';
 
