@@ -86,6 +86,9 @@ jobs:
       - name: Test deterministic Edge source manifest
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/tests/verify-edge-function-source-manifest.sh
+      - name: Test Gate-4 QA Edge release workflow boundaries
+        if: needs.path-scope.outputs.edge_static == 'true'
+        run: python3 -I scripts/tests/test_genie_qa_gate4_edge_release.py
       - name: Test rollback source capture fails closed and restores a complete closure
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/tests/verify-capture-live-edge-function-rollback-artifacts.sh

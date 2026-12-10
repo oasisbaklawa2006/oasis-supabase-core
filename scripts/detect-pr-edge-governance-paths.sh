@@ -108,6 +108,8 @@ static_patterns = [
     ".github/workflows/studio-ai-copy-qa-preflight.yml",
     ".github/workflows/studio-ai-copy-qa-commission.yml",
     ".github/workflows/studio-ai-copy-qa-release.yml",
+    ".github/workflows/genie-qa-gate4-edge-release.yml",
+    "scripts/tests/test_genie_qa_gate4_edge_release.py",
     "scripts/tests/test_studio_qa_release_hold.rb",
     "scripts/tests/test_studio_qa_commission.rb",
     "scripts/tests/test_studio_qa_bundle.py",
