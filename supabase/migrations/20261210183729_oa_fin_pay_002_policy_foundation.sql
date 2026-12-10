@@ -927,7 +927,7 @@ DECLARE v_order public.orders%ROWTYPE; v_snapshot public.order_payment_policy_sn
 BEGIN
  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'PAYMENT_POLICY_AUTH_REQUIRED' USING ERRCODE='42501'; END IF;
  SELECT * INTO v_order FROM public.orders WHERE id=p_order_id;
- IF NOT FOUND OR (NOT public.is_internal_staff(auth.uid()) AND v_order.company_id IS DISTINCT FROM public.customer_buyer_eligible_company_id()) THEN
+ IF NOT FOUND OR v_order.company_id IS NULL OR (NOT coalesce(public.is_internal_staff(auth.uid()),false) AND v_order.company_id IS DISTINCT FROM public.customer_buyer_eligible_company_id()) THEN
    RAISE EXCEPTION 'PAYMENT_POLICY_SCOPE_REQUIRED' USING ERRCODE='42501';
  END IF;
  SELECT * INTO v_snapshot FROM public.order_payment_policy_snapshots WHERE order_id=p_order_id AND company_id=v_order.company_id;
@@ -940,3 +940,155 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.get_accepted_order_payment_policy_v1(uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.get_accepted_order_payment_policy_v1(uuid) TO authenticated;
+
+-- Offline declarations are evidence inbox records, NOT recognized receipts or
+-- an alternative balance ledger. In particular, a declaration of cash is not
+-- permission to accept cash, and a cheque declaration is not realization.
+CREATE TABLE public.offline_collection_declarations (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ company_id uuid NOT NULL REFERENCES public.companies(id),
+ order_id uuid NOT NULL REFERENCES public.orders(id),
+ pi_id uuid NOT NULL REFERENCES public.sales_order_proforma_invoices(id),
+ commercial_version_id uuid NOT NULL REFERENCES public.sales_order_commercial_versions(id),
+ mode text NOT NULL CHECK(mode IN ('bank_transfer','export_swift','branch_cash','in_hand_cash','cheque_dd')),
+ amount_minor bigint NOT NULL CHECK(amount_minor BETWEEN 1 AND 9007199254740991),
+ currency text NOT NULL CHECK(currency ~ '^[A-Z]{3}$'),
+ evidence_reference text NOT NULL CHECK(length(btrim(evidence_reference)) BETWEEN 1 AND 512),
+ declared_reference text NOT NULL CHECK(length(btrim(declared_reference)) BETWEEN 1 AND 128),
+ declared_occurred_at timestamptz NOT NULL,
+ declared_details jsonb NOT NULL CHECK(jsonb_typeof(declared_details)='object'),
+ declared_by uuid NOT NULL REFERENCES auth.users(id),
+ request_key text NOT NULL CHECK(request_key ~ '^[A-Za-z0-9._-]{16,128}$'),
+ created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+ UNIQUE(company_id,request_key),
+ CHECK(mode NOT IN ('branch_cash','in_hand_cash','cheque_dd') OR currency='INR')
+);
+ALTER TABLE public.offline_collection_declarations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.offline_collection_declarations FROM PUBLIC,anon,authenticated,service_role;
+CREATE INDEX offline_collection_declarations_company_queue_idx ON public.offline_collection_declarations(company_id,created_at DESC,id);
+CREATE TRIGGER offline_collection_declarations_immutable BEFORE UPDATE OR DELETE ON public.offline_collection_declarations
+ FOR EACH ROW EXECUTE FUNCTION public.prevent_company_commercial_policy_rewrite_v1();
+
+-- Keep the metadata contract small and mode-specific. Proof references and
+-- remitter details are untrusted declarations until a verified storage/bank
+-- authority resolves them. A buyer cannot supply a collecting staff identity.
+CREATE FUNCTION public.validate_offline_collection_details_internal_v1(p_mode text,p_details jsonb)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,public
+AS $$
+DECLARE v_required text[]; v_allowed text[]; v_key text;
+BEGIN
+ IF p_details IS NULL OR jsonb_typeof(p_details)<>'object' OR octet_length(p_details::text)>4096 THEN RETURN false; END IF;
+ CASE p_mode
+ WHEN 'bank_transfer' THEN
+   v_required:=ARRAY['network','payer_reference']; v_allowed:=v_required;
+   IF coalesce(p_details->>'network','') NOT IN ('NEFT','RTGS','IMPS','UPI') THEN RETURN false; END IF;
+ WHEN 'export_swift' THEN
+   v_required:=ARRAY['remitter_reference','remitting_bank','message_type']; v_allowed:=v_required;
+   IF (p_details->>'message_type') IS DISTINCT FROM 'MT103' THEN RETURN false; END IF;
+ WHEN 'branch_cash' THEN
+   v_required:=ARRAY['branch','depositor_reference']; v_allowed:=v_required;
+ WHEN 'in_hand_cash' THEN
+   v_required:=ARRAY['location','payer_reference']; v_allowed:=v_required;
+ WHEN 'cheque_dd' THEN
+   v_required:=ARRAY['instrument_type','instrument_number','instrument_date','issuing_bank','drawer_reference','account_payee'];
+   v_allowed:=v_required||ARRAY['branch','handover_location'];
+   IF coalesce(p_details->>'instrument_type','') NOT IN ('cheque','dd')
+      OR p_details->'account_payee' IS DISTINCT FROM 'true'::jsonb
+      OR coalesce(p_details->>'instrument_date','') !~ '^\d{4}-\d{2}-\d{2}$' THEN RETURN false; END IF;
+   BEGIN
+     PERFORM (p_details->>'instrument_date')::date;
+   EXCEPTION WHEN datetime_field_overflow OR invalid_datetime_format THEN RETURN false;
+   END;
+ ELSE RETURN false;
+ END CASE;
+ FOREACH v_key IN ARRAY v_required LOOP
+   IF NOT (p_details ? v_key) THEN RETURN false; END IF;
+ END LOOP;
+ FOR v_key IN SELECT jsonb_object_keys(p_details) LOOP
+   IF NOT(v_key=ANY(v_allowed)) THEN RETURN false; END IF;
+   IF v_key<>'account_payee' AND (jsonb_typeof(p_details->v_key)<>'string'
+      OR length(btrim(p_details->>v_key)) NOT BETWEEN 1 AND 256) THEN RETURN false; END IF;
+ END LOOP;
+ RETURN true;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.validate_offline_collection_details_internal_v1(text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE FUNCTION public.record_offline_collection_declaration_v1(
+ p_order_id uuid,p_pi_id uuid,p_commercial_version_id uuid,p_mode text,
+ p_amount_minor bigint,p_currency text,p_declared_reference text,p_occurred_at timestamptz,
+ p_evidence_reference text,p_details jsonb,p_idempotency_key text
+) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,auth
+AS $$
+DECLARE v_actor uuid:=auth.uid(); v_order public.orders%ROWTYPE; v_existing public.offline_collection_declarations%ROWTYPE; v_id uuid;
+BEGIN
+ IF v_actor IS NULL THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_AUTH_REQUIRED' USING ERRCODE='42501'; END IF;
+ SELECT * INTO v_order FROM public.orders WHERE id=p_order_id;
+ IF NOT FOUND OR v_order.company_id IS NULL THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_SCOPE_REQUIRED' USING ERRCODE='42501'; END IF;
+ IF coalesce(public.is_internal_staff(v_actor),false) THEN
+   PERFORM public.assert_credit_actor_v1(v_actor,'SHORT_TERM');
+ ELSIF v_order.company_id IS DISTINCT FROM public.customer_buyer_eligible_company_id() THEN
+   RAISE EXCEPTION 'OFFLINE_COLLECTION_SCOPE_REQUIRED' USING ERRCODE='42501';
+ END IF;
+ IF p_amount_minor IS NULL OR p_amount_minor NOT BETWEEN 1 AND 9007199254740991
+    OR p_currency IS NULL OR p_currency !~ '^[A-Z]{3}$'
+    OR (p_mode IN ('bank_transfer','branch_cash','in_hand_cash','cheque_dd') AND p_currency<>'INR')
+    OR p_declared_reference IS NULL OR length(btrim(p_declared_reference)) NOT BETWEEN 1 AND 128
+    OR p_occurred_at IS NULL OR p_occurred_at>statement_timestamp()+interval '5 minutes'
+    OR p_evidence_reference IS NULL OR length(btrim(p_evidence_reference)) NOT BETWEEN 1 AND 512
+    OR p_idempotency_key IS NULL OR p_idempotency_key !~ '^[A-Za-z0-9._-]{16,128}$'
+    OR NOT public.validate_offline_collection_details_internal_v1(p_mode,p_details) THEN
+   RAISE EXCEPTION 'OFFLINE_COLLECTION_EVIDENCE_INVALID' USING ERRCODE='22023';
+ END IF;
+ -- Company-scoped idempotent declarations do not reserve a global UTR: an
+ -- unverified buyer declaration must never squat another company's receipt.
+ PERFORM pg_advisory_xact_lock(hashtextextended('offline-collection-declaration:'||v_order.company_id::text||':'||p_idempotency_key,0));
+ SELECT * INTO v_existing FROM public.offline_collection_declarations
+  WHERE company_id=v_order.company_id AND request_key=p_idempotency_key;
+ IF FOUND THEN
+   IF v_existing.declared_by IS DISTINCT FROM v_actor OR v_existing.order_id IS DISTINCT FROM p_order_id
+    OR v_existing.pi_id IS DISTINCT FROM p_pi_id OR v_existing.commercial_version_id IS DISTINCT FROM p_commercial_version_id
+    OR v_existing.mode IS DISTINCT FROM p_mode OR v_existing.amount_minor IS DISTINCT FROM p_amount_minor
+    OR v_existing.currency IS DISTINCT FROM p_currency OR v_existing.declared_reference IS DISTINCT FROM btrim(p_declared_reference)
+    OR v_existing.declared_occurred_at IS DISTINCT FROM p_occurred_at
+    OR v_existing.evidence_reference IS DISTINCT FROM btrim(p_evidence_reference)
+    OR v_existing.declared_details IS DISTINCT FROM p_details THEN
+      RAISE EXCEPTION 'OFFLINE_COLLECTION_IDEMPOTENCY_CONFLICT' USING ERRCODE='23505';
+   END IF;
+   RETURN v_existing.id;
+ END IF;
+ PERFORM public.assert_order_payment_binding_v1(p_order_id,p_pi_id,p_commercial_version_id);
+ INSERT INTO public.offline_collection_declarations(company_id,order_id,pi_id,commercial_version_id,mode,amount_minor,currency,
+   evidence_reference,declared_reference,declared_occurred_at,declared_details,declared_by,request_key)
+ VALUES(v_order.company_id,p_order_id,p_pi_id,p_commercial_version_id,p_mode,p_amount_minor,p_currency,
+   btrim(p_evidence_reference),btrim(p_declared_reference),p_occurred_at,p_details,v_actor,p_idempotency_key)
+ RETURNING id INTO v_id;
+ RETURN v_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.record_offline_collection_declaration_v1(uuid,uuid,uuid,text,bigint,text,text,timestamptz,text,jsonb,text)
+ FROM PUBLIC,anon,authenticated,service_role;
+-- Mutation activation held until private proof ownership, collector authority,
+-- cross-channel cash control and canonical posting paths are certified.
+
+CREATE FUNCTION public.list_offline_collection_finance_v1(p_company_id uuid)
+RETURNS TABLE(declaration_id uuid,company_id uuid,order_id uuid,mode text,amount_minor bigint,currency text,
+ declared_reference text,declared_occurred_at timestamptz,review_state text,cash_authorization_ready boolean)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,auth
+AS $$
+DECLARE v_role text;
+BEGIN
+ v_role:=public.assert_credit_actor_v1(auth.uid(),'SHORT_TERM');
+ IF v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','FINANCE_EXEC','ADMIN','SUPER_ADMIN','OWNER') THEN
+   RAISE EXCEPTION 'OFFLINE_COLLECTION_FINANCE_REQUIRED' USING ERRCODE='42501';
+ END IF;
+ RETURN QUERY SELECT d.id,d.company_id,d.order_id,d.mode,d.amount_minor,d.currency,d.declared_reference,d.declared_occurred_at,
+   CASE WHEN d.mode IN ('branch_cash','in_hand_cash') AND d.amount_minor>=20000000 THEN 'cash_threshold_exception'
+        WHEN d.mode IN ('branch_cash','in_hand_cash') THEN 'cash_aggregate_screening_required'
+        WHEN d.mode='cheque_dd' THEN 'realization_required' ELSE 'bank_match_required' END,
+   false
+ FROM public.offline_collection_declarations d WHERE d.company_id=p_company_id ORDER BY d.created_at DESC,d.id LIMIT 100;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.list_offline_collection_finance_v1(uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.list_offline_collection_finance_v1(uuid) TO authenticated;
