@@ -1,0 +1,26 @@
+-- OA-FIN-PAY-002 additive foundation; no financial mutations or provider calls.
+BEGIN;
+SELECT plan(21);
+SELECT is(public.calculate_company_advance_minor_v1(900000,'general'),300000::bigint,'9000 rounds upward to 3000');
+SELECT is(public.calculate_company_advance_minor_v1(1100000,'general'),350000::bigint,'11000 rounds upward to 3500');
+SELECT is(public.calculate_company_advance_minor_v1(500001,'zero'),0::bigint,'zero advance');
+SELECT is(public.calculate_company_advance_minor_v1(500001,'priority'),500001::bigint,'priority exact paise');
+SELECT is(public.calculate_company_advance_minor_v1(10000,'general'),50000::bigint,'small-order exception not silently capped');
+SELECT throws_ok($$SELECT public.calculate_company_advance_minor_v1(-1,'general')$$,'22023','INVALID_COMPANY_ADVANCE_INPUT','negative amount refused');
+SELECT throws_ok($$SELECT public.calculate_company_advance_minor_v1(1000,'invented')$$,'22023','INVALID_COMPANY_ADVANCE_TIER','unknown tier refused');
+SELECT is(public.accepted_order_transfer_expires_at_v1('2026-12-10T10:00:00Z'),'2026-12-11T10:00:00Z'::timestamptz,'24 hours from acceptance');
+SELECT is(public.calculate_receipt_variance_minor_v1(90,100),'{"applied_minor":90,"remaining_minor":10,"wallet_minor":0,"auto_refund_minor":0}'::jsonb,'partial receipt');
+SELECT is(public.calculate_receipt_variance_minor_v1(110,100),'{"applied_minor":100,"remaining_minor":0,"wallet_minor":10,"auto_refund_minor":0}'::jsonb,'excess to wallet facts only');
+SELECT is(public.calculate_receipt_variance_minor_v1(100,100),'{"applied_minor":100,"remaining_minor":0,"wallet_minor":0,"auto_refund_minor":0}'::jsonb,'exact receipt');
+SELECT ok(public.cash_aggregate_eligible_minor_v1(1,19999998,0,0,true),'below threshold');
+SELECT ok(NOT public.cash_aggregate_eligible_minor_v1(1,19999999,0,0,true),'daily ceiling');
+SELECT ok(NOT public.cash_aggregate_eligible_minor_v1(1,0,19999999,0,true),'transaction ceiling');
+SELECT ok(NOT public.cash_aggregate_eligible_minor_v1(1,0,0,19999999,true),'event ceiling');
+SELECT ok(NOT public.cash_aggregate_eligible_minor_v1(1,0,0,0,false),'missing facts denied');
+SELECT ok(NOT has_table_privilege('authenticated','public.company_commercial_policies','INSERT'),'no direct policy insert');
+SELECT ok(NOT has_function_privilege('anon','public.publish_company_commercial_policy_v1(uuid,bigint,text,boolean,text,text,text)','EXECUTE'),'anonymous publication denied');
+SELECT ok(NOT has_function_privilege('service_role','public.publish_company_commercial_policy_v1(uuid,bigint,text,boolean,text,text,text)','EXECUTE'),'service role publication denied');
+SELECT ok(NOT (public.finance_collection_provider_capabilities_v1()->>'provider_enabled')::boolean,'provider disabled by default');
+SELECT ok(NOT (public.finance_collection_provider_capabilities_v1()->>'provider_required_for_order')::boolean,'provider not order prerequisite');
+SELECT * FROM finish();
+ROLLBACK;
