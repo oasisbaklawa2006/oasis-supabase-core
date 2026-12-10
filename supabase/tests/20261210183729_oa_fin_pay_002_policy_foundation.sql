@@ -1,3 +1,4 @@
+-- Contract for migration 20261210183729_oa_fin_pay_002_policy_foundation.sql.
 -- OA-FIN-PAY-002 additive foundation; no financial mutations or provider calls.
 BEGIN;
 SELECT plan(29);
