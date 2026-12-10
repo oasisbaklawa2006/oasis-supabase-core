@@ -77,6 +77,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Deno for source validation
+        uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
+        with:
+          deno-version: v2.x
+
       - name: Validate immutable source overlays and release controls
         shell: bash
         run: |
@@ -86,12 +91,18 @@ jobs:
           bash scripts/genie-qa/stage_buyer_login_gateway.sh "$QA_PROJECT_REF" "$RUNNER_TEMP/gate4-gateway"
           mkdir -p "$RUNNER_TEMP/gate4-candidate/supabase/functions"
           cp -a supabase/functions/. "$RUNNER_TEMP/gate4-candidate/supabase/functions/"
+          # Replace the canonical gateway with the reviewed mobile-only QA overlay.
+          rm -rf -- "$RUNNER_TEMP/gate4-candidate/supabase/functions/buyer-login-gateway"
           cp -a "$RUNNER_TEMP/gate4-gateway/supabase/functions/buyer-login-gateway" \
             "$RUNNER_TEMP/gate4-candidate/supabase/functions/"
           python3 -I scripts/studio-qa/build_inert_copy.py \
             --source supabase/functions/catalogue-ai-copy/index.ts \
             --helper supabase/functions/_shared/catalogueAiCopy.ts \
-            --output-dir "$RUNNER_TEMP/gate4-candidate/supabase/functions"
+            --output-dir "$RUNNER_TEMP/gate4-inert-overlay"
+          cp "$RUNNER_TEMP/gate4-inert-overlay/catalogue-ai-copy/index.ts" \
+            "$RUNNER_TEMP/gate4-candidate/supabase/functions/catalogue-ai-copy/index.ts"
+          cp "$RUNNER_TEMP/gate4-inert-overlay/_shared/catalogueAiCopy.ts" \
+            "$RUNNER_TEMP/gate4-candidate/supabase/functions/_shared/catalogueAiCopy.ts"
           printf 'project_id = "skhpmltfjgqitntkmclb"\n[functions.buyer-login-gateway]\nverify_jwt = false\n[functions.payment-provider-create-session]\nverify_jwt = false\n[functions.catalogue-media-promote]\nverify_jwt = true\n[functions.catalogue-ai-copy]\nverify_jwt = true\n' \
             > "$RUNNER_TEMP/gate4-candidate/supabase/config.toml"
           for fn in buyer-login-gateway payment-provider-create-session catalogue-media-promote catalogue-ai-copy; do

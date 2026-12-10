@@ -18,6 +18,11 @@ required = (
     "test \"$RELEASE_AUTHORIZATION\" = AUTHORIZE-GENIE-QA-GATE4-EDGE-DEPLOY",
     "test -z \"$RELEASE_AUTHORIZATION\"",
     "test \"$QA_PROJECT_REF\" = skhpmltfjgqitntkmclb",
+    "denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05",
+    '--output-dir "$RUNNER_TEMP/gate4-inert-overlay"',
+    'rm -rf -- "$RUNNER_TEMP/gate4-candidate/supabase/functions/buyer-login-gateway"',
+    'cp "$RUNNER_TEMP/gate4-inert-overlay/catalogue-ai-copy/index.ts"',
+    'cp "$RUNNER_TEMP/gate4-inert-overlay/_shared/catalogueAiCopy.ts"',
     "STUDIO_QA_REVIEWED_MAIN_BOUND",
     "STUDIO_QA_INERT_SOURCE_AND_JWT_PASS",
     "STUDIO_QA_INERT_FUNCTION_DEPLOYED_AND_ATTESTED",
@@ -41,6 +46,8 @@ for forbidden in (
     if forbidden in text:
         raise SystemExit(f"GATE4_QA_EDGE_WORKFLOW_DENIED: forbidden workflow content: {forbidden}")
 
+if text.index("denoland/setup-deno@") > text.index("deno test "):
+    raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: Deno must be installed before validation")
 if text.count("if: inputs.mode == 'deploy'") != 1:
     raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: deploy condition must be unique")
 print("GATE4_QA_EDGE_WORKFLOW_BOUNDARIES_PASS")
