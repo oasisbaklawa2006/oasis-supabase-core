@@ -17,6 +17,7 @@ SET search_path = public, pg_temp
 AS $function$
 DECLARE
   v_media public.product_media%ROWTYPE;
+  v_request_path text;
 BEGIN
   IF NEW.status <> 'approved' OR NEW.operation NOT IN ('create', 'update') THEN
     RETURN NEW;
@@ -38,8 +39,28 @@ BEGIN
 
   -- Legacy durable URLs remain supported. The governed destination namespace
   -- and promotion metadata require a confirmed claim for this exact draft.
+  v_request_path := substring(v_media.file_url FROM '(?i)^https?://[^/?#]+([^?#]*)');
   IF NEW.payload ? 'promotion'
-     OR v_media.file_url ~* '/storage/v1/(object|render/image)/public/product-media/products/[^/?#]+/promoted/' THEN
+     OR v_request_path ~* '^/storage/v1/(object|render/image)/public/product-media/products/[^/]+/promoted/' THEN
+    -- A metadata edit can retain the exact URL of this row's approved copy.
+    -- Changes that provide a replacement URL stay in the fresh-claim path.
+    IF NEW.operation = 'update'
+       AND NOT (NEW.payload ?| ARRAY['file_url', 'fileUrl', 'promotion'])
+       AND EXISTS (
+         SELECT 1
+           FROM public.catalogue_media_submissions approved
+           JOIN public.catalogue_media_promotion_claims_v1 c ON c.draft_id = approved.id
+           JOIN storage.objects o ON o.bucket_id = 'product-media' AND o.name = c.promoted_path
+          WHERE approved.target_record_id = v_media.id
+            AND approved.status = 'approved'
+            AND c.status = 'approved'
+            AND c.copy_confirmed
+            AND approved.payload ->> 'file_url' = v_media.file_url
+            AND approved.payload -> 'promotion' ->> 'promoted_path' = c.promoted_path
+       ) THEN
+      RETURN NEW;
+    END IF;
+
     IF NOT EXISTS (
       SELECT 1
         FROM public.catalogue_media_promotion_claims_v1 c

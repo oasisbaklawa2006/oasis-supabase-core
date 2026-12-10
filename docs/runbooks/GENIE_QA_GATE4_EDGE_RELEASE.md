@@ -25,6 +25,8 @@ In the QA project's Storage dashboard, create `product-media` if absent. Set it 
 
 Use Supabase CLI 2.110.0. Run from the exact committed source root after the separate QA release approval, with a QA-only authorized `SUPABASE_ACCESS_TOKEN` in the runner environment. The protected runner must take and compare function inventories before and after each deploy. Deploy one function at a time and verify the source closure before proceeding to the next one.
 
+### Buyer gateway
+
 ```bash
 set -euo pipefail
 umask 077
@@ -42,12 +44,26 @@ rg -q 'state: "sign_in_gated", allowOtp: false' \
   "$gateway_stage/supabase/functions/buyer-login-gateway/index.ts"
 supabase --workdir "$gateway_stage" functions deploy buyer-login-gateway \
   --project-ref "$qa_ref" --no-verify-jwt --use-api
+```
 
-# After gateway readback and smoke pass, deploy the next bundle.
+Keep the private runner shell and `$gateway_stage/gateway-source.json` until the gateway source readback and guarded-preflight smoke pass. Record both results before starting payment deployment.
+
+### Payment
+
+Run this block in the same verified shell only after the gateway results have been recorded.
+
+```bash
 supabase functions deploy payment-provider-create-session \
   --project-ref "$qa_ref" --no-verify-jwt --use-api
+```
 
-# After payment readback and held-state checks, deploy the media bundle.
+Record the payment source readback and held-state checks before starting media deployment.
+
+### Media promotion
+
+Run this block in the same verified shell only after the payment results have been recorded and the QA bucket checklist is verified.
+
+```bash
 supabase functions deploy catalogue-media-promote --project-ref "$qa_ref" --use-api
 ```
 
@@ -56,6 +72,6 @@ Gateway preflight is anonymous, and the Easebuzz callback must reach the handler
 ## 4. Runtime evidence before client unfreeze
 
 1. Gateway returns `{ok: true, state: "sign_in_gated", allowOtp: false}` on a guarded preflight and sends no OTP. Keep real identity ambiguity distinct. Capture only response shape and authorizations.
-2. Payment tests reject missing/invalid identity and an unsigned callback. With the flag held, eligible requests return unavailable. Within an approved sandbox window, use a disposable order to verify signed callback, wrong amount refusal, idempotency and 30-minute quote expiry. Confirm sandbox reconciliation touches only the QA session record.
+2. Payment tests reject missing or invalid buyer identity. With the flag held, eligible requests and callbacks return unavailable. Within an approved sandbox window with `QA_EASEBUZZ_ENABLED=true`, require HTTP 403 with `invalid_receipt` from a well-formed form callback with a missing or invalid signature. Require HTTP 400 with `invalid_receipt` for a wrong content type. An unavailable response while the flag is off does not exercise signature validation. Use a disposable order to verify the signed callback, wrong amount refusal, idempotency and 30-minute quote expiry. Confirm sandbox reconciliation touches only the QA session record.
 3. Media checks cover no bearer, non-reviewer, unapproved origin, and forged or stale claims. With an approved QA reviewer and disposable staged object, verify copy into the public bucket, reviewer-audited approval, claim state, and exact hero URL in `published_products_v1()`. A promoted nonhero must leave the hero unchanged.
 4. If any stage fails, stop before deploying the next bundle. The owner reviews the recorded version and source before authorizing rollback. Confirm the prior QA bundle or first-deployment absence; treat provider flag rollback and Storage cleanup as separate actions.

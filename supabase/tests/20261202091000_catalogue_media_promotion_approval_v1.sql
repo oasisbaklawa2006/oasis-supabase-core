@@ -1,7 +1,7 @@
 -- Contracts: 20261202091000_catalogue_media_promotion_approval_v1.sql and
 -- 20261209170000_gate4_trace_and_media_authority.sql (disposable fixtures; rolls back).
 begin;
-select plan(50);
+select plan(54);
 
 select is(
   array(select privilege from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) privilege
@@ -120,12 +120,17 @@ INSERT INTO public.catalogue_media_submissions
  (id, source_app, target_table, operation, payload, status, submitted_by)
  VALUES ('a1202100-0000-0000-0000-000000000024', 'catalogue_app', 'products', 'create',
  '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"hero_image","file_url":"https://preview.supabase.co/storage/v1/object/public/product-media/products/a1202100-0000-0000-0000-000000000022/promoted/forged.jpg"}',
+ 'pending_approval', 'a1202100-0000-0000-0000-000000000021'),
+ ('a1202100-0000-0000-0000-000000000025', 'catalogue_app', 'products', 'create',
+ '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"hero_image","file_url":"https://cdn.example.test/legacy.jpg?note=/storage/v1/object/public/product-media/products/fixture/promoted/photo.jpg"}',
  'pending_approval', 'a1202100-0000-0000-0000-000000000021');
 SET LOCAL ROLE authenticated;
 SELECT throws_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000023')$$,
  'Media create draft requires file_url in payload', 'legacy wrapper holds the staged draft');
 SELECT throws_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000024')$$,
  'Governed media approval requires a confirmed promotion claim', 'legacy wrapper cannot approve a governed object URL without its draft claim');
+SELECT lives_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000025')$$,
+ 'governed-looking query text does not affect an ordinary durable URL');
 RESET ROLE;
 SELECT is((SELECT hero_image_url FROM public.published_products_v1()
  WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
@@ -198,6 +203,28 @@ SELECT is((SELECT hero_image_url FROM public.published_products_v1()
  WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
  'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
  (SELECT result->>'promoted_path' FROM media_claim_test_b), 'the promoted hero is published atomically');
+INSERT INTO public.catalogue_media_submissions
+ (id, source_app, target_table, target_record_id, operation, payload, status, submitted_by)
+ SELECT patch.id, 'catalogue_app', 'products', approved.target_record_id,
+   'update', patch.payload, 'pending_approval', approved.submitted_by
+ FROM public.catalogue_media_submissions approved
+ CROSS JOIN (VALUES
+   ('a1202100-0000-0000-0000-000000000026'::uuid,
+    '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"hero_image","alt_text":"Updated alt text"}'::jsonb),
+   ('a1202100-0000-0000-0000-000000000027'::uuid,
+    '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"hero_image","file_url":"https://preview.supabase.co/storage/v1/object/public/product-media/products/a1202100-0000-0000-0000-000000000022/promoted/forged.jpg"}'::jsonb)
+ ) patch(id, payload)
+ WHERE approved.id = 'a1202100-0000-0000-0000-000000000023';
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000026')$$,
+ 'named reviewer approval can edit metadata for a proven promoted object');
+SELECT throws_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000027')$$,
+ 'Governed media approval requires a confirmed promotion claim', 'metadata approval does not permit changing the governed URL');
+RESET ROLE;
+SELECT is((SELECT alt_text FROM public.product_media pm
+ JOIN public.catalogue_media_submissions approved ON approved.target_record_id = pm.id
+ WHERE approved.id = 'a1202100-0000-0000-0000-000000000023'),
+ 'Updated alt text', 'only the authorized metadata edit reaches the approved asset');
 -- SQL tests never delete Storage metadata directly. A real delayed deletion
 -- must be exercised through the isolated Storage API integration gate.
 SELECT is(public.catalogue_media_promotion_release_v1('a1202100-0000-0000-0000-000000000023',
