@@ -190,3 +190,178 @@ SELECT jsonb_build_object('contract','OA-FIN-PAY-002','provider_enabled',false,
 $$;
 REVOKE ALL ON FUNCTION public.finance_collection_provider_capabilities_v1() FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.finance_collection_provider_capabilities_v1() TO authenticated;
+
+-- Wallet withdrawal: request is not a debit. Approval atomically reserves by
+-- posting an unbound canonical wallet debit; no second balance table.
+-- Bank payout is performed outside Appverse only after independent approval.
+-- This draft records independently verified evidence, not a bank API call.
+CREATE TABLE public.wallet_withdrawal_requests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id uuid NOT NULL REFERENCES public.companies(id),
+  amount_minor bigint NOT NULL CHECK(amount_minor BETWEEN 1 AND 9007199254740991),
+  requested_by uuid NOT NULL REFERENCES auth.users(id),
+  destination_reference text NOT NULL CHECK(length(btrim(destination_reference)) BETWEEN 1 AND 256),
+  request_key text NOT NULL CHECK(request_key ~ '^[A-Za-z0-9._-]{16,128}$'),
+  requested_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  status text NOT NULL DEFAULT 'requested' CHECK(status IN ('requested','rejected','reserved','payout_pending','paid','payout_failed')),
+  reserve_entry_id uuid UNIQUE REFERENCES public.wallet_transactions(id),
+  release_entry_id uuid UNIQUE REFERENCES public.wallet_transactions(id),
+  approved_by uuid REFERENCES auth.users(id),
+  payout_authorized_by uuid REFERENCES auth.users(id),
+  bank_reference text UNIQUE,
+  UNIQUE(company_id,request_key),
+  CHECK ((status IN ('requested','rejected')) = (reserve_entry_id IS NULL)),
+  CHECK ((reserve_entry_id IS NULL) = (approved_by IS NULL)),
+  CHECK ((status IN ('payout_pending','paid','payout_failed')) = (payout_authorized_by IS NOT NULL)),
+  CHECK ((status = 'paid') = (bank_reference IS NOT NULL)),
+  CHECK ((status = 'payout_failed') = (release_entry_id IS NOT NULL))
+);
+ALTER TABLE public.wallet_withdrawal_requests ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.wallet_withdrawal_requests FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TABLE public.wallet_withdrawal_events (
+  request_id uuid NOT NULL REFERENCES public.wallet_withdrawal_requests(id),
+  event_key text NOT NULL CHECK(event_key ~ '^[A-Za-z0-9._-]{16,128}$'),
+  action text NOT NULL CHECK(action IN ('reserve','reject','authorize_payout','confirm_paid','confirm_failed')),
+  status_after text NOT NULL,
+  actor_id uuid NOT NULL REFERENCES auth.users(id),
+  reason text NOT NULL CHECK(length(btrim(reason)) BETWEEN 1 AND 512),
+  evidence_reference text NOT NULL CHECK(length(btrim(evidence_reference)) BETWEEN 1 AND 256),
+  bank_reference text,
+  created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  PRIMARY KEY(request_id,event_key)
+);
+ALTER TABLE public.wallet_withdrawal_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.wallet_withdrawal_events FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER wallet_withdrawal_event_immutable BEFORE UPDATE OR DELETE ON public.wallet_withdrawal_events
+ FOR EACH ROW EXECUTE FUNCTION public.prevent_company_commercial_policy_rewrite_v1();
+
+CREATE FUNCTION public.request_wallet_withdrawal_v1(
+ p_amount_minor bigint,p_destination_reference text,p_idempotency_key text
+) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, auth
+AS $$
+DECLARE v_actor uuid:=auth.uid(); v_company uuid; v_row public.wallet_withdrawal_requests%ROWTYPE;
+BEGIN
+ IF v_actor IS NULL THEN RAISE EXCEPTION 'WALLET_WITHDRAWAL_AUTH_REQUIRED' USING ERRCODE='42501'; END IF;
+ v_company:=public.customer_buyer_eligible_company_id();
+ IF v_company IS NULL THEN RAISE EXCEPTION 'WALLET_WITHDRAWAL_COMPANY_REQUIRED' USING ERRCODE='42501'; END IF;
+ IF p_amount_minor IS NULL OR p_amount_minor NOT BETWEEN 1 AND 9007199254740991
+   OR p_destination_reference IS NULL OR length(btrim(p_destination_reference)) NOT BETWEEN 1 AND 256
+   OR p_idempotency_key IS NULL OR p_idempotency_key !~ '^[A-Za-z0-9._-]{16,128}$' THEN
+   RAISE EXCEPTION 'WALLET_WITHDRAWAL_EVIDENCE_REQUIRED' USING ERRCODE='22023';
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:'||v_company::text,0));
+ SELECT * INTO v_row FROM public.wallet_withdrawal_requests
+   WHERE company_id=v_company AND request_key=p_idempotency_key;
+ IF FOUND THEN
+   IF v_row.requested_by IS DISTINCT FROM v_actor OR v_row.amount_minor IS DISTINCT FROM p_amount_minor
+     OR v_row.destination_reference IS DISTINCT FROM btrim(p_destination_reference) THEN
+     RAISE EXCEPTION 'WALLET_WITHDRAWAL_IDEMPOTENCY_CONFLICT' USING ERRCODE='23505';
+   END IF;
+   RETURN v_row.id;
+ END IF;
+ IF public.get_wallet_balance_v1(v_company) < p_amount_minor::numeric/100 THEN
+   RAISE EXCEPTION 'WALLET_INSUFFICIENT_BALANCE' USING ERRCODE='55000';
+ END IF;
+ INSERT INTO public.wallet_withdrawal_requests(company_id,amount_minor,requested_by,destination_reference,request_key)
+ VALUES(v_company,p_amount_minor,v_actor,btrim(p_destination_reference),p_idempotency_key)
+ RETURNING * INTO v_row;
+ RETURN v_row.id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.request_wallet_withdrawal_v1(bigint,text,text) FROM PUBLIC, anon, authenticated, service_role;
+-- Request execution held until the end-to-end payout and cancellation lane is certified.
+
+CREATE FUNCTION public.decide_wallet_withdrawal_v1(
+ p_request_id uuid,p_action text,p_reason text,p_evidence_reference text,
+ p_event_key text,p_bank_reference text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,auth
+AS $$
+DECLARE v_actor uuid:=auth.uid(); v_role text; v_company uuid; v_row public.wallet_withdrawal_requests%ROWTYPE;
+ v_prior public.wallet_withdrawal_events%ROWTYPE; v_entry uuid; v_next text;
+BEGIN
+ v_role:=public.assert_credit_actor_v1(v_actor,'SHORT_TERM');
+ IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','ADMIN','SUPER_ADMIN','OWNER') THEN
+   RAISE EXCEPTION 'WALLET_WITHDRAWAL_APPROVER_REQUIRED' USING ERRCODE='42501';
+ END IF;
+ IF p_action IS NULL OR p_action NOT IN ('reserve','reject','authorize_payout','confirm_paid','confirm_failed')
+   OR p_reason IS NULL OR length(btrim(p_reason)) NOT BETWEEN 1 AND 512
+   OR p_evidence_reference IS NULL OR length(btrim(p_evidence_reference)) NOT BETWEEN 1 AND 256
+   OR p_event_key IS NULL OR p_event_key !~ '^[A-Za-z0-9._-]{16,128}$'
+   OR (p_action='confirm_paid' AND (p_bank_reference IS NULL OR length(btrim(p_bank_reference)) NOT BETWEEN 1 AND 128))
+   OR (p_action<>'confirm_paid' AND p_bank_reference IS NOT NULL) THEN
+   RAISE EXCEPTION 'WALLET_WITHDRAWAL_EVIDENCE_REQUIRED' USING ERRCODE='22023';
+ END IF;
+ SELECT company_id INTO v_company FROM public.wallet_withdrawal_requests WHERE id=p_request_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'WALLET_WITHDRAWAL_NOT_FOUND' USING ERRCODE='P0002'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:'||v_company::text,0));
+ SELECT * INTO v_row FROM public.wallet_withdrawal_requests WHERE id=p_request_id FOR UPDATE;
+ SELECT * INTO v_prior FROM public.wallet_withdrawal_events WHERE request_id=p_request_id AND event_key=p_event_key;
+ IF FOUND THEN
+   IF v_prior.actor_id IS DISTINCT FROM v_actor OR v_prior.action IS DISTINCT FROM p_action
+     OR v_prior.reason IS DISTINCT FROM btrim(p_reason) OR v_prior.evidence_reference IS DISTINCT FROM btrim(p_evidence_reference)
+     OR v_prior.bank_reference IS DISTINCT FROM upper(btrim(p_bank_reference)) THEN
+     RAISE EXCEPTION 'WALLET_WITHDRAWAL_IDEMPOTENCY_CONFLICT' USING ERRCODE='23505';
+   END IF;
+   RETURN jsonb_build_object('request_id',p_request_id,'status',v_row.status,'already_applied',true);
+ END IF;
+ IF v_row.requested_by=v_actor THEN RAISE EXCEPTION 'WALLET_WITHDRAWAL_SELF_APPROVAL_DENIED' USING ERRCODE='42501'; END IF;
+ IF p_action='reject' AND v_row.status='requested' THEN
+   v_next:='rejected';
+ ELSIF p_action='reserve' AND v_row.status='requested' THEN
+   SELECT entry_id INTO STRICT v_entry FROM public.record_wallet_entry_v1(
+     v_company,'debit',v_row.amount_minor::numeric/100,'INR',NULL,NULL,NULL,
+     'WALLET_WITHDRAWAL',p_request_id::text,'Wallet withdrawal reservation',
+     'wallet-withdrawal:'||p_request_id::text,'withdrawal-reserve:'||p_request_id::text,v_actor);
+   UPDATE public.wallet_withdrawal_requests SET reserve_entry_id=v_entry,approved_by=v_actor,status='reserved' WHERE id=p_request_id;
+   v_next:='reserved';
+ ELSIF p_action='authorize_payout' AND v_row.status='reserved' THEN
+   IF v_row.approved_by=v_actor THEN RAISE EXCEPTION 'WALLET_WITHDRAWAL_INDEPENDENT_PAYOUT_REQUIRED' USING ERRCODE='42501'; END IF;
+   -- Evidence must reference independent verification of the beneficiary.
+   -- No bank instruction is issued by this RPC.
+   UPDATE public.wallet_withdrawal_requests SET payout_authorized_by=v_actor,status='payout_pending' WHERE id=p_request_id;
+   v_next:='payout_pending';
+ ELSIF p_action IN ('confirm_paid','confirm_failed') AND v_row.status='payout_pending' THEN
+   IF v_row.payout_authorized_by=v_actor THEN RAISE EXCEPTION 'WALLET_WITHDRAWAL_INDEPENDENT_OUTCOME_REQUIRED' USING ERRCODE='42501'; END IF;
+   IF p_action='confirm_paid' THEN
+     UPDATE public.wallet_withdrawal_requests SET bank_reference=upper(btrim(p_bank_reference)),status='paid' WHERE id=p_request_id;
+     v_next:='paid';
+   ELSE
+     -- A confirmed failed bank payout restores the exact reservation once.
+     -- An unknown outcome MUST remain pending, not be treated as failed.
+     SELECT entry_id INTO STRICT v_entry FROM public.record_wallet_entry_v1(
+       v_company,'credit',v_row.amount_minor::numeric/100,'INR',NULL,NULL,NULL,
+       'WALLET_WITHDRAWAL_RELEASE',p_request_id::text,'Verified failed withdrawal reservation release',
+       'wallet-withdrawal:'||p_request_id::text,'withdrawal-release:'||p_request_id::text,v_actor);
+     UPDATE public.wallet_withdrawal_requests SET release_entry_id=v_entry,status='payout_failed' WHERE id=p_request_id;
+     v_next:='payout_failed';
+   END IF;
+ ELSE
+   RAISE EXCEPTION 'WALLET_WITHDRAWAL_TRANSITION_DENIED' USING ERRCODE='55000';
+ END IF;
+ IF v_next='rejected' THEN UPDATE public.wallet_withdrawal_requests SET status=v_next WHERE id=p_request_id; END IF;
+ INSERT INTO public.wallet_withdrawal_events(request_id,event_key,action,status_after,actor_id,reason,evidence_reference,bank_reference)
+ VALUES(p_request_id,p_event_key,p_action,v_next,v_actor,btrim(p_reason),btrim(p_evidence_reference),upper(btrim(p_bank_reference)));
+ RETURN jsonb_build_object('request_id',p_request_id,'status',v_next,'already_applied',false);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text) FROM PUBLIC, anon, authenticated, service_role;
+-- Intentionally not granted until verified beneficiary evidence, bank outcome
+-- authority, reservation cancellation and integration/concurrency tests close.
+
+CREATE FUNCTION public.list_wallet_withdrawals_finance_v1(p_company_id uuid)
+RETURNS TABLE(request_id uuid,amount_minor bigint,status text,requested_at timestamptz,destination_reference text)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,auth
+AS $$
+DECLARE v_actor uuid:=auth.uid(); v_role text;
+BEGIN
+ v_role:=public.assert_credit_actor_v1(v_actor,'SHORT_TERM');
+ IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','FINANCE_EXEC','ADMIN','SUPER_ADMIN','OWNER') THEN
+   RAISE EXCEPTION 'WALLET_WITHDRAWAL_FINANCE_REQUIRED' USING ERRCODE='42501';
+ END IF;
+ RETURN QUERY SELECT w.id,w.amount_minor,w.status,w.requested_at,w.destination_reference
+ FROM public.wallet_withdrawal_requests w WHERE w.company_id=p_company_id ORDER BY w.requested_at DESC,w.id LIMIT 100;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.list_wallet_withdrawals_finance_v1(uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.list_wallet_withdrawals_finance_v1(uuid) TO authenticated;
