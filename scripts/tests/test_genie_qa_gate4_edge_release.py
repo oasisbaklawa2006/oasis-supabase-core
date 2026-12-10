@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Static security assertions for the Gate-4 QA Edge release workflow."""
 from pathlib import Path
+import runpy
 
 ROOT = Path(__file__).resolve().parents[2]
 workflow = ROOT / ".github/workflows/genie-qa-gate4-edge-release.yml"
@@ -56,4 +57,32 @@ if text.index("denoland/setup-deno@") > text.index("deno test "):
     raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: Deno must be installed before validation")
 if text.count("if: inputs.mode == 'deploy'") != 1:
     raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: deploy condition must be unique")
+# Verify the executable policy with synthetic metadata, no provider credentials.
+policy = runpy.run_path(str(ROOT / "scripts/genie-qa/gate4_secret_policy.py"))
+validate, digest = policy["validate"], policy["digest"]
+media = [{"name": policy["MEDIA"], "value": digest("fixture")}]
+flag = policy["EASEBUZZ"][0]
+def row(name, value):
+    return {"name": name, "value": digest(value)}
+def denied(rows, lane):
+    try:
+        validate(rows, lane)
+    except ValueError:
+        return
+    raise SystemExit("GATE4_SECRET_POLICY_TEST_DENIED: expected refusal")
+validate(media, "gate4a")
+validate(media + [row(flag, "false")], "gate4a")
+denied(media + [row(flag, "true")], "gate4a")
+denied(media + [row(flag, "invalid")], "gate4a")
+denied([], "gate4a")
+denied(media + [row(flag, "true")], "gate4b")
+all_enabled = media + [row(name, "true" if name == flag else "fixture") for name in policy["EASEBUZZ"]]
+validate(all_enabled, "gate4b")
+for name in policy["EASEBUZZ"]:
+    denied([r for r in all_enabled if r["name"] != name], "gate4b")
+denied(media + [row(flag, "false")] + all_enabled[2:], "gate4b")
+denied(all_enabled + [row(flag, "true")], "gate4b")
+denied(media + [{"name": flag, "value": "not-a-digest"}], "gate4a")
+if text.count('python3 -I scripts/genie-qa/gate4_secret_policy.py "$RUNNER_TEMP/gate4-secrets-names.json" "$GATE4_LANE"') != 3:
+    raise SystemExit("GATE4_SECRET_POLICY_DENIED: missing preflight/pre-deploy/post-deploy check")
 print("GATE4_QA_EDGE_WORKFLOW_BOUNDARIES_PASS")
