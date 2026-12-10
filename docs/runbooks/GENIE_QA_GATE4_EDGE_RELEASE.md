@@ -37,30 +37,58 @@ test -z "$(git status --porcelain)"
 test -n "${SUPABASE_ACCESS_TOKEN:-}"
 
 stage_parent="$(mktemp -d)"
-trap 'rm -rf -- "$stage_parent"' EXIT
+cleanup_release() {
+  chmod -R u+w "$stage_parent" 2>/dev/null || true
+  rm -rf -- "$stage_parent"
+}
+trap cleanup_release EXIT
+source_root="$stage_parent/pinned-source"
 gateway_stage="$stage_parent/gateway"
+plan_dir="$stage_parent/planned"
+mkdir -m 700 "$source_root" "$plan_dir"
 
-# Run immediately after each deploy, before proceeding to the next bundle.
+# Export only tracked bytes from the approved commit, never the live worktree.
+# Keep this protected runner exclusive; no concurrent writers or other jobs.
+git archive --format=tar "$expected_source" | tar -xf - -C "$source_root"
+manifest="$source_root/scripts/edge-function-source-manifest.py"
+bash "$source_root/scripts/genie-qa/stage_buyer_login_gateway.sh" "$qa_ref" "$gateway_stage"
+rg -q 'state: "sign_in_gated", allowOtp: false' \
+  "$gateway_stage/supabase/functions/buyer-login-gateway/index.ts"
+
+# Freeze the source and all three planned manifests before any deployment.
+python3 "$manifest" "$gateway_stage/supabase/functions" buyer-login-gateway \
+  --output "$plan_dir/buyer-login-gateway.json"
+python3 "$manifest" "$source_root/supabase/functions" payment-provider-create-session \
+  --output "$plan_dir/payment-provider-create-session.json"
+python3 "$manifest" "$source_root/supabase/functions" catalogue-media-promote \
+  --output "$plan_dir/catalogue-media-promote.json"
+cmp "$gateway_stage/gateway-source.json" "$plan_dir/buyer-login-gateway.json"
+chmod -R a-w "$source_root" "$gateway_stage" "$plan_dir"
+# If tooling requires writable source, stop and obtain a reviewed release-lane
+# adjustment; do not unlock or regenerate the approved source/manifest.
+
+verify_planned_source() {
+  local slug="$1" functions_root="$2"
+  python3 "$manifest" "$functions_root" "$slug" | cmp "$plan_dir/$slug.json" -
+}
+
 verify_readback() {
-  local slug="$1" source_root="$2" readback_dir
+  local slug="$1" readback_dir
   readback_dir="$(mktemp -d "$stage_parent/readback-${slug}.XXXXXX")"
-  python3 scripts/edge-function-source-manifest.py "$source_root" "$slug" \
-    --output "$readback_dir/planned.json"
   supabase --workdir "$readback_dir" functions download "$slug" \
     --project-ref "$qa_ref" --use-api
-  python3 scripts/edge-function-source-manifest.py "$readback_dir/supabase/functions" "$slug" \
+  python3 "$manifest" "$readback_dir/supabase/functions" "$slug" \
     --output "$readback_dir/downloaded.json"
-  cmp "$readback_dir/planned.json" "$readback_dir/downloaded.json"
+  cmp "$plan_dir/$slug.json" "$readback_dir/downloaded.json"
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["closureSha256"])' \
     "$readback_dir/downloaded.json"
 }
 
-bash scripts/genie-qa/stage_buyer_login_gateway.sh "$qa_ref" "$gateway_stage"
-rg -q 'state: "sign_in_gated", allowOtp: false' \
-  "$gateway_stage/supabase/functions/buyer-login-gateway/index.ts"
+verify_planned_source buyer-login-gateway "$gateway_stage/supabase/functions"
 supabase --workdir "$gateway_stage" functions deploy buyer-login-gateway \
   --project-ref "$qa_ref" --no-verify-jwt --use-api
-verify_readback buyer-login-gateway "$gateway_stage/supabase/functions"
+verify_planned_source buyer-login-gateway "$gateway_stage/supabase/functions"
+verify_readback buyer-login-gateway
 ```
 
 Keep the private runner shell and `$gateway_stage/gateway-source.json` until the gateway source readback and guarded-preflight smoke pass. Record both results before starting payment deployment.
@@ -70,9 +98,11 @@ Keep the private runner shell and `$gateway_stage/gateway-source.json` until the
 Run this block in the same verified shell only after the gateway results have been recorded.
 
 ```bash
-supabase functions deploy payment-provider-create-session \
+verify_planned_source payment-provider-create-session "$source_root/supabase/functions"
+supabase --workdir "$source_root" functions deploy payment-provider-create-session \
   --project-ref "$qa_ref" --no-verify-jwt --use-api
-verify_readback payment-provider-create-session "$PWD/supabase/functions"
+verify_planned_source payment-provider-create-session "$source_root/supabase/functions"
+verify_readback payment-provider-create-session
 ```
 
 Record the payment source readback and held-state checks before starting media deployment.
@@ -82,15 +112,21 @@ Record the payment source readback and held-state checks before starting media d
 Run this block in the same verified shell only after the payment results have been recorded and the QA bucket checklist is verified.
 
 ```bash
-supabase functions deploy catalogue-media-promote --project-ref "$qa_ref" --use-api
-verify_readback catalogue-media-promote "$PWD/supabase/functions"
+verify_planned_source catalogue-media-promote "$source_root/supabase/functions"
+supabase --workdir "$source_root" functions deploy catalogue-media-promote \
+  --project-ref "$qa_ref" --use-api
+verify_planned_source catalogue-media-promote "$source_root/supabase/functions"
+verify_readback catalogue-media-promote
 ```
 
-Gateway preflight is anonymous, and the Easebuzz callback must reach the handler without a buyer JWT. Payment session creation still verifies its bearer via Auth, then the eligible-company RPC. Callback authorization uses the sandbox signature and amount check. Media must report `verify_jwt=true` and separately verifies the reviewer. For each bundle, the `verify_readback` helper captures and compares the planned and downloaded manifests in a fresh private workdir, using the staged source root for the gateway and the pinned Core source root for payment and media. Record only the matching closure hash and function inventory metadata; stop on any mismatch. Verify that each other QA function's version, JWT flag, and checksum remain stable.
+Gateway preflight is anonymous, and the Easebuzz callback must reach the handler without a buyer JWT. Payment session creation still verifies its bearer via Auth, then the eligible-company RPC. Callback authorization uses the sandbox signature and amount check. Media must report `verify_jwt=true` and separately verifies the reviewer. All planned manifests are generated before the first deploy from the pinned commit export and its deterministic gateway staging output. The `verify_readback` helper compares only the downloaded closure against the already-frozen planned manifest; it never rebuilds the plan. Deploy from those same read-only source roots and recheck their closures immediately before and after each deployment. Record only the matching closure hash and function inventory metadata; stop on any mismatch. Verify that each other QA function's version, JWT flag, and checksum remain stable.
 
 ## 4. Runtime evidence before client unfreeze
 
 1. Gateway returns `{ok: true, state: "sign_in_gated", allowOtp: false}` on a guarded preflight and sends no OTP. Keep real identity ambiguity distinct. Capture only response shape and authorizations.
-2. Payment tests reject missing or invalid buyer identity. With the flag held, eligible requests and callbacks return unavailable. Within an approved sandbox window with `QA_EASEBUZZ_ENABLED=true`, capture a valid, signed sandbox success callback for a disposable order. Replay the same form with only its signature removed or changed, keeping the sandbox merchant key, success status, and all signed fields identical. Require HTTP 403 with `invalid_receipt`. Require HTTP 400 with `invalid_receipt` for a wrong content type. Before accepting a valid success callback for a disposable pending session, capture its QA session state and submit a wrong-amount callback with a correctly recomputed sandbox signature over the altered amount and the same transaction ID, merchant key and success status. Use the authorized sandbox signing path without logging the salt or signed payload. Require reconciliation to refuse the callback (not a signature failure) and verify that the QA session state and amount are unchanged. Then confirm the correctly signed callback for the stored amount succeeds, its replay is idempotent, and the 30-minute quote expiry is enforced. Verify sandbox reconciliation touches only the intended QA session record.
+2. Payment tests reject missing or invalid buyer identity. With the flag held, eligible requests and callbacks return unavailable. Within an approved sandbox window with `QA_EASEBUZZ_ENABLED=true`, use two distinct disposable QA orders/sessions, with separate idempotency keys and no real buyer funds or identities:
+   - **Provider round-trip (session A):** complete an actual sandbox checkout and verify its legitimate signed callback reconciles the correct QA session. Capture the callback privately through the authorized sandbox evidence mechanism; never log raw payloads or credentials. Replay that form with only the signature removed or changed, keeping merchant key, success status and all signed fields identical; require HTTP 403 `invalid_receipt`. Require HTTP 400 `invalid_receipt` for wrong content type. Check the valid replay is idempotent.
+   - **Pending-session amount contract (session B):** reserve a fresh disposable QA session through the normal authenticated session-creation endpoint; do not open its checkout URL or complete provider payment. Confirm it is unreconciled, unexpired and distinct from A, and record its stored amount and state before sending any callback. In the protected runner, use the authorized sandbox-only signing credentials to build two explicitly synthetic success fixtures for B. Match its transaction ID and the initiation fields from the pinned `qaBuyerPayment.ts` contract (merchant key, productinfo, firstname, dedicated fixture email and UDF fields). Compute each signature independently using that handler's reverse-hash contract: SHA-512 over the sandbox salt, literal success status and reversed ordered signed fields joined by the contract delimiter. The only differing signed field is the amount: a valid two-decimal amount unequal to B's stored amount for the negative probe, then B's exact stored amount for the positive control. Keep the salt and forms in the protected runner only. Do not complete checkout or permit an external success callback for B during this sequence.
+   - Submit the correctly signed wrong-amount fixture **first** for B. Require HTTP 503 `payment_unavailable` (reconciliation refusal), not HTTP 403 `invalid_receipt`; verify B remains unreconciled and its stored amount and session state are unchanged. Stop if B was already reconciled, expires or changes unexpectedly. Only after the negative evidence is recorded, submit the correctly signed fixture for the stored amount; require HTTP 200 and verify the expected QA reconciliation and idempotent replay. These synthetic contract results are not provider-payment evidence; retain the real sandbox round-trip from A separately. Confirm the 30-minute quote expiry with a separate disposable expired fixture. Verify reconciliation touches only the intended QA session records.
 3. Media checks cover no bearer, non-reviewer, unapproved origin, and forged or stale claims. With an approved QA reviewer and disposable staged object, verify copy into the public bucket, reviewer-audited approval, claim state, and exact hero URL in `published_products_v1()`. A promoted nonhero must leave the hero unchanged.
 4. If any stage fails, stop before deploying the next bundle. The owner reviews the recorded version and source before authorizing rollback. Confirm the prior QA bundle or first-deployment absence; treat provider flag rollback and Storage cleanup as separate actions.
