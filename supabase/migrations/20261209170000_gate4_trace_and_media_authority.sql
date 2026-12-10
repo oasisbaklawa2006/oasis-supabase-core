@@ -10,6 +10,28 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
 REVOKE EXECUTE ON FUNCTION public.approve_catalogue_draft_internal(text, uuid)
   FROM PUBLIC, anon, authenticated;
 
+CREATE FUNCTION public.catalogue_media_has_approved_copy_v1(p_media_id uuid, p_file_url text)
+RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = ''
+AS $function$
+  SELECT EXISTS (
+    SELECT 1
+      FROM public.catalogue_media_submissions approved
+      JOIN public.catalogue_media_promotion_claims_v1 c ON c.draft_id = approved.id
+      JOIN storage.objects o ON o.bucket_id = 'product-media' AND o.name = c.promoted_path
+     WHERE approved.target_record_id = p_media_id
+       AND approved.status = 'approved'
+       AND c.status = 'approved'
+       AND c.copy_confirmed
+       AND approved.payload ->> 'file_url' = p_file_url
+       AND approved.payload -> 'promotion' ->> 'promoted_path' = c.promoted_path
+  );
+$function$;
+
+REVOKE ALL ON FUNCTION public.catalogue_media_has_approved_copy_v1(uuid, text)
+  FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.enforce_catalogue_media_publication_hold_v1()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
@@ -46,18 +68,7 @@ BEGIN
     -- Changes that provide a replacement URL stay in the fresh-claim path.
     IF NEW.operation = 'update'
        AND NOT (NEW.payload ?| ARRAY['file_url', 'fileUrl', 'promotion'])
-       AND EXISTS (
-         SELECT 1
-           FROM public.catalogue_media_submissions approved
-           JOIN public.catalogue_media_promotion_claims_v1 c ON c.draft_id = approved.id
-           JOIN storage.objects o ON o.bucket_id = 'product-media' AND o.name = c.promoted_path
-          WHERE approved.target_record_id = v_media.id
-            AND approved.status = 'approved'
-            AND c.status = 'approved'
-            AND c.copy_confirmed
-            AND approved.payload ->> 'file_url' = v_media.file_url
-            AND approved.payload -> 'promotion' ->> 'promoted_path' = c.promoted_path
-       ) THEN
+       AND public.catalogue_media_has_approved_copy_v1(v_media.id, v_media.file_url) THEN
       RETURN NEW;
     END IF;
 
@@ -94,5 +105,48 @@ REVOKE ALL ON FUNCTION public.enforce_catalogue_media_publication_hold_v1()
 
 COMMENT ON FUNCTION public.enforce_catalogue_media_publication_hold_v1() IS
   'Holds private references, requires verified copy evidence for governed media approval, and publishes approved promoted hero images atomically.';
+
+CREATE OR REPLACE FUNCTION public.approve_catalogue_media_submission(draft_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_draft public.catalogue_media_submissions%ROWTYPE;
+  v_media public.product_media%ROWTYPE;
+  v_result jsonb;
+BEGIN
+  IF NOT public.is_catalogue_reviewer() THEN
+    RAISE EXCEPTION 'Catalogue reviewer permission required';
+  END IF;
+
+  SELECT * INTO v_draft FROM public.catalogue_media_submissions
+   WHERE id = $1 FOR UPDATE;
+
+  IF v_draft.operation = 'update'
+     AND v_draft.payload ->> 'type' = 'hero_image'
+     AND NOT (v_draft.payload ?| ARRAY['file_url', 'fileUrl', 'promotion']) THEN
+    SELECT * INTO v_media FROM public.product_media
+     WHERE id = v_draft.target_record_id FOR UPDATE;
+  END IF;
+
+  v_result := public.approve_catalogue_draft_internal('catalogue_media_submissions', $1);
+
+  -- A proven copy can become the hero through a reviewer-approved type change.
+  -- An edit to the metadata of an existing hero does not republish that hero.
+  IF v_media.id IS NOT NULL AND v_media.type <> 'hero_image'
+     AND public.catalogue_media_has_approved_copy_v1(v_media.id, v_media.file_url) THEN
+    UPDATE public.products
+       SET hero_image_url = v_media.file_url
+     WHERE id = v_media.product_id;
+  END IF;
+
+  RETURN v_result;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.approve_catalogue_media_submission(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.approve_catalogue_media_submission(uuid)
+  TO authenticated, service_role;
 
 COMMIT;

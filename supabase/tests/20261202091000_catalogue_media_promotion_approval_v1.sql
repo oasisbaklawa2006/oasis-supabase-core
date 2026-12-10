@@ -1,7 +1,7 @@
 -- Contracts: 20261202091000_catalogue_media_promotion_approval_v1.sql and
 -- 20261209170000_gate4_trace_and_media_authority.sql (disposable fixtures; rolls back).
 begin;
-select plan(54);
+select plan(60);
 
 select is(
   array(select privilege from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) privilege
@@ -239,6 +239,56 @@ SELECT is((SELECT payload->'promotion'->>'promoted_path' FROM public.catalogue_m
 SELECT is(public.catalogue_media_promotion_release_v1('a1202100-0000-0000-0000-000000000023',
  (SELECT (result->>'claim_token')::uuid FROM media_claim_test_b))->>'cleanup_allowed',
  'false', 'approved B object cannot be released for cleanup');
+
+INSERT INTO public.catalogue_media_submissions
+ (id, source_app, target_table, operation, payload, status, submitted_by)
+ VALUES ('a1202100-0000-0000-0000-000000000028', 'catalogue_app', 'products', 'create',
+ '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"raw_photo","storagePath":"products/MEDIA-CLAIM-TEST/submissions/fixture.jpg"}',
+ 'pending_approval', 'a1202100-0000-0000-0000-000000000021');
+CREATE TEMP TABLE media_claim_test_raw AS
+ SELECT public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000028') AS result;
+INSERT INTO storage.objects (bucket_id, name)
+ SELECT 'product-media', result->>'promoted_path' FROM media_claim_test_raw;
+SELECT public.catalogue_media_promotion_copy_started_v1('a1202100-0000-0000-0000-000000000028',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_raw));
+SELECT public.catalogue_media_promotion_copy_confirmed_v1('a1202100-0000-0000-0000-000000000028',
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_raw));
+SELECT lives_ok($$SELECT public.approve_catalogue_media_with_promotion_v1(
+ 'a1202100-0000-0000-0000-000000000028',
+ 'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
+ (SELECT result->>'promoted_path' FROM media_claim_test_raw),
+ (SELECT (result->>'claim_token')::uuid FROM media_claim_test_raw))$$,
+ 'approving a promoted nonhero succeeds');
+SELECT is((SELECT hero_image_url FROM public.published_products_v1()
+ WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
+ 'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
+ (SELECT result->>'promoted_path' FROM media_claim_test_b), 'a promoted nonhero leaves the current hero intact');
+INSERT INTO public.catalogue_media_submissions
+ (id, source_app, target_table, target_record_id, operation, payload, status, submitted_by)
+ SELECT patch.id, 'catalogue_app', 'products', approved.target_record_id, 'update',
+   jsonb_build_object('product_id', approved.payload->>'product_id', 'type', 'hero_image', 'alt_text', 'Reviewer edit'),
+   'pending_approval', approved.submitted_by
+ FROM (VALUES
+   ('a1202100-0000-0000-0000-000000000029'::uuid, 'a1202100-0000-0000-0000-000000000028'::uuid),
+   ('a1202100-0000-0000-0000-00000000002a'::uuid, 'a1202100-0000-0000-0000-000000000023'::uuid)
+ ) patch(id, original)
+ JOIN public.catalogue_media_submissions approved ON approved.id = patch.original;
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000029')$$,
+ 'a reviewer can change an already promoted nonhero to hero');
+RESET ROLE;
+SELECT is((SELECT hero_image_url FROM public.published_products_v1()
+ WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
+ 'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
+ (SELECT result->>'promoted_path' FROM media_claim_test_raw), 'the reviewer type change publishes the proven copy');
+SET LOCAL ROLE authenticated;
+SELECT lives_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-00000000002a')$$,
+ 'a reviewer can edit the alt text of the previously selected hero');
+RESET ROLE;
+SELECT is((SELECT hero_image_url FROM public.published_products_v1()
+ WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
+ 'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
+ (SELECT result->>'promoted_path' FROM media_claim_test_raw), 'editing the prior hero does not republish it');
 
 select * from finish();
 rollback;
