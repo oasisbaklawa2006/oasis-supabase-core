@@ -42,7 +42,7 @@ SELECT ok(pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,d
 SELECT ok(pg_get_functiondef('public.submit_customer_order_v1(text,date)'::regprocedure) LIKE '%INSERT INTO public.order_payment_policy_snapshots%','canonical writer freezes accepted terms');
 SELECT ok(pg_get_functiondef('public.get_finance_operations_clearance_facts_v1(uuid,uuid,uuid)'::regprocedure) LIKE '%FINANCE_CLEARANCE_POLICY_BINDING_MISMATCH%','clearance uses bound policy snapshot');
 SELECT ok(NOT has_function_privilege('authenticated','public.resolve_checkout_payment_policy_internal_v1(uuid,numeric,jsonb)','EXECUTE'),'internal policy helper not buyer-callable');
-SELECT throws_ok($SELECT public.get_accepted_order_payment_policy_v1(NULL)$,'42501','PAYMENT_POLICY_AUTH_REQUIRED','accepted policy read denies anonymous actor');
+SELECT throws_ok($$SELECT public.get_accepted_order_payment_policy_v1(NULL)$$,'42501','PAYMENT_POLICY_AUTH_REQUIRED','accepted policy read denies anonymous actor');
 -- Exercise the enabled resolver in this rolled-back disposable fixture only.
 INSERT INTO public.companies(id,business_name,status) VALUES('e0000000-0000-4000-8000-000000000686','OA FIN PAY 002 isolated policy fixture','active');
 UPDATE public.finance_commercial_policy_rollout SET enabled=true WHERE singleton;
