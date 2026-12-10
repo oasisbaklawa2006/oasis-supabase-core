@@ -1,7 +1,7 @@
 -- Contract for migration 20261210183729_oa_fin_pay_002_policy_foundation.sql.
 -- OA-FIN-PAY-002 additive foundation; no financial mutations or provider calls.
 BEGIN;
-SELECT plan(43);
+SELECT plan(57);
 SELECT is(public.calculate_company_advance_minor_v1(900000,'general'),300000::bigint,'9000 rounds upward to 3000');
 SELECT is(public.calculate_company_advance_minor_v1(1100000,'general'),350000::bigint,'11000 rounds upward to 3500');
 SELECT is(public.calculate_company_advance_minor_v1(500001,'zero'),0::bigint,'zero advance');
@@ -48,5 +48,19 @@ INSERT INTO public.companies(id,business_name,status) VALUES('e0000000-0000-4000
 UPDATE public.finance_commercial_policy_rollout SET enabled=true WHERE singleton;
 SELECT is((public.resolve_checkout_payment_policy_internal_v1('e0000000-0000-4000-8000-000000000686',9000,'[{"currency":"INR"}]'::jsonb)->>'advance_required_minor')::bigint,300000::bigint,'enabled general policy uses upward rounding');
 SELECT is(public.resolve_checkout_payment_policy_internal_v1('e0000000-0000-4000-8000-000000000686',9000,'[{"currency":"USD"}]'::jsonb),NULL::jsonb,'foreign-currency path not silently repriced');
+SELECT has_table('public','offline_collection_declarations','offline evidence inbox');
+SELECT ok(NOT has_table_privilege('authenticated','public.offline_collection_declarations','INSERT'),'no direct receipt declarations');
+SELECT ok(NOT has_function_privilege('authenticated','public.record_offline_collection_declaration_v1(uuid,uuid,uuid,text,bigint,text,text,timestamptz,text,jsonb,text)','EXECUTE'),'intake activation held pending evidence and cash authority');
+SELECT ok(public.validate_offline_collection_details_internal_v1('bank_transfer','{"network":"NEFT","payer_reference":"buyer"}'),'direct bank evidence metadata');
+SELECT ok(public.validate_offline_collection_details_internal_v1('export_swift','{"remitter_reference":"buyer","remitting_bank":"bank","message_type":"MT103"}'),'SWIFT metadata');
+SELECT ok(public.validate_offline_collection_details_internal_v1('branch_cash','{"branch":"Delhi","depositor_reference":"buyer"}'),'branch cash metadata');
+SELECT ok(public.validate_offline_collection_details_internal_v1('in_hand_cash','{"location":"Delhi","payer_reference":"buyer"}'),'in-hand declaration metadata');
+SELECT ok(NOT public.validate_offline_collection_details_internal_v1('in_hand_cash','{"location":"Delhi","payer_reference":"buyer","collected_by_staff_id":"spoof"}'),'collector cannot be supplied by buyer');
+SELECT ok(public.validate_offline_collection_details_internal_v1('cheque_dd','{"instrument_type":"cheque","instrument_number":"123","instrument_date":"2026-12-10","issuing_bank":"bank","drawer_reference":"buyer","account_payee":true}'),'account-payee instrument metadata');
+SELECT ok(NOT public.validate_offline_collection_details_internal_v1('cheque_dd','{"instrument_type":"dd","instrument_number":"123","instrument_date":"2026-02-30","issuing_bank":"bank","drawer_reference":"buyer","account_payee":true}'),'invalid instrument date rejected');
+SELECT ok(NOT public.validate_offline_collection_details_internal_v1('bank_transfer','{"network":"invented","payer_reference":"buyer"}'),'invalid network rejected');
+SELECT ok(has_function_privilege('authenticated','public.list_offline_collection_finance_v1(uuid)','EXECUTE'),'finance review projection granted subject to actor authorization');
+SELECT ok(NOT has_function_privilege('anon','public.get_company_repayment_review_v1(uuid)','EXECUTE'),'repayment review not public');
+SELECT ok(pg_get_functiondef('public.get_company_repayment_review_v1(uuid)'::regprocedure) LIKE '%q.gross_total-q.cash_verified-q.wallet_applied%' AND pg_get_functiondef('public.get_company_repayment_review_v1(uuid)'::regprocedure) LIKE '%''auto_credit_authorization_ready'',false%','credit is never treated as repayment and auto-credit is held');
 SELECT * FROM finish();
 ROLLBACK;
