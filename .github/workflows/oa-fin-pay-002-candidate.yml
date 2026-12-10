@@ -1,0 +1,22 @@
+name: OA-FIN-PAY-002 provider-independent candidate tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/finance/**'
+      - '.github/workflows/oa-fin-pay-002-candidate.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  finance-policy-vectors:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Execute exact-minor-unit policy and lifecycle vectors
+        run: node --test scripts/finance/oa-fin-pay-002-policy.test.mjs
