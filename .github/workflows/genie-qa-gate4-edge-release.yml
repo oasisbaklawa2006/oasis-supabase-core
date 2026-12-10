@@ -1,0 +1,215 @@
+name: Genie QA Gate 4 Edge Release
+
+# Manual, exact-main, QA-only release lane for the held Gate-4 function wave.
+# This workflow never applies database migrations and never deploys to Production.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Read-only source/live-state preflight, or owner-authorized QA deployment
+        required: true
+        type: choice
+        options: [preflight, deploy]
+        default: preflight
+      expected_main_sha:
+        description: Exact independently reviewed Core main SHA
+        required: true
+        type: string
+      change_reference:
+        description: Approved change reference beginning Core#495/Buyer#74
+        required: true
+        type: string
+      authorization:
+        description: "Required only for deploy mode: AUTHORIZE-GENIE-QA-GATE4-EDGE-DEPLOY"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: genie-qa-gate4-edge-release
+  cancel-in-progress: false
+
+jobs:
+  qa-gate4-edge:
+    name: Preflight or deploy exact Gate-4 QA Edge wave
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: genie-qa-bootstrap
+    env:
+      QA_PROJECT_REF: skhpmltfjgqitntkmclb
+      EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+      RELEASE_MODE: ${{ inputs.mode }}
+      CHANGE_REFERENCE: ${{ inputs.change_reference }}
+      RELEASE_AUTHORIZATION: ${{ inputs.authorization }}
+      CLI_VERSION: 2.117.0
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Validate exact protected dispatch before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = oasisbaklawa2006/oasis-supabase-core
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$QA_PROJECT_REF" = skhpmltfjgqitntkmclb
+          [[ "$EXPECTED_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$RELEASE_MODE" = preflight || test "$RELEASE_MODE" = deploy
+          [[ "$CHANGE_REFERENCE" =~ ^Core#495/Buyer#74([[:space:]/-].*)?$ ]]
+          if [[ "$RELEASE_MODE" == deploy ]]; then
+            test "$RELEASE_AUTHORIZATION" = AUTHORIZE-GENIE-QA-GATE4-EDGE-DEPLOY
+          else
+            test -z "$RELEASE_AUTHORIZATION"
+          fi
+          current_main="$(gh api repos/oasisbaklawa2006/oasis-supabase-core/git/ref/heads/main --jq .object.sha)"
+          test "$current_main" = "$EXPECTED_MAIN_SHA"
+          echo STUDIO_QA_REVIEWED_MAIN_BOUND
+
+      - name: Check out exact reviewed Core main
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate immutable source overlays and release controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
+          test "$(gh api repos/oasisbaklawa2006/oasis-supabase-core/git/ref/heads/main --jq .object.sha)" = "$EXPECTED_MAIN_SHA"
+          bash scripts/genie-qa/stage_buyer_login_gateway.sh "$QA_PROJECT_REF" "$RUNNER_TEMP/gate4-gateway"
+          mkdir -p "$RUNNER_TEMP/gate4-candidate/supabase/functions"
+          cp -a supabase/functions/. "$RUNNER_TEMP/gate4-candidate/supabase/functions/"
+          cp -a "$RUNNER_TEMP/gate4-gateway/supabase/functions/buyer-login-gateway" \
+            "$RUNNER_TEMP/gate4-candidate/supabase/functions/"
+          python3 -I scripts/studio-qa/build_inert_copy.py \
+            --source supabase/functions/catalogue-ai-copy/index.ts \
+            --helper supabase/functions/_shared/catalogueAiCopy.ts \
+            --output-dir "$RUNNER_TEMP/gate4-candidate/supabase/functions"
+          printf 'project_id = "skhpmltfjgqitntkmclb"\n[functions.buyer-login-gateway]\nverify_jwt = false\n[functions.payment-provider-create-session]\nverify_jwt = false\n[functions.catalogue-media-promote]\nverify_jwt = true\n[functions.catalogue-ai-copy]\nverify_jwt = true\n' \
+            > "$RUNNER_TEMP/gate4-candidate/supabase/config.toml"
+          for fn in buyer-login-gateway payment-provider-create-session catalogue-media-promote catalogue-ai-copy; do
+            python3 -I scripts/edge-function-source-manifest.py \
+              "$RUNNER_TEMP/gate4-candidate/supabase/functions" "$fn" \
+              --output "$RUNNER_TEMP/gate4-$fn-source.json"
+          done
+          deno test supabase/functions/_shared/qaBuyerPayment.test.ts
+          deno test supabase/functions/_shared/catalogueMediaPromotion.test.ts
+          deno check supabase/functions/payment-provider-create-session/index.ts \
+            supabase/functions/catalogue-media-promote/index.ts
+          python3 -I -m unittest discover -s scripts/tests -p 'test_studio_qa_ai_copy.py' -v
+          python3 -I -m unittest discover -s scripts/tests -p 'test_studio_qa_bundle.py' -v
+          echo STUDIO_QA_INERT_SOURCE_AND_JWT_PASS
+
+      - name: Install pinned Supabase CLI
+        uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: 2.117.0
+
+      - name: Read QA baseline and verify required secret names
+        shell: bash
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.STUDIO_QA_DEPLOY_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$QA_PROJECT_REF" = skhpmltfjgqitntkmclb
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          api="https://api.supabase.com/v1/projects/$QA_PROJECT_REF"
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions" \
+            > "$RUNNER_TEMP/gate4-functions-before.json"
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/secrets" \
+            > "$RUNNER_TEMP/gate4-secrets-names.json"
+          jq -e 'type == "array" and (map(.slug)|unique|length == length) and
+                 all(.[]; (.slug|type)=="string" and (.version|type)=="number" and
+                   (.status|type)=="string" and (.verify_jwt|type)=="boolean")' \
+            "$RUNNER_TEMP/gate4-functions-before.json" >/dev/null
+          chmod 600 "$RUNNER_TEMP/gate4-secrets-names.json"
+          jq -e 'type == "array" and all(.[]; (.name|type)=="string")' \
+            "$RUNNER_TEMP/gate4-secrets-names.json" >/dev/null
+          for secret in QA_EASEBUZZ_ENABLED QA_EASEBUZZ_MERCHANT_KEY QA_EASEBUZZ_SALT \
+                        QA_EASEBUZZ_FIXTURE_EMAIL QA_EASEBUZZ_FIXTURE_PHONE AI_STUDIO_MEDIA_ALLOWED_ORIGIN; do
+            jq -e --arg name "$secret" 'any(.[]; .name == $name)' \
+              "$RUNNER_TEMP/gate4-secrets-names.json" >/dev/null || {
+                echo "::error::Required QA secret name missing: $secret"; exit 1;
+              }
+          done
+          for protected_fn in msg91-otp msg91-session-bridge ai-order-parse; do
+            jq -e --arg fn "$protected_fn" 'any(.[]; .slug == $fn and .status == "ACTIVE" and (.version|type)=="number")' \
+              "$RUNNER_TEMP/gate4-functions-before.json" >/dev/null || {
+                echo "::error::Required existing QA function missing or inactive: $protected_fn"; exit 1;
+              }
+          done
+          jq -S '[.[]|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
+            "$RUNNER_TEMP/gate4-functions-before.json" \
+            > "$RUNNER_TEMP/gate4-inventory-before-normalized.json"
+          echo GENIE_QA_GATE4_LIVE_INVENTORY_READ_PASS
+
+      - name: Deploy four named QA functions and attest unchanged inventory
+        if: inputs.mode == 'deploy'
+        shell: bash
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.STUDIO_QA_DEPLOY_TOKEN }}
+          SUPABASE_YES: "true"
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$(gh api repos/oasisbaklawa2006/oasis-supabase-core/git/ref/heads/main --jq .object.sha)" = "$EXPECTED_MAIN_SHA"
+          test "$QA_PROJECT_REF" = skhpmltfjgqitntkmclb
+          test "$RELEASE_AUTHORIZATION" = AUTHORIZE-GENIE-QA-GATE4-EDGE-DEPLOY
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          release_dir="$RUNNER_TEMP/gate4-candidate"
+          for fn in buyer-login-gateway payment-provider-create-session catalogue-media-promote catalogue-ai-copy; do
+            test -s "$RUNNER_TEMP/gate4-$fn-source.json"
+          done
+          # Keep the AI route inert before deploying any part of this wave.
+          supabase secrets set AI_STUDIO_AI_ENABLED=false --project-ref "$QA_PROJECT_REF" --yes
+          supabase --workdir "$release_dir" functions deploy buyer-login-gateway \
+            --project-ref "$QA_PROJECT_REF" --no-verify-jwt --use-api --yes
+          supabase --workdir "$release_dir" functions deploy payment-provider-create-session \
+            --project-ref "$QA_PROJECT_REF" --no-verify-jwt --use-api --yes
+          supabase --workdir "$release_dir" functions deploy catalogue-media-promote \
+            --project-ref "$QA_PROJECT_REF" --use-api --yes
+          supabase --workdir "$release_dir" functions deploy catalogue-ai-copy \
+            --project-ref "$QA_PROJECT_REF" --use-api --yes
+          api="https://api.supabase.com/v1/projects/$QA_PROJECT_REF"
+          for fn in buyer-login-gateway payment-provider-create-session catalogue-media-promote catalogue-ai-copy; do
+            mkdir -p "$RUNNER_TEMP/gate4-readback/$fn"
+            supabase --workdir "$RUNNER_TEMP/gate4-readback/$fn" functions download "$fn" \
+              --project-ref "$QA_PROJECT_REF" --use-api --yes
+            python3 -I scripts/edge-function-source-manifest.py \
+              "$RUNNER_TEMP/gate4-readback/$fn/supabase/functions" "$fn" \
+              --output "$RUNNER_TEMP/gate4-$fn-readback.json"
+            cmp -s "$RUNNER_TEMP/gate4-$fn-source.json" "$RUNNER_TEMP/gate4-$fn-readback.json"
+            curl --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions/$fn" \
+              > "$RUNNER_TEMP/gate4-$fn-metadata.json"
+          done
+          jq -e '.slug=="buyer-login-gateway" and .status=="ACTIVE" and .verify_jwt==false' "$RUNNER_TEMP/gate4-buyer-login-gateway-metadata.json" >/dev/null
+          jq -e '.slug=="payment-provider-create-session" and .status=="ACTIVE" and .verify_jwt==false' "$RUNNER_TEMP/gate4-payment-provider-create-session-metadata.json" >/dev/null
+          jq -e '.slug=="catalogue-media-promote" and .status=="ACTIVE" and .verify_jwt==true' "$RUNNER_TEMP/gate4-catalogue-media-promote-metadata.json" >/dev/null
+          jq -e '.slug=="catalogue-ai-copy" and .status=="ACTIVE" and .verify_jwt==true' "$RUNNER_TEMP/gate4-catalogue-ai-copy-metadata.json" >/dev/null
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions" \
+            > "$RUNNER_TEMP/gate4-functions-after.json"
+          jq -S '[.[]|select(.slug!="buyer-login-gateway" and .slug!="payment-provider-create-session" and .slug!="catalogue-media-promote" and .slug!="catalogue-ai-copy")|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
+            "$RUNNER_TEMP/gate4-functions-before.json" > "$RUNNER_TEMP/gate4-unrelated-before.json"
+          jq -S '[.[]|select(.slug!="buyer-login-gateway" and .slug!="payment-provider-create-session" and .slug!="catalogue-media-promote" and .slug!="catalogue-ai-copy")|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
+            "$RUNNER_TEMP/gate4-functions-after.json" > "$RUNNER_TEMP/gate4-unrelated-after.json"
+          cmp -s "$RUNNER_TEMP/gate4-unrelated-before.json" "$RUNNER_TEMP/gate4-unrelated-after.json"
+          for protected_fn in msg91-otp msg91-session-bridge ai-order-parse; do
+            jq -e --arg fn "$protected_fn" 'any(.[]; .slug == $fn and .status == "ACTIVE" and (.version|type)=="number")' \
+              "$RUNNER_TEMP/gate4-functions-after.json" >/dev/null || {
+                echo "::error::Existing QA function changed or disappeared: $protected_fn"; exit 1;
+              }
+          done
+          test "$(jq 'length' "$RUNNER_TEMP/gate4-functions-after.json")" -ge 4
+          echo STUDIO_QA_INERT_FUNCTION_DEPLOYED_AND_ATTESTED
+          echo 'Gate 4 QA Edge wave deployed and source/JWT attested. Existing unrelated QA functions preserved.' >> "$GITHUB_STEP_SUMMARY"
