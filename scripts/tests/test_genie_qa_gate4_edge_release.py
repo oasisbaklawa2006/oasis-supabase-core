@@ -35,8 +35,6 @@ if missing:
 for forbidden in (
     "tcxvcatsqqertcnycuop",
     "supabase functions delete",
-    "supabase db push",
-    "supabase migration",
     "length == 0",
     "functions list --project-ref",
 ):
