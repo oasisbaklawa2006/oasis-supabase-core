@@ -1,6 +1,19 @@
 -- Contract for 20261202091000_catalogue_media_promotion_approval_v1.sql (rejection paths; rolls back).
 begin;
-select plan(43);
+select plan(50);
+
+select is(
+  array(select privilege from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) privilege
+    where has_table_privilege('service_role','public.ols_central_scan_submissions',privilege) order by privilege),
+  array['INSERT','SELECT','UPDATE'], 'Trace ledger service access is limited to select, insert and update');
+select is(
+  array(select privilege from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) privilege
+    where has_table_privilege('service_role','public.catalogue_media_promotion_claims_v1',privilege) order by privilege),
+  array['SELECT'], 'promotion claims are read-only for the service role outside protected RPCs');
+select ok(
+  has_function_privilege('service_role','public.catalogue_media_promotion_copy_confirmed_v1(uuid,uuid)','EXECUTE')
+  and not has_function_privilege('authenticated','public.approve_catalogue_draft_internal(text,uuid)','EXECUTE'),
+  'the service can confirm copies while authenticated reviewers use the named approval RPCs');
 
 select has_function('public', 'approve_catalogue_media_with_promotion_v1', array['uuid','text','uuid'], 'promotion approval RPC exists (claim-gated, 3 args)');
 select has_function('public', 'catalogue_media_promotion_preflight_v1', array['uuid'], 'preflight RPC exists');
@@ -88,6 +101,9 @@ SET LOCAL request.headers = '{"host":"preview.supabase.co"}';
 INSERT INTO public.products (id, name, category, sku, hsn_code, production_department)
  VALUES ('a1202100-0000-0000-0000-000000000022', 'Synthetic claim fixture',
  'sweets', 'MEDIA-CLAIM-TEST', '1905', 'arabic_sweets');
+UPDATE public.products SET is_active = true, visible_in_catalog = true, is_catalogue_ready = true,
+  hero_image_url = 'https://cdn.example.test/existing-hero.jpg'
+ WHERE id = 'a1202100-0000-0000-0000-000000000022';
 INSERT INTO storage.buckets (id, name, public) VALUES
  ('product-media-staging', 'product-media-staging', false),
  ('product-media', 'product-media', true) ON CONFLICT (id) DO NOTHING;
@@ -99,6 +115,20 @@ INSERT INTO public.catalogue_media_submissions
  VALUES ('a1202100-0000-0000-0000-000000000023', 'catalogue_app', 'products', 'create',
  '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"hero_image","storagePath":"products/MEDIA-CLAIM-TEST/submissions/fixture.jpg"}',
  'pending_approval', 'a1202100-0000-0000-0000-000000000021');
+INSERT INTO public.catalogue_media_submissions
+ (id, source_app, target_table, operation, payload, status, submitted_by)
+ VALUES ('a1202100-0000-0000-0000-000000000024', 'catalogue_app', 'products', 'create',
+ '{"product_id":"a1202100-0000-0000-0000-000000000022","type":"hero_image","file_url":"https://preview.supabase.co/storage/v1/object/public/product-media/products/a1202100-0000-0000-0000-000000000022/promoted/forged.jpg"}',
+ 'pending_approval', 'a1202100-0000-0000-0000-000000000021');
+SET LOCAL ROLE authenticated;
+SELECT throws_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000023')$$,
+ 'Media requires governed publication before approval', 'legacy wrapper holds the staged draft');
+SELECT throws_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000024')$$,
+ 'Governed media approval requires a confirmed promotion claim', 'legacy wrapper cannot approve a governed object URL without its draft claim');
+RESET ROLE;
+SELECT is((SELECT hero_image_url FROM public.published_products_v1()
+ WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
+ 'https://cdn.example.test/existing-hero.jpg', 'refused approvals preserve the current published hero');
 
 CREATE TEMP TABLE media_claim_lost AS
  SELECT public.catalogue_media_promotion_claim_v1('a1202100-0000-0000-0000-000000000023',
@@ -163,6 +193,10 @@ SELECT lives_ok($$SELECT public.approve_catalogue_media_with_promotion_v1(
  (SELECT result->>'promoted_path' FROM media_claim_test_b),
  (SELECT (result->>'claim_token')::uuid FROM media_claim_test_b))$$,
  'B approves its own copied object through actual dispatcher');
+SELECT is((SELECT hero_image_url FROM public.published_products_v1()
+ WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
+ 'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
+ (SELECT result->>'promoted_path' FROM media_claim_test_b), 'the promoted hero is published atomically');
 -- SQL tests never delete Storage metadata directly. A real delayed deletion
 -- must be exercised through the isolated Storage API integration gate.
 SELECT is(public.catalogue_media_promotion_release_v1('a1202100-0000-0000-0000-000000000023',
