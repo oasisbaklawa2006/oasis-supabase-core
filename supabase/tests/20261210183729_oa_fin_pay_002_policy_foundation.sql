@@ -1,7 +1,7 @@
 -- Contract for migration 20261210183729_oa_fin_pay_002_policy_foundation.sql.
 -- OA-FIN-PAY-002 additive foundation; no financial mutations or provider calls.
 BEGIN;
-SELECT plan(29);
+SELECT plan(43);
 SELECT is(public.calculate_company_advance_minor_v1(900000,'general'),300000::bigint,'9000 rounds upward to 3000');
 SELECT is(public.calculate_company_advance_minor_v1(1100000,'general'),350000::bigint,'11000 rounds upward to 3500');
 SELECT is(public.calculate_company_advance_minor_v1(500001,'zero'),0::bigint,'zero advance');
@@ -31,5 +31,22 @@ SELECT ok(NOT has_function_privilege('authenticated','public.request_wallet_with
 SELECT ok(NOT has_function_privilege('authenticated','public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text)','EXECUTE'),'payout decision held pending verification');
 SELECT ok(NOT has_function_privilege('service_role','public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text)','EXECUTE'),'no service-role payout shortcut');
 SELECT ok(has_function_privilege('authenticated','public.list_wallet_withdrawals_finance_v1(uuid)','EXECUTE'),'Finance read queue available subject to role check');
+SELECT has_table('public','order_payment_policy_snapshots','immutable accepted terms table');
+SELECT ok(NOT (SELECT enabled FROM public.finance_commercial_policy_rollout WHERE singleton),'rollout disabled by default');
+SELECT ok(NOT has_table_privilege('authenticated','public.finance_commercial_policy_rollout','UPDATE'),'buyer/staff cannot switch rollout');
+SELECT ok(NOT has_table_privilege('service_role','public.finance_commercial_policy_rollout','UPDATE'),'service role cannot switch rollout');
+SELECT ok(NOT has_table_privilege('authenticated','public.order_payment_policy_snapshots','INSERT'),'no direct accepted terms writes');
+SELECT is(public.resolve_checkout_payment_policy_internal_v1(NULL,9000,'[{"currency":"INR"}]'::jsonb),NULL::jsonb,'disabled rollout preserves previous writer');
+SELECT ok(pg_get_functiondef('public.customer_checkout_quote_v1()'::regprocedure) LIKE '%payment_policy%','policy included in approved quote fingerprint');
+SELECT ok(pg_get_functiondef('public.submit_customer_order_quoted_v1(text,text,date)'::regprocedure) LIKE '%v_frozen_policy IS DISTINCT FROM (v_quote->''payment_policy'')%','persisted terms compared against approved quote');
+SELECT ok(pg_get_functiondef('public.submit_customer_order_v1(text,date)'::regprocedure) LIKE '%INSERT INTO public.order_payment_policy_snapshots%','canonical writer freezes accepted terms');
+SELECT ok(pg_get_functiondef('public.get_finance_operations_clearance_facts_v1(uuid,uuid,uuid)'::regprocedure) LIKE '%FINANCE_CLEARANCE_POLICY_BINDING_MISMATCH%','clearance uses bound policy snapshot');
+SELECT ok(NOT has_function_privilege('authenticated','public.resolve_checkout_payment_policy_internal_v1(uuid,numeric,jsonb)','EXECUTE'),'internal policy helper not buyer-callable');
+SELECT throws_ok($SELECT public.get_accepted_order_payment_policy_v1(NULL)$,'42501','PAYMENT_POLICY_AUTH_REQUIRED','accepted policy read denies anonymous actor');
+-- Exercise the enabled resolver in this rolled-back disposable fixture only.
+INSERT INTO public.companies(id,business_name,status) VALUES('e0000000-0000-4000-8000-000000000686','OA FIN PAY 002 isolated policy fixture','active');
+UPDATE public.finance_commercial_policy_rollout SET enabled=true WHERE singleton;
+SELECT is((public.resolve_checkout_payment_policy_internal_v1('e0000000-0000-4000-8000-000000000686',9000,'[{"currency":"INR"}]'::jsonb)->>'advance_required_minor')::bigint,300000::bigint,'enabled general policy uses upward rounding');
+SELECT is(public.resolve_checkout_payment_policy_internal_v1('e0000000-0000-4000-8000-000000000686',9000,'[{"currency":"USD"}]'::jsonb),NULL::jsonb,'foreign-currency path not silently repriced');
 SELECT * FROM finish();
 ROLLBACK;
