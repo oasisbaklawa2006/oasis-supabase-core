@@ -101,8 +101,17 @@ export function creditEligibility(input) {
 }
 
 export function nextInstrumentState(current, next, evidence) {
-  const edges = { declared: ["handed_over","deposited"], handed_over: ["deposited"], deposited: ["awaiting_clearance"], awaiting_clearance: ["cleared","dishonoured","returned"], cleared: ["dishonoured","returned"], dishonoured: [], returned: [] };
-  if (!Object.hasOwn(edges,current) || !edges[current].includes(next)) throw new Error("Invalid instrument transition");
+  const edges = new Map([
+    ["declared", ["handed_over","deposited"]],
+    ["handed_over", ["deposited"]],
+    ["deposited", ["awaiting_clearance"]],
+    ["awaiting_clearance", ["cleared","dishonoured","returned"]],
+    ["cleared", ["dishonoured","returned"]],
+    ["dishonoured", []],
+    ["returned", []],
+  ]);
+  const allowed = edges.get(current);
+  if (!allowed || !allowed.includes(next)) throw new Error("Invalid instrument transition");
   id(evidence.evidenceRef, "evidence");
   if (next === "handed_over") id(evidence.collectingStaffId, "collecting staff");
   if (next === "cleared" && (evidence.bankMatched !== true || evidence.financeVerified !== true)) throw new Error("Realization unverified");
@@ -111,8 +120,17 @@ export function nextInstrumentState(current, next, evidence) {
 }
 
 export function nextWithdrawalState(current, next, evidence) {
-  const edges = { requested: ["reserved","rejected"], reserved: ["approved","rejected"], approved: ["payout_pending","rejected"], payout_pending: ["paid","payout_failed"], paid: [], rejected: [], payout_failed: [] };
-  if (!Object.hasOwn(edges,current) || !edges[current].includes(next)) throw new Error("Invalid withdrawal transition");
+  const edges = new Map([
+    ["requested", ["reserved","rejected"]],
+    ["reserved", ["approved","rejected"]],
+    ["approved", ["payout_pending","rejected"]],
+    ["payout_pending", ["paid","payout_failed"]],
+    ["paid", []],
+    ["rejected", []],
+    ["payout_failed", []],
+  ]);
+  const allowed = edges.get(current);
+  if (!allowed || !allowed.includes(next)) throw new Error("Invalid withdrawal transition");
   id(evidence.evidenceRef, "evidence");
   if (next === "reserved" && evidence.atomicReservation !== true) throw new Error("Wallet reservation required");
   if (next === "approved" && (evidence.financeApproved !== true || evidence.independentApproval !== true)) throw new Error("Governed approval required");
