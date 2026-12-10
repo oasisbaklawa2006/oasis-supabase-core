@@ -85,4 +85,24 @@ denied(all_enabled + [row(flag, "true")], "gate4b")
 denied(media + [{"name": flag, "value": "not-a-digest"}], "gate4a")
 if text.count('python3 -I scripts/genie-qa/gate4_secret_policy.py "$RUNNER_TEMP/gate4-secrets-names.json" "$GATE4_LANE"') != 3:
     raise SystemExit("GATE4_SECRET_POLICY_DENIED: missing preflight/pre-deploy/post-deploy check")
+
+# A secret write may advance revisions, but never source, identity or JWT.
+secret_write = text.index('supabase secrets set AI_STUDIO_AI_ENABLED=false')
+identity_check = text.index('GATE4_SECRET_UPDATE_CHANGED_FUNCTION_IDENTITY_OR_SOURCE')
+version_check = text.index('GATE4_SECRET_UPDATE_VERSION_REGRESSION')
+rebaseline = text.index('cp "$RUNNER_TEMP/gate4-after-secret.json" "$RUNNER_TEMP/gate4-functions-before.json"')
+first_deploy = text.index('supabase --workdir "$release_dir" functions deploy')
+if not secret_write < identity_check < version_check < rebaseline < first_deploy:
+    raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: unsafe post-secret inventory baseline")
+for token in (
+    '{id,slug,status,verify_jwt,ezbr_sha256}',
+    '(.ezbr_sha256|test("^[a-f0-9]{64}$"))',
+    'GATE4_SOURCE_MANIFEST_MISMATCH=$fn',
+    'GATE4_FUNCTION_METADATA_MISMATCH=$fn',
+    'GATE4_UNRELATED_FUNCTION_CHANGED_AFTER=$fn',
+    'GATE4_UNRELATED_FUNCTION_FINAL_MISMATCH',
+    'GENIE_QA_GATE4_POST_SECRET_INVENTORY_VERIFIED',
+):
+    if token not in text:
+        raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: missing post-secret control: " + token)
 print("GATE4_QA_EDGE_WORKFLOW_BOUNDARIES_PASS")
