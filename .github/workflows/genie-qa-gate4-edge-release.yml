@@ -11,6 +11,12 @@ on:
         type: choice
         options: [preflight, deploy]
         default: preflight
+      lane:
+        description: Provider-independent release or separately authorized Easebuzz-enabled release
+        required: true
+        type: choice
+        options: [gate4a, gate4b]
+        default: gate4a
       expected_main_sha:
         description: Exact independently reviewed Core main SHA
         required: true
@@ -44,6 +50,7 @@ jobs:
       QA_PROJECT_REF: skhpmltfjgqitntkmclb
       EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
       RELEASE_MODE: ${{ inputs.mode }}
+      GATE4_LANE: ${{ inputs.lane }}
       CHANGE_REFERENCE: ${{ inputs.change_reference }}
       RELEASE_AUTHORIZATION: ${{ inputs.authorization }}
       CLI_VERSION: 2.117.0
@@ -60,9 +67,13 @@ jobs:
           [[ "$EXPECTED_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
           test "$RELEASE_MODE" = preflight || test "$RELEASE_MODE" = deploy
+          test "$GATE4_LANE" = gate4a || test "$GATE4_LANE" = gate4b
           [[ "$CHANGE_REFERENCE" =~ ^Core#495/Buyer#74([[:space:]/-].*)?$ ]]
           if [[ "$RELEASE_MODE" == deploy ]]; then
             test "$RELEASE_AUTHORIZATION" = AUTHORIZE-GENIE-QA-GATE4-EDGE-DEPLOY
+            if [[ "$GATE4_LANE" == gate4b ]]; then
+              [[ "$CHANGE_REFERENCE" == *"Gate-4B"* ]]
+            fi
           else
             test -z "$RELEASE_AUTHORIZATION"
           fi
@@ -145,13 +156,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/gate4-secrets-names.json"
           jq -e 'type == "array" and all(.[]; (.name|type)=="string")' \
             "$RUNNER_TEMP/gate4-secrets-names.json" >/dev/null
-          for secret in QA_EASEBUZZ_ENABLED QA_EASEBUZZ_MERCHANT_KEY QA_EASEBUZZ_SALT \
-                        QA_EASEBUZZ_FIXTURE_EMAIL QA_EASEBUZZ_FIXTURE_PHONE AI_STUDIO_MEDIA_ALLOWED_ORIGIN; do
-            jq -e --arg name "$secret" 'any(.[]; .name == $name)' \
-              "$RUNNER_TEMP/gate4-secrets-names.json" >/dev/null || {
-                echo "::error::Required QA secret name missing: $secret"; exit 1;
-              }
-          done
+          python3 -I scripts/genie-qa/gate4_secret_policy.py "$RUNNER_TEMP/gate4-secrets-names.json" "$GATE4_LANE"
           for protected_fn in msg91-otp msg91-session-bridge ai-order-parse; do
             jq -e --arg fn "$protected_fn" 'any(.[]; .slug == $fn and .status == "ACTIVE" and (.version|type)=="number")' \
               "$RUNNER_TEMP/gate4-functions-before.json" >/dev/null || {
@@ -180,6 +185,12 @@ jobs:
           for fn in buyer-login-gateway payment-provider-create-session catalogue-media-promote catalogue-ai-copy; do
             test -s "$RUNNER_TEMP/gate4-$fn-source.json"
           done
+          # Re-check provider state immediately before any mutation. Never print digests.
+          api="https://api.supabase.com/v1/projects/$QA_PROJECT_REF"
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/secrets" \
+            > "$RUNNER_TEMP/gate4-secrets-names.json"
+          python3 -I scripts/genie-qa/gate4_secret_policy.py "$RUNNER_TEMP/gate4-secrets-names.json" "$GATE4_LANE"
           # Keep the AI route inert before deploying any part of this wave.
           supabase secrets set AI_STUDIO_AI_ENABLED=false --project-ref "$QA_PROJECT_REF" --yes
           api="https://api.supabase.com/v1/projects/$QA_PROJECT_REF"
@@ -231,5 +242,10 @@ jobs:
               }
           done
           test "$(jq 'length' "$RUNNER_TEMP/gate4-functions-after.json")" -ge 4
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/secrets" \
+            > "$RUNNER_TEMP/gate4-secrets-names.json"
+          python3 -I scripts/genie-qa/gate4_secret_policy.py "$RUNNER_TEMP/gate4-secrets-names.json" "$GATE4_LANE"
           echo STUDIO_QA_INERT_FUNCTION_DEPLOYED_AND_ATTESTED
+          echo "GENIE_QA_GATE4_LANE_ATTESTED=$GATE4_LANE (source/JWT/configuration only; not a live payment certification)"
           echo 'Gate 4 QA Edge wave deployed and source/JWT attested. Existing unrelated QA functions preserved.' >> "$GITHUB_STEP_SUMMARY"

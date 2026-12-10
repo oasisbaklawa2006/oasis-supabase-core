@@ -108,3 +108,23 @@ Deno.test("oversized body is rejected without reserving payment", async () => {
   expect(result.status, 413);
   expect(requests, 2);
 });
+
+Deno.test("disabled or absent Easebuzz flag never reserves or reconciles a payment", async () => {
+  for (const [flag, credentialsConfigured] of [
+    [undefined, false], ["false", false], [undefined, true], ["false", true],
+  ] as const) {
+    let calls = 0;
+    const disabledEnv = (k: string) => k === "QA_EASEBUZZ_ENABLED" ? flag
+      : !credentialsConfigured && k.startsWith("QA_EASEBUZZ_") ? undefined : env[k];
+    const send: typeof fetch = async (target) => {
+      calls++;
+      if (String(target) === qa + "/auth/v1/user") return Response.json({ id });
+      if (String(target) === qa + "/rest/v1/rpc/qa_buyer_payment_company_v1") return Response.json(id);
+      throw new Error("disabled provider made unexpected network call");
+    };
+    expect((await handleQaPayment(request(), disabledEnv, send)).status, 503);
+    expect(calls, 2);
+    expect((await handleQaPayment(new Request(url + "/callback", { method: "POST", body: "ignored" }), disabledEnv, send)).status, 503);
+    expect(calls, 2);
+  }
+});
