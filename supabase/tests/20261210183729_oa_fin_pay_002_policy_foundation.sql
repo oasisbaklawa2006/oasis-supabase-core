@@ -1,6 +1,6 @@
 -- OA-FIN-PAY-002 additive foundation; no financial mutations or provider calls.
 BEGIN;
-SELECT plan(21);
+SELECT plan(29);
 SELECT is(public.calculate_company_advance_minor_v1(900000,'general'),300000::bigint,'9000 rounds upward to 3000');
 SELECT is(public.calculate_company_advance_minor_v1(1100000,'general'),350000::bigint,'11000 rounds upward to 3500');
 SELECT is(public.calculate_company_advance_minor_v1(500001,'zero'),0::bigint,'zero advance');
@@ -22,5 +22,13 @@ SELECT ok(NOT has_function_privilege('anon','public.publish_company_commercial_p
 SELECT ok(NOT has_function_privilege('service_role','public.publish_company_commercial_policy_v1(uuid,bigint,text,boolean,text,text,text)','EXECUTE'),'service role publication denied');
 SELECT ok(NOT (public.finance_collection_provider_capabilities_v1()->>'provider_enabled')::boolean,'provider disabled by default');
 SELECT ok(NOT (public.finance_collection_provider_capabilities_v1()->>'provider_required_for_order')::boolean,'provider not order prerequisite');
+SELECT has_table('public','wallet_withdrawal_requests','withdrawal workflow table');
+SELECT has_table('public','wallet_withdrawal_events','withdrawal audit table');
+SELECT ok(NOT has_table_privilege('authenticated','public.wallet_withdrawal_requests','INSERT'),'no direct request insert');
+SELECT ok(NOT has_table_privilege('authenticated','public.wallet_withdrawal_requests','UPDATE'),'no direct state transition');
+SELECT ok(NOT has_function_privilege('authenticated','public.request_wallet_withdrawal_v1(bigint,text,text)','EXECUTE'),'request held pending activation review');
+SELECT ok(NOT has_function_privilege('authenticated','public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text)','EXECUTE'),'payout decision held pending verification');
+SELECT ok(NOT has_function_privilege('service_role','public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text)','EXECUTE'),'no service-role payout shortcut');
+SELECT ok(has_function_privilege('authenticated','public.list_wallet_withdrawals_finance_v1(uuid)','EXECUTE'),'Finance read queue available subject to role check');
 SELECT * FROM finish();
 ROLLBACK;
