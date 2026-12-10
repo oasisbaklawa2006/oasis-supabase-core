@@ -23,6 +23,8 @@ required = (
     'rm -rf -- "$RUNNER_TEMP/gate4-candidate/supabase/functions/buyer-login-gateway"',
     'cp "$RUNNER_TEMP/gate4-inert-overlay/catalogue-ai-copy/index.ts"',
     'cp "$RUNNER_TEMP/gate4-inert-overlay/_shared/catalogueAiCopy.ts"',
+    'GENIE_QA_GATE4_FUNCTION_ATTESTED=$fn',
+    'cmp -s "$RUNNER_TEMP/gate4-stage-others-before.json" "$RUNNER_TEMP/gate4-stage-others-after.json"',
     "STUDIO_QA_REVIEWED_MAIN_BOUND",
     "STUDIO_QA_INERT_SOURCE_AND_JWT_PASS",
     "STUDIO_QA_INERT_FUNCTION_DEPLOYED_AND_ATTESTED",
@@ -46,6 +48,10 @@ for forbidden in (
     if forbidden in text:
         raise SystemExit(f"GATE4_QA_EDGE_WORKFLOW_DENIED: forbidden workflow content: {forbidden}")
 
+deploy_step = text.split("      - name: Deploy four named QA functions and attest unchanged inventory", 1)[1]
+loop = deploy_step.split("          for fn in buyer-login-gateway payment-provider-create-session catalogue-media-promote catalogue-ai-copy; do", 2)[2].split("          done", 1)[0]
+if not (loop.index('functions deploy "$fn"') < loop.index('functions download "$fn"') < loop.index('gate4-stage-others-before.json') < loop.index('GENIE_QA_GATE4_FUNCTION_ATTESTED=$fn')):
+    raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: each function must be verified before the next deployment")
 if text.index("denoland/setup-deno@") > text.index("deno test "):
     raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: Deno must be installed before validation")
 if text.count("if: inputs.mode == 'deploy'") != 1:

@@ -182,16 +182,19 @@ jobs:
           done
           # Keep the AI route inert before deploying any part of this wave.
           supabase secrets set AI_STUDIO_AI_ENABLED=false --project-ref "$QA_PROJECT_REF" --yes
-          supabase --workdir "$release_dir" functions deploy buyer-login-gateway \
-            --project-ref "$QA_PROJECT_REF" --no-verify-jwt --use-api --yes
-          supabase --workdir "$release_dir" functions deploy payment-provider-create-session \
-            --project-ref "$QA_PROJECT_REF" --no-verify-jwt --use-api --yes
-          supabase --workdir "$release_dir" functions deploy catalogue-media-promote \
-            --project-ref "$QA_PROJECT_REF" --use-api --yes
-          supabase --workdir "$release_dir" functions deploy catalogue-ai-copy \
-            --project-ref "$QA_PROJECT_REF" --use-api --yes
           api="https://api.supabase.com/v1/projects/$QA_PROJECT_REF"
+          cp "$RUNNER_TEMP/gate4-functions-before.json" "$RUNNER_TEMP/gate4-stage-before.json"
           for fn in buyer-login-gateway payment-provider-create-session catalogue-media-promote catalogue-ai-copy; do
+            # Stop the wave on any deployment, readback, JWT or inventory mismatch.
+            if [[ "$fn" == buyer-login-gateway || "$fn" == payment-provider-create-session ]]; then
+              jwt=false
+              supabase --workdir "$release_dir" functions deploy "$fn" \
+                --project-ref "$QA_PROJECT_REF" --no-verify-jwt --use-api --yes
+            else
+              jwt=true
+              supabase --workdir "$release_dir" functions deploy "$fn" \
+                --project-ref "$QA_PROJECT_REF" --use-api --yes
+            fi
             mkdir -p "$RUNNER_TEMP/gate4-readback/$fn"
             supabase --workdir "$RUNNER_TEMP/gate4-readback/$fn" functions download "$fn" \
               --project-ref "$QA_PROJECT_REF" --use-api --yes
@@ -202,14 +205,20 @@ jobs:
             curl --fail --silent --show-error --max-time 30 \
               -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions/$fn" \
               > "$RUNNER_TEMP/gate4-$fn-metadata.json"
+            jq -e --arg fn "$fn" --argjson jwt "$jwt" \
+              '.slug==$fn and .status=="ACTIVE" and .verify_jwt==$jwt and (.version|type)=="number"' \
+              "$RUNNER_TEMP/gate4-$fn-metadata.json" >/dev/null
+            curl --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions" \
+              > "$RUNNER_TEMP/gate4-functions-after.json"
+            jq -S --arg fn "$fn" '[.[]|select(.slug!=$fn)|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
+              "$RUNNER_TEMP/gate4-stage-before.json" > "$RUNNER_TEMP/gate4-stage-others-before.json"
+            jq -S --arg fn "$fn" '[.[]|select(.slug!=$fn)|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
+              "$RUNNER_TEMP/gate4-functions-after.json" > "$RUNNER_TEMP/gate4-stage-others-after.json"
+            cmp -s "$RUNNER_TEMP/gate4-stage-others-before.json" "$RUNNER_TEMP/gate4-stage-others-after.json"
+            cp "$RUNNER_TEMP/gate4-functions-after.json" "$RUNNER_TEMP/gate4-stage-before.json"
+            echo "GENIE_QA_GATE4_FUNCTION_ATTESTED=$fn"
           done
-          jq -e '.slug=="buyer-login-gateway" and .status=="ACTIVE" and .verify_jwt==false' "$RUNNER_TEMP/gate4-buyer-login-gateway-metadata.json" >/dev/null
-          jq -e '.slug=="payment-provider-create-session" and .status=="ACTIVE" and .verify_jwt==false' "$RUNNER_TEMP/gate4-payment-provider-create-session-metadata.json" >/dev/null
-          jq -e '.slug=="catalogue-media-promote" and .status=="ACTIVE" and .verify_jwt==true' "$RUNNER_TEMP/gate4-catalogue-media-promote-metadata.json" >/dev/null
-          jq -e '.slug=="catalogue-ai-copy" and .status=="ACTIVE" and .verify_jwt==true' "$RUNNER_TEMP/gate4-catalogue-ai-copy-metadata.json" >/dev/null
-          curl --fail --silent --show-error --max-time 30 \
-            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions" \
-            > "$RUNNER_TEMP/gate4-functions-after.json"
           jq -S '[.[]|select(.slug!="buyer-login-gateway" and .slug!="payment-provider-create-session" and .slug!="catalogue-media-promote" and .slug!="catalogue-ai-copy")|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
             "$RUNNER_TEMP/gate4-functions-before.json" > "$RUNNER_TEMP/gate4-unrelated-before.json"
           jq -S '[.[]|select(.slug!="buyer-login-gateway" and .slug!="payment-provider-create-session" and .slug!="catalogue-media-promote" and .slug!="catalogue-ai-copy")|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
