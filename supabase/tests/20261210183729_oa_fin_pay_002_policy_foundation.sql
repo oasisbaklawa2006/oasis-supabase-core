@@ -27,7 +27,7 @@ SELECT has_table('public','wallet_withdrawal_requests','withdrawal workflow tabl
 SELECT has_table('public','wallet_withdrawal_events','withdrawal audit table');
 SELECT ok(NOT has_table_privilege('authenticated','public.wallet_withdrawal_requests','INSERT'),'no direct request insert');
 SELECT ok(NOT has_table_privilege('authenticated','public.wallet_withdrawal_requests','UPDATE'),'no direct state transition');
-SELECT ok(NOT has_function_privilege('authenticated','public.request_wallet_withdrawal_v1(bigint,text,text)','EXECUTE'),'request held pending activation review');
+SELECT ok(NOT has_function_privilege('authenticated','public.request_wallet_withdrawal_v1(bigint,uuid,text)','EXECUTE'),'request held pending activation review');
 SELECT ok(NOT has_function_privilege('authenticated','public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text)','EXECUTE'),'payout decision held pending verification');
 SELECT ok(NOT has_function_privilege('service_role','public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text)','EXECUTE'),'no service-role payout shortcut');
 SELECT ok(has_function_privilege('authenticated','public.list_wallet_withdrawals_finance_v1(uuid)','EXECUTE'),'Finance read queue available subject to role check');
