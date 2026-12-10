@@ -1092,3 +1092,55 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.list_offline_collection_finance_v1(uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.list_offline_collection_finance_v1(uuid) TO authenticated;
+
+-- Repayment review projection: credit grants fund clearance but are not cash.
+-- Do not use the legacy AR ageing projection (which subtracts approved credit)
+-- as the zero-overdue authority. Due-date reconciliation, actual adjustments,
+-- historic receipt mapping and reservation authority must be certified first.
+CREATE FUNCTION public.get_company_repayment_review_v1(p_company_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,auth
+AS $$
+DECLARE v_role text; v_rows jsonb; v_company public.companies%ROWTYPE;
+BEGIN
+ v_role:=public.assert_credit_actor_v1(auth.uid(),'SHORT_TERM');
+ IF v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','FINANCE_EXEC','ADMIN','SUPER_ADMIN','OWNER') THEN
+   RAISE EXCEPTION 'REPAYMENT_REVIEW_FINANCE_REQUIRED' USING ERRCODE='42501';
+ END IF;
+ SELECT * INTO v_company FROM public.companies WHERE id=p_company_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'REPAYMENT_REVIEW_COMPANY_NOT_FOUND' USING ERRCODE='P0002'; END IF;
+ SELECT coalesce(jsonb_agg(jsonb_build_object(
+   'invoice_id',q.id,'order_id',q.order_id,'invoice_number',q.invoice_number,'invoice_date',q.invoice_date,'currency',q.currency,
+   'gross_minor',round(q.gross_total*100)::bigint,'cash_verified_minor',round(q.cash_verified*100)::bigint,
+   'wallet_applied_minor',round(q.wallet_applied*100)::bigint,'approved_credit_minor',round(q.approved_credit*100)::bigint,
+   'unpaid_before_adjustments_minor',round(greatest(0,q.gross_total-q.cash_verified-q.wallet_applied)*100)::bigint,
+   'adjustment_count',q.adjustment_count,'ambiguous_invoice_binding',q.ambiguous_invoice_binding,
+   'due_date_confirmed',false
+ ) ORDER BY q.invoice_date,q.id),'[]'::jsonb) INTO v_rows
+ FROM (
+   SELECT fi.*,
+    coalesce((SELECT sum(p.verified_amount) FROM public.order_payments p
+      WHERE p.company_id=fi.company_id AND p.order_id=fi.order_id AND p.proforma_invoice_id=fi.proforma_invoice_id
+        AND p.commercial_version_id=fi.commercial_version_id AND p.currency=fi.currency
+        AND p.status='verified' AND coalesce(p.reversal_status,'none')='none'),0) AS cash_verified,
+    coalesce((SELECT sum(w.amount) FROM public.wallet_transactions w
+      WHERE w.company_id=fi.company_id AND w.order_id=fi.order_id AND w.proforma_invoice_id=fi.proforma_invoice_id
+        AND w.commercial_version_id=fi.commercial_version_id AND w.currency=fi.currency AND w.direction='debit'
+        AND NOT EXISTS(SELECT 1 FROM public.wallet_transactions rr WHERE rr.reversal_of_id=w.id)),0) AS wallet_applied,
+    CASE WHEN fi.currency='INR' THEN coalesce((SELECT sum(cr.requested_amount) FROM public.credit_requests cr
+      WHERE cr.company_id=fi.company_id AND cr.order_id=fi.order_id AND cr.proforma_invoice_id=fi.proforma_invoice_id
+        AND cr.commercial_version_id=fi.commercial_version_id AND cr.status='approved'
+        AND (cr.expires_at IS NULL OR cr.expires_at>statement_timestamp())),0) ELSE 0 END AS approved_credit,
+    (SELECT count(*) FROM public.commercial_adjustments a WHERE a.final_invoice_id=fi.id) AS adjustment_count,
+    EXISTS(SELECT 1 FROM public.final_invoices f2 WHERE f2.id<>fi.id AND f2.proforma_invoice_id=fi.proforma_invoice_id
+      AND f2.status='ISSUED') AS ambiguous_invoice_binding
+   FROM public.final_invoices fi WHERE fi.company_id=p_company_id AND fi.status='ISSUED'
+   ORDER BY fi.invoice_date DESC,fi.id LIMIT 100
+ ) q;
+ RETURN jsonb_build_object('contract','OA-FIN-PAY-002','company_id',p_company_id,
+   'credit_is_repayment',false,'auto_credit_authorization_ready',false,'review_only',true,
+   'truncated', (SELECT count(*)>100 FROM public.final_invoices fi WHERE fi.company_id=p_company_id AND fi.status='ISSUED'),
+   'rows',v_rows,'facts_as_of',statement_timestamp());
+END;
+$$;
+REVOKE ALL ON FUNCTION public.get_company_repayment_review_v1(uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.get_company_repayment_review_v1(uuid) TO authenticated;
