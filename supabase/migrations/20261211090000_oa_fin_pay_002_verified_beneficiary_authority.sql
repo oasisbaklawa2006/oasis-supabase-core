@@ -273,7 +273,7 @@ BEGIN
   IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','ADMIN','SUPER_ADMIN','OWNER') THEN
     RAISE EXCEPTION 'WALLET_WITHDRAWAL_APPROVER_REQUIRED' USING ERRCODE = '42501';
   END IF;
-  IF p_action IS NULL OR p_action NOT IN ('reserve','reject','authorize_payout','confirm_paid','confirm_failed')
+  IF p_action IS NULL OR p_action NOT IN ('reserve','reject','authorize_payout','confirm_paid','confirm_failed','cancel')
      OR p_reason IS NULL OR length(btrim(p_reason)) NOT BETWEEN 1 AND 512
      OR p_evidence_reference IS NULL OR length(btrim(p_evidence_reference)) NOT BETWEEN 1 AND 256
      OR p_event_key IS NULL OR p_event_key !~ '^[A-Za-z0-9._-]{16,128}$'
@@ -311,6 +311,15 @@ BEGIN
       'wallet-withdrawal:' || p_request_id::text, 'withdrawal-reserve:' || p_request_id::text, v_actor);
     UPDATE public.wallet_withdrawal_requests SET reserve_entry_id = v_entry, approved_by = v_actor, status = 'reserved' WHERE id = p_request_id;
     v_next := 'reserved';
+  ELSIF p_action = 'cancel' AND v_row.status = 'reserved' THEN
+    -- Finance learns before any payout is authorized that the withdrawal must not proceed (for example the account has
+    -- closed). The reservation is released exactly once; this is not a payout authorization and not a bank outcome.
+    SELECT entry_id INTO STRICT v_entry FROM public.record_wallet_entry_v1(
+      v_company, 'credit', v_row.amount_minor::numeric / 100, 'INR', NULL, NULL, NULL,
+      'WALLET_WITHDRAWAL_RELEASE', p_request_id::text, 'Withdrawal cancelled before payout; reservation released',
+      'wallet-withdrawal:' || p_request_id::text, 'withdrawal-cancel:' || p_request_id::text, v_actor);
+    UPDATE public.wallet_withdrawal_requests SET release_entry_id = v_entry, status = 'cancelled' WHERE id = p_request_id;
+    v_next := 'cancelled';
   ELSIF p_action = 'authorize_payout' AND v_row.status = 'reserved' THEN
     IF v_row.approved_by = v_actor THEN RAISE EXCEPTION 'WALLET_WITHDRAWAL_INDEPENDENT_PAYOUT_REQUIRED' USING ERRCODE = '42501'; END IF;
     UPDATE public.wallet_withdrawal_requests SET payout_authorized_by = v_actor, status = 'payout_pending' WHERE id = p_request_id;
@@ -338,3 +347,24 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Finance needs the exact beneficiary a withdrawal is bound to: two verified accounts can share holder, bank and last four
+-- digits, so the masked descriptor is for display only. Versioned beside v1, which keeps its shape.
+CREATE FUNCTION public.list_wallet_withdrawals_finance_v2(p_company_id uuid)
+RETURNS TABLE(request_id uuid, amount_minor bigint, status text, requested_at timestamptz, destination_reference text,
+              beneficiary_id uuid, beneficiary_proof_reference text)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, auth
+AS $$
+DECLARE v_actor uuid := auth.uid(); v_role text;
+BEGIN
+  v_role := public.assert_credit_actor_v1(v_actor, 'SHORT_TERM');
+  IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','FINANCE_EXEC','ADMIN','SUPER_ADMIN','OWNER') THEN
+    RAISE EXCEPTION 'WALLET_WITHDRAWAL_FINANCE_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY SELECT w.id, w.amount_minor, w.status, w.requested_at, w.destination_reference, w.beneficiary_id, b.proof_reference
+    FROM public.wallet_withdrawal_requests w LEFT JOIN public.company_verified_beneficiaries b ON b.id = w.beneficiary_id
+   WHERE w.company_id = p_company_id ORDER BY w.requested_at DESC, w.id LIMIT 100;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.list_wallet_withdrawals_finance_v2(uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.list_wallet_withdrawals_finance_v2(uuid) TO authenticated;

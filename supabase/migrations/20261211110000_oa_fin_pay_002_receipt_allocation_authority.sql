@@ -92,6 +92,7 @@ DECLARE
   v_order public.orders%rowtype;
   v_verified numeric;
   v_moved numeric;
+  v_wallet_variance numeric;
   v_rows jsonb;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'ORDER_PAYMENT_AUTHENTICATION_REQUIRED' USING ERRCODE = '42501'; END IF;
@@ -108,7 +109,8 @@ BEGIN
    WHERE proforma_invoice_id = v_pi.id AND status = 'verified';
   SELECT coalesce(sum(vc.amount_minor), 0)::numeric / 100 INTO v_moved
     FROM public.final_invoice_variance_credits vc WHERE vc.proforma_invoice_id = v_pi.id;
-  v_verified := greatest(0, v_verified - v_moved);
+  v_wallet_variance := public.invoice_variance_from_wallet_v1(v_verified, 0, v_moved);
+  v_verified := public.invoice_cash_coverage_net_v1(v_verified, 0, v_moved);
   SELECT coalesce(jsonb_agg(jsonb_build_object(
     'payment_id', p.id, 'status', p.status, 'payment_type', p.payment_type,
     'submitted_amount', p.amount, 'verified_amount', p.verified_amount,
@@ -126,6 +128,7 @@ BEGIN
     'commercial_value', (v_pi.frozen_commercial_snapshot ->> 'sales_order_value')::numeric,
     'verified_total', v_verified,
     'variance_moved_to_wallet', v_moved,
+    'variance_moved_from_wallet', v_wallet_variance,
     'remaining_commercial_amount', greatest(0,
       coalesce((v_pi.frozen_commercial_snapshot ->> 'sales_order_value')::numeric, 0) - v_verified),
     'payments', v_rows,
@@ -133,6 +136,24 @@ BEGIN
   );
 END;
 $$;
+
+-- Coverage arithmetic shared by every reader and writer. Reversed receipts reduce verified cash only. Variance already
+-- moved to wallet is taken from verified cash first and, when cash cannot carry it, from applied wallet, so a variance
+-- credit is netted out of effective coverage exactly once whichever funded the invoice (bank, wallet or both).
+CREATE FUNCTION public.invoice_cash_coverage_net_v1(p_cash numeric, p_reversed numeric, p_moved numeric)
+RETURNS numeric LANGUAGE sql IMMUTABLE SET search_path = pg_catalog
+AS $$ SELECT greatest(0, greatest(0, coalesce(p_cash, 0) - coalesce(p_reversed, 0)) - coalesce(p_moved, 0)); $$;
+REVOKE ALL ON FUNCTION public.invoice_cash_coverage_net_v1(numeric, numeric, numeric) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public.invoice_variance_from_wallet_v1(p_cash numeric, p_reversed numeric, p_moved numeric)
+RETURNS numeric LANGUAGE sql IMMUTABLE SET search_path = pg_catalog
+AS $$ SELECT greatest(0, coalesce(p_moved, 0) - greatest(0, coalesce(p_cash, 0) - coalesce(p_reversed, 0))); $$;
+REVOKE ALL ON FUNCTION public.invoice_variance_from_wallet_v1(numeric, numeric, numeric) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public.invoice_wallet_coverage_net_v1(p_cash numeric, p_reversed numeric, p_moved numeric, p_wallet numeric)
+RETURNS numeric LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public
+AS $$ SELECT greatest(0, coalesce(p_wallet, 0) - public.invoice_variance_from_wallet_v1(p_cash, p_reversed, p_moved)); $$;
+REVOKE ALL ON FUNCTION public.invoice_wallet_coverage_net_v1(numeric, numeric, numeric, numeric) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Open balance of one proforma invoice in paise: the final gross total when a final invoice is issued, otherwise the
 -- frozen commercial value, less verified coverage (net of variance moved to wallet) and wallet already applied to it.
@@ -155,7 +176,8 @@ BEGIN
   SELECT coalesce(sum(amount), 0) INTO v_wallet FROM public.wallet_transactions
    WHERE order_id = v_pi.order_id AND proforma_invoice_id = p_pi_id
      AND commercial_version_id = v_pi.commercial_version_id AND direction = 'debit';
-  RETURN greatest(0, round((v_target - greatest(0, v_verified - v_moved) - v_wallet) * 100))::bigint;
+  RETURN greatest(0, round((v_target - public.invoice_cash_coverage_net_v1(v_verified, 0, v_moved)
+    - public.invoice_wallet_coverage_net_v1(v_verified, 0, v_moved, v_wallet)) * 100))::bigint;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.get_pi_open_balance_minor_v1(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -222,11 +244,13 @@ BEGIN
     END IF;
     RETURN public.finance_receipt_result_v1(v_existing.id, true);
   END IF;
-  -- Each original bank receipt is recognised once, across every rail that carries a bank reference.
+  -- Each original bank receipt is recognised once, across every rail that carries a bank reference, whether the
+  -- payment recorded it as its proof reference or as its Finance-verified bank reference.
   IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE r.bank_reference_key = v_key)
      OR EXISTS (SELECT 1 FROM public.order_payments p
                  WHERE coalesce(p.status, '') <> 'rejected'
-                   AND (lower(btrim(p.reference_no)) = v_key OR starts_with(lower(btrim(p.reference_no)), v_key || '#'))) THEN
+                   AND (lower(btrim(p.reference_no)) = v_key OR starts_with(lower(btrim(p.reference_no)), v_key || '#')
+                        OR lower(btrim(p.verified_reference)) = v_key OR starts_with(lower(btrim(p.verified_reference)), v_key || '#'))) THEN
     RAISE EXCEPTION 'FINANCE_RECEIPT_DUPLICATE_REFERENCE' USING ERRCODE = '23505';
   END IF;
   -- Customer-selected invoices first, then oldest first; ties break on id. Rows are locked in that same order.
@@ -251,9 +275,9 @@ BEGIN
     SELECT r.payment_id INTO v_pay FROM public.record_order_payment_proof_v1(
       v_pi.order_id, v_pi.pi_id, v_pi.commercial_version_id, v_type, v_apply::numeric / 100, 'INR', 'BANK_TRANSFER',
       v_ref || '#' || v_line::text, NULL, v_proof || '#' || v_line::text, 'BANK_RECEIPT', v_receipt_id::text,
-      v_corr, p_idempotency_key || ':R' || v_line::text) r;
+      v_corr, v_receipt_id::text || ':R' || v_line::text) r;
     PERFORM public.verify_order_payment_v1(v_pay, v_apply::numeric / 100, v_ref || '#' || v_line::text, v_ver,
-      'Finance-posted verified bank receipt', v_corr, p_idempotency_key || ':V' || v_line::text);
+      'Finance-posted verified bank receipt', v_corr, v_receipt_id::text || ':V' || v_line::text);
     v_lines := v_lines || jsonb_build_object('line_no', v_line, 'order_id', v_pi.order_id, 'pi_id', v_pi.pi_id,
       'payment_id', v_pay, 'allocated_minor', v_apply, 'basis', CASE WHEN v_is_selected THEN 'selected' ELSE 'fifo' END);
     v_remaining := v_remaining - v_apply;
@@ -316,7 +340,8 @@ BEGIN
   SELECT coalesce(sum(amount), 0) INTO v_wallet FROM public.wallet_transactions
    WHERE order_id = v_invoice.order_id AND proforma_invoice_id = v_invoice.proforma_invoice_id
      AND commercial_version_id = v_invoice.commercial_version_id AND direction = 'debit';
-  v_surplus := round((greatest(0, v_verified - v_moved) + v_wallet - v_invoice.gross_total) * 100)::bigint;
+  v_surplus := round((public.invoice_cash_coverage_net_v1(v_verified, 0, v_moved)
+    + public.invoice_wallet_coverage_net_v1(v_verified, 0, v_moved, v_wallet) - v_invoice.gross_total) * 100)::bigint;
   IF v_surplus <= 0 THEN RAISE EXCEPTION 'FINAL_INVOICE_NO_VARIANCE' USING ERRCODE = '55000'; END IF;
   SELECT w.entry_id INTO STRICT v_entry FROM public.record_wallet_entry_v1(
     v_invoice.company_id, 'credit', v_surplus::numeric / 100, 'INR', NULL, NULL, NULL,

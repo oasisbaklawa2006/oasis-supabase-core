@@ -70,6 +70,8 @@ CREATE TABLE public.credit_exposure_reservations (
   request_key text NOT NULL CHECK (request_key ~ '^[A-Za-z0-9._-]{16,128}$'),
   reserved_by uuid NOT NULL REFERENCES auth.users(id),
   reserved_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  -- The approved credit this reservation rests on can lapse. NULL means the underlying approval never expires.
+  expires_at timestamptz,
   closed_by uuid REFERENCES auth.users(id),
   closed_at timestamptz,
   close_reason text,
@@ -89,7 +91,8 @@ BEGIN
   IF NEW.id IS DISTINCT FROM OLD.id OR NEW.company_id IS DISTINCT FROM OLD.company_id OR NEW.final_invoice_id IS DISTINCT FROM OLD.final_invoice_id
      OR NEW.order_id IS DISTINCT FROM OLD.order_id OR NEW.amount_minor IS DISTINCT FROM OLD.amount_minor
      OR NEW.exception_id IS DISTINCT FROM OLD.exception_id OR NEW.request_key IS DISTINCT FROM OLD.request_key
-     OR NEW.reserved_by IS DISTINCT FROM OLD.reserved_by OR NEW.reserved_at IS DISTINCT FROM OLD.reserved_at THEN
+     OR NEW.reserved_by IS DISTINCT FROM OLD.reserved_by OR NEW.reserved_at IS DISTINCT FROM OLD.reserved_at
+     OR NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
     RAISE EXCEPTION 'CREDIT_RESERVATION_IDENTITY_IMMUTABLE' USING ERRCODE = '55000';
   END IF;
   IF NOT (OLD.state = 'active' AND NEW.state IN ('converted','released')) THEN
@@ -123,10 +126,27 @@ BEGIN
    WHERE w.company_id = v_fi.company_id AND w.order_id = v_fi.order_id AND w.proforma_invoice_id = v_fi.proforma_invoice_id
      AND w.commercial_version_id = v_fi.commercial_version_id AND w.currency = v_fi.currency AND w.direction = 'debit'
      AND NOT EXISTS (SELECT 1 FROM public.wallet_transactions rr WHERE rr.reversal_of_id = w.id);
-  RETURN greatest(0, round((v_fi.gross_total - greatest(0, v_cash - v_reversed - v_moved) - v_wallet) * 100))::bigint;
+  RETURN greatest(0, round((v_fi.gross_total - public.invoice_cash_coverage_net_v1(v_cash, v_reversed, v_moved)
+    - public.invoice_wallet_coverage_net_v1(v_cash, v_reversed, v_moved, v_wallet)) * 100))::bigint;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.final_invoice_unpaid_receivable_minor_v1(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- An order's receivable counts as utilized exposure once it has physically dispatched (durable dispatch proof, which a
+-- later change of clearance cannot undo) or while its latest dispatch clearance is GRANTED (a clearance commitment
+-- before release, which returns capacity when revoked unused).
+CREATE FUNCTION public.credit_invoice_counts_as_utilized_v1(p_order_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public
+AS $$
+  SELECT EXISTS (SELECT 1 FROM public.dispatch_proof_packets d WHERE d.order_id = p_order_id)
+      OR EXISTS (
+        SELECT 1 FROM public.finance_clearance_events e
+         WHERE e.order_id = p_order_id AND e.clearance_type = 'DISPATCH' AND e.decision = 'GRANTED'
+           AND NOT EXISTS (SELECT 1 FROM public.finance_clearance_events e2
+                            WHERE e2.order_id = e.order_id AND e2.clearance_type = 'DISPATCH'
+                              AND (e2.created_at, e2.id) > (e.created_at, e.id)));
+$$;
+REVOKE ALL ON FUNCTION public.credit_invoice_counts_as_utilized_v1(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Company-level facts. Internal: callers hold the company lock when they act on it.
 CREATE FUNCTION public.credit_exposure_company_v1(p_company_id uuid)
@@ -141,13 +161,8 @@ BEGIN
      AND (cr.expires_at IS NULL OR cr.expires_at > statement_timestamp());
   FOR r IN SELECT fi.id, fi.order_id FROM public.final_invoices fi WHERE fi.company_id = p_company_id AND fi.status = 'ISSUED'
   LOOP
-    -- Exposure that has actually left the building: the latest dispatch clearance for the order is GRANTED.
-    CONTINUE WHEN NOT EXISTS (
-      SELECT 1 FROM public.finance_clearance_events e
-       WHERE e.order_id = r.order_id AND e.clearance_type = 'DISPATCH' AND e.decision = 'GRANTED'
-         AND NOT EXISTS (SELECT 1 FROM public.finance_clearance_events e2
-                          WHERE e2.order_id = e.order_id AND e2.clearance_type = 'DISPATCH'
-                            AND (e2.created_at, e2.id) > (e.created_at, e.id)));
+    -- Exposure that has left the building or is committed by a live clearance; see credit_invoice_counts_as_utilized_v1.
+    CONTINUE WHEN NOT public.credit_invoice_counts_as_utilized_v1(r.order_id);
     v_unpaid := public.final_invoice_unpaid_receivable_minor_v1(r.id);
     CONTINUE WHEN v_unpaid <= 0;
     v_unpaid_dispatched := v_unpaid_dispatched + v_unpaid;
@@ -156,6 +171,7 @@ BEGIN
   END LOOP;
   FOR r IN SELECT x.final_invoice_id, x.amount_minor FROM public.credit_exposure_reservations x
             WHERE x.company_id = p_company_id AND x.state = 'active'
+              AND (x.expires_at IS NULL OR x.expires_at > statement_timestamp())
   LOOP
     v_reserved := v_reserved + least(r.amount_minor, public.final_invoice_unpaid_receivable_minor_v1(r.final_invoice_id));
   END LOOP;
@@ -173,6 +189,7 @@ RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_cata
 AS $$
 DECLARE
   v_fi public.final_invoices%ROWTYPE; v_enabled boolean; v_unpaid bigint; v_credit bigint; v_due date; v_res public.credit_exposure_reservations%ROWTYPE;
+  v_credit_expires timestamptz;
 BEGIN
   SELECT * INTO v_fi FROM public.final_invoices WHERE id = p_final_invoice_id AND status = 'ISSUED';
   IF NOT FOUND THEN RAISE EXCEPTION 'FINAL_INVOICE_NOT_FOUND' USING ERRCODE = 'P0001'; END IF;
@@ -183,10 +200,18 @@ BEGIN
    WHERE cr.company_id = v_fi.company_id AND cr.order_id = v_fi.order_id AND cr.proforma_invoice_id = v_fi.proforma_invoice_id
      AND cr.commercial_version_id = v_fi.commercial_version_id AND cr.status = 'approved'
      AND (cr.expires_at IS NULL OR cr.expires_at > statement_timestamp());
+  -- The reservation lapses with the earliest approval it rests on; it never lapses if any approval has no expiry.
+  SELECT CASE WHEN count(*) FILTER (WHERE cr.expires_at IS NULL) > 0 THEN NULL ELSE min(cr.expires_at) END INTO v_credit_expires
+    FROM public.credit_requests cr
+   WHERE cr.company_id = v_fi.company_id AND cr.order_id = v_fi.order_id AND cr.proforma_invoice_id = v_fi.proforma_invoice_id
+     AND cr.commercial_version_id = v_fi.commercial_version_id AND cr.status = 'approved'
+     AND (cr.expires_at IS NULL OR cr.expires_at > statement_timestamp());
   SELECT d.due_date INTO v_due FROM public.final_invoice_due_dates d WHERE d.final_invoice_id = p_final_invoice_id ORDER BY d.version DESC LIMIT 1;
-  SELECT * INTO v_res FROM public.credit_exposure_reservations WHERE final_invoice_id = p_final_invoice_id AND state = 'active';
+  SELECT * INTO v_res FROM public.credit_exposure_reservations WHERE final_invoice_id = p_final_invoice_id AND state = 'active'
+     AND (expires_at IS NULL OR expires_at > statement_timestamp());
   RETURN jsonb_build_object('credit_gate_enabled', v_enabled, 'credit_is_repayment', false,
     'unpaid_receivable_minor', v_unpaid, 'approved_credit_minor', v_credit, 'credit_covered_minor', least(v_unpaid, v_credit),
+    'credit_expires_at', v_credit_expires, 'invoice_counts_as_utilized', public.credit_invoice_counts_as_utilized_v1(v_fi.order_id),
     'due_date', v_due, 'due_date_confirmed', v_due IS NOT NULL,
     'active_reservation_minor', coalesce(v_res.amount_minor, 0), 'active_reservation_exception', v_res.exception_id IS NOT NULL)
     || CASE WHEN v_enabled THEN public.credit_exposure_company_v1(v_fi.company_id) ELSE '{}'::jsonb END;
@@ -202,6 +227,7 @@ CREATE FUNCTION public.set_final_invoice_due_date_v1(
 AS $$
 DECLARE
   v_actor uuid := auth.uid(); v_role text; v_fi public.final_invoices%ROWTYPE; v_prior public.final_invoice_due_dates%ROWTYPE; v_version integer;
+  v_latest public.final_invoice_due_dates%ROWTYPE;
 BEGIN
   v_role := public.assert_credit_actor_v1(v_actor, 'SHORT_TERM');
   IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','ADMIN','SUPER_ADMIN','OWNER') THEN
@@ -230,6 +256,13 @@ BEGIN
     END IF;
     RETURN jsonb_build_object('final_invoice_id', p_final_invoice_id, 'version', v_prior.version, 'due_date', v_prior.due_date, 'already_applied', true);
   END IF;
+  -- Moving a due date later can take an overdue invoice out of the credit block, so only an approver other than the one
+  -- who set the date it replaces may extend it. NOTE: no sanctioned credit-term source exists in the schema yet, so
+  -- the first version cannot be bound to a sanctioned term here; that binding is an activation prerequisite.
+  SELECT * INTO v_latest FROM public.final_invoice_due_dates WHERE final_invoice_id = p_final_invoice_id ORDER BY version DESC LIMIT 1;
+  IF FOUND AND p_due_date > v_latest.due_date AND v_latest.set_by = v_actor THEN
+    RAISE EXCEPTION 'FINAL_INVOICE_DUE_DATE_EXTENSION_INDEPENDENT_APPROVER_REQUIRED' USING ERRCODE = '42501';
+  END IF;
   SELECT coalesce(max(version), 0) + 1 INTO v_version FROM public.final_invoice_due_dates WHERE final_invoice_id = p_final_invoice_id;
   INSERT INTO public.final_invoice_due_dates(final_invoice_id, version, company_id, due_date, basis, credit_days, reason, evidence_reference, set_by, request_key)
   VALUES (p_final_invoice_id, v_version, v_fi.company_id, p_due_date, p_basis, p_credit_days, btrim(p_reason), btrim(p_evidence_reference), v_actor, p_idempotency_key);
@@ -248,6 +281,7 @@ AS $$
 DECLARE
   v_actor uuid := auth.uid(); v_role text; v_fi public.final_invoices%ROWTYPE; v_prior public.credit_exposure_reservations%ROWTYPE;
   v_exposure jsonb; v_covered bigint; v_blocking integer; v_exception uuid; v_id uuid; v_reason text := nullif(btrim(p_overdue_exception_reason), '');
+  v_expires timestamptz;
 BEGIN
   v_role := public.assert_credit_actor_v1(v_actor, 'SHORT_TERM');
   IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','ADMIN','SUPER_ADMIN','OWNER') THEN
@@ -269,12 +303,24 @@ BEGIN
     END IF;
     RETURN jsonb_build_object('reservation_id', v_prior.id, 'amount_minor', v_prior.amount_minor, 'state', v_prior.state, 'already_applied', true);
   END IF;
+  -- A reservation whose approval has lapsed cannot fund clearance, so it is closed (audit row kept) before it can block
+  -- this or any other reservation for the company.
+  UPDATE public.credit_exposure_reservations
+     SET state = 'released', closed_by = v_actor, closed_at = statement_timestamp(),
+         close_reason = 'Expired with the credit approval it was reserved against'
+   WHERE company_id = v_fi.company_id AND state = 'active' AND expires_at IS NOT NULL AND expires_at <= statement_timestamp();
   IF EXISTS (SELECT 1 FROM public.credit_exposure_reservations WHERE final_invoice_id = p_final_invoice_id AND state = 'active') THEN
     RAISE EXCEPTION 'CREDIT_RESERVATION_ALREADY_ACTIVE' USING ERRCODE = '55000';
   END IF;
   v_exposure := public.credit_exposure_company_v1(v_fi.company_id) || public.credit_exposure_for_invoice_v1(p_final_invoice_id);
+  v_expires := nullif(v_exposure ->> 'credit_expires_at', '')::timestamptz;
   v_covered := (v_exposure ->> 'credit_covered_minor')::bigint;
   IF v_covered <= 0 THEN RAISE EXCEPTION 'CREDIT_RESERVATION_NOT_REQUIRED' USING ERRCODE = '55000'; END IF;
+  -- An invoice already counted as utilized (dispatched, or under a live clearance) is charged through its receivable;
+  -- reserving it as well would charge the same credit twice.
+  IF public.credit_invoice_counts_as_utilized_v1(v_fi.order_id) THEN
+    RAISE EXCEPTION 'CREDIT_RESERVATION_INVOICE_ALREADY_UTILIZED' USING ERRCODE = '55000';
+  END IF;
   IF (v_exposure ->> 'sanctioned_limit_minor')::bigint <= 0 THEN RAISE EXCEPTION 'CREDIT_NOT_SANCTIONED' USING ERRCODE = '55000'; END IF;
   IF (v_exposure ->> 'headroom_minor')::bigint < v_covered THEN RAISE EXCEPTION 'CREDIT_LIMIT_EXCEEDED' USING ERRCODE = '55000'; END IF;
   v_blocking := (v_exposure ->> 'company_overdue_count')::integer + (v_exposure ->> 'company_unconfirmed_due_dates')::integer;
@@ -284,10 +330,11 @@ BEGIN
     VALUES (v_fi.company_id, p_final_invoice_id, 'overdue_override', v_reason, btrim(p_evidence_reference), v_actor, v_role, v_exposure)
     RETURNING id INTO v_exception;
   END IF;
-  INSERT INTO public.credit_exposure_reservations(company_id, final_invoice_id, order_id, amount_minor, exception_id, evidence_reference, request_key, reserved_by)
-  VALUES (v_fi.company_id, p_final_invoice_id, v_fi.order_id, v_covered, v_exception, btrim(p_evidence_reference), p_idempotency_key, v_actor)
+  INSERT INTO public.credit_exposure_reservations(company_id, final_invoice_id, order_id, amount_minor, exception_id, evidence_reference, request_key, reserved_by, expires_at)
+  VALUES (v_fi.company_id, p_final_invoice_id, v_fi.order_id, v_covered, v_exception, btrim(p_evidence_reference), p_idempotency_key, v_actor, v_expires)
   RETURNING id INTO v_id;
-  RETURN jsonb_build_object('reservation_id', v_id, 'amount_minor', v_covered, 'state', 'active', 'exception_id', v_exception, 'already_applied', false);
+  RETURN jsonb_build_object('reservation_id', v_id, 'amount_minor', v_covered, 'state', 'active', 'exception_id', v_exception,
+    'expires_at', v_expires, 'already_applied', false);
 END;
 $$;
 REVOKE ALL ON FUNCTION public.reserve_credit_exposure_v1(uuid,text,text,text) FROM PUBLIC, anon, authenticated, service_role;
@@ -331,7 +378,8 @@ BEGIN
   RETURN jsonb_build_object('gate_enabled', coalesce((SELECT enabled FROM public.finance_credit_exposure_rollout WHERE singleton), false),
     'credit_is_repayment', false, 'exposure', public.credit_exposure_company_v1(p_company_id),
     'reservations', coalesce((SELECT jsonb_agg(jsonb_build_object('reservation_id', x.id, 'final_invoice_id', x.final_invoice_id,
-        'amount_minor', x.amount_minor, 'state', x.state, 'has_exception', x.exception_id IS NOT NULL, 'reserved_at', x.reserved_at)
+        'amount_minor', x.amount_minor, 'state', x.state, 'has_exception', x.exception_id IS NOT NULL, 'reserved_at', x.reserved_at,
+        'expires_at', x.expires_at)
         ORDER BY x.reserved_at DESC, x.id) FROM (SELECT * FROM public.credit_exposure_reservations WHERE company_id = p_company_id
         ORDER BY reserved_at DESC, id LIMIT 50) x), '[]'::jsonb));
 END;
@@ -354,6 +402,8 @@ BEGIN
   SELECT coalesce(sum(amount),0) INTO v_wallet FROM public.wallet_transactions
    WHERE order_id=v_invoice.order_id AND proforma_invoice_id=v_invoice.proforma_invoice_id
      AND commercial_version_id=v_invoice.commercial_version_id AND direction='debit';
+  -- Variance already credited back to wallet that verified cash could not carry came out of applied wallet.
+  v_wallet:=greatest(0,v_wallet-coalesce((v_payment->>'variance_moved_from_wallet')::numeric,0));
   SELECT coalesce(sum(requested_amount),0) INTO v_credit FROM public.credit_requests
    WHERE order_id=v_invoice.order_id AND proforma_invoice_id=v_invoice.proforma_invoice_id
      AND commercial_version_id=v_invoice.commercial_version_id AND status='approved'
@@ -420,7 +470,12 @@ BEGIN
   v_operation:=CASE v_decision WHEN 'GRANTED' THEN 'GRANT_DISPATCH' WHEN 'DENIED' THEN 'DENY_DISPATCH' ELSE 'REVOKE_DISPATCH' END;
   v_fingerprint:=encode(extensions.digest(jsonb_build_object('operation',v_operation,'final_invoice_id',p_final_invoice_id,
     'reason',btrim(p_reason),'evidence_reference',btrim(p_evidence_reference),'correlation_id',btrim(p_correlation_id),
-    'settlement',v_settlement-'facts_as_of'-'credit_exposure','eway_evidence_id',v_eway.id)::text,'sha256'),'hex');
+    -- Canonical settlement for the fingerprint: the keys this change family added (credit exposure, variance and reversal
+    -- netting inside payment facts) are excluded, so a retry of a decision stored before the upgrade still replays
+    -- while a changed evidence, amount or payment still conflicts.
+    'settlement',jsonb_set(v_settlement-'facts_as_of'-'credit_exposure','{payment_facts}',
+      (v_settlement->'payment_facts')-'variance_moved_to_wallet'-'variance_moved_from_wallet'-'reversed_receipts'),
+    'eway_evidence_id',v_eway.id)::text,'sha256'),'hex');
   SELECT * INTO v_existing FROM public.finance_clearance_idempotency WHERE idempotency_key=btrim(p_idempotency_key) FOR UPDATE;
   IF FOUND THEN
     IF v_existing.actor_id IS DISTINCT FROM v_actor OR v_existing.request_fingerprint IS DISTINCT FROM v_fingerprint THEN
@@ -429,13 +484,18 @@ BEGIN
     RETURN QUERY SELECT v_existing.clearance_event_id,(v_existing.response->>'decision')::text,true; RETURN;
   END IF;
 
-  -- Revolving credit gate (rollout-controlled). Runs after the idempotent replay, so replays stay stable.
-  IF v_decision='GRANTED' AND coalesce((SELECT r.enabled FROM public.finance_credit_exposure_rollout r WHERE r.singleton),false) THEN
+  -- Any active reservation for this invoice is settled by a grant: converted when the grant uses credit, released when
+  -- verified funds already cover dispatch (or the approval lapsed), so it cannot be counted again next to the receivable.
+  IF v_decision='GRANTED' THEN
     v_exposure:=v_settlement->'credit_exposure';
     v_credit_minor:=coalesce((v_exposure->>'credit_covered_minor')::bigint,0);
+    SELECT * INTO v_res FROM public.credit_exposure_reservations WHERE final_invoice_id=p_final_invoice_id AND state='active' FOR UPDATE;
+  END IF;
+  -- Revolving credit gate (rollout-controlled). Runs after the idempotent replay, so replays stay stable.
+  IF v_decision='GRANTED' AND coalesce((SELECT r.enabled FROM public.finance_credit_exposure_rollout r WHERE r.singleton),false) THEN
     IF v_credit_minor>0 THEN
-      SELECT * INTO v_res FROM public.credit_exposure_reservations WHERE final_invoice_id=p_final_invoice_id AND state='active' FOR UPDATE;
-      IF NOT FOUND OR v_res.amount_minor<v_credit_minor THEN
+      IF v_res.id IS NULL OR v_res.amount_minor<v_credit_minor
+         OR (v_res.expires_at IS NOT NULL AND v_res.expires_at<=statement_timestamp()) THEN
         RAISE EXCEPTION 'FINANCE_DISPATCH_CLEARANCE_CREDIT_RESERVATION_REQUIRED' USING ERRCODE='55000';
       END IF;
       IF coalesce((v_exposure->>'company_overdue_count')::integer,0)+coalesce((v_exposure->>'company_unconfirmed_due_dates')::integer,0)>0
@@ -459,7 +519,12 @@ BEGIN
     jsonb_build_object('final_invoice_id',p_final_invoice_id,'settlement',v_settlement,'eway_evidence_id',v_eway.id,'dispatch_release_mutated',false))
   RETURNING * INTO v_event;
   IF v_res.id IS NOT NULL THEN
-    UPDATE public.credit_exposure_reservations SET state='converted',closed_by=v_actor,closed_at=statement_timestamp(),close_reason='Converted by dispatch clearance' WHERE id=v_res.id;
+    IF v_credit_minor>0 AND (v_res.expires_at IS NULL OR v_res.expires_at>statement_timestamp()) THEN
+      UPDATE public.credit_exposure_reservations SET state='converted',closed_by=v_actor,closed_at=statement_timestamp(),close_reason='Converted by dispatch clearance' WHERE id=v_res.id;
+    ELSE
+      UPDATE public.credit_exposure_reservations SET state='released',closed_by=v_actor,closed_at=statement_timestamp(),
+        close_reason='Released by dispatch clearance: verified funds cover dispatch or the credit approval lapsed' WHERE id=v_res.id;
+    END IF;
   END IF;
   v_response:=jsonb_build_object('clearance_event_id',v_event.id,'decision',v_event.decision,'clearance_type','DISPATCH','order_id',v_invoice.order_id);
   INSERT INTO public.finance_clearance_idempotency(idempotency_key,operation,request_fingerprint,clearance_event_id,actor_id,response)
@@ -492,17 +557,21 @@ BEGIN
    'due_date',(SELECT d.due_date FROM public.final_invoice_due_dates d WHERE d.final_invoice_id=q.id ORDER BY d.version DESC LIMIT 1)
  ) ORDER BY q.invoice_date,q.id),'[]'::jsonb) INTO v_rows
  FROM (
+   SELECT x.*,
+    public.invoice_cash_coverage_net_v1(x.cash_raw, x.reversed_amt, x.moved_amt) AS cash_verified,
+    public.invoice_wallet_coverage_net_v1(x.cash_raw, x.reversed_amt, x.moved_amt, x.wallet_raw) AS wallet_applied
+   FROM (
    SELECT fi.*,
-    greatest(0, coalesce((SELECT sum(p.verified_amount) FROM public.order_payments p
+    coalesce((SELECT sum(p.verified_amount) FROM public.order_payments p
       WHERE p.company_id=fi.company_id AND p.order_id=fi.order_id AND p.proforma_invoice_id=fi.proforma_invoice_id
         AND p.commercial_version_id=fi.commercial_version_id AND p.currency=fi.currency
-        AND p.status='verified' AND coalesce(p.reversal_status,'none')='none'),0)
-      - coalesce((SELECT sum(l.amount_minor) FROM public.finance_receipt_reversal_lines l WHERE l.proforma_invoice_id=fi.proforma_invoice_id),0)::numeric/100
-      - coalesce((SELECT sum(vc.amount_minor) FROM public.final_invoice_variance_credits vc WHERE vc.proforma_invoice_id=fi.proforma_invoice_id),0)::numeric/100) AS cash_verified,
+        AND p.status='verified' AND coalesce(p.reversal_status,'none')='none'),0) AS cash_raw,
+    coalesce((SELECT sum(l.amount_minor) FROM public.finance_receipt_reversal_lines l WHERE l.proforma_invoice_id=fi.proforma_invoice_id),0)::numeric/100 AS reversed_amt,
+    coalesce((SELECT sum(vc.amount_minor) FROM public.final_invoice_variance_credits vc WHERE vc.proforma_invoice_id=fi.proforma_invoice_id),0)::numeric/100 AS moved_amt,
     coalesce((SELECT sum(w.amount) FROM public.wallet_transactions w
       WHERE w.company_id=fi.company_id AND w.order_id=fi.order_id AND w.proforma_invoice_id=fi.proforma_invoice_id
         AND w.commercial_version_id=fi.commercial_version_id AND w.currency=fi.currency AND w.direction='debit'
-        AND NOT EXISTS(SELECT 1 FROM public.wallet_transactions rr WHERE rr.reversal_of_id=w.id)),0) AS wallet_applied,
+        AND NOT EXISTS(SELECT 1 FROM public.wallet_transactions rr WHERE rr.reversal_of_id=w.id)),0) AS wallet_raw,
     CASE WHEN fi.currency='INR' THEN coalesce((SELECT sum(cr.requested_amount) FROM public.credit_requests cr
       WHERE cr.company_id=fi.company_id AND cr.order_id=fi.order_id AND cr.proforma_invoice_id=fi.proforma_invoice_id
         AND cr.commercial_version_id=fi.commercial_version_id AND cr.status='approved'
@@ -512,6 +581,7 @@ BEGIN
       AND f2.status='ISSUED') AS ambiguous_invoice_binding
    FROM public.final_invoices fi WHERE fi.company_id=p_company_id AND fi.status='ISSUED'
    ORDER BY fi.invoice_date DESC,fi.id LIMIT 100
+   ) x
  ) q;
  RETURN jsonb_build_object('contract','OA-FIN-PAY-002','company_id',p_company_id,
    'credit_is_repayment',false,'auto_credit_authorization_ready',false,'review_only',true,

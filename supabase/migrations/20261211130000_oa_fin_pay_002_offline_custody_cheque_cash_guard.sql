@@ -55,11 +55,13 @@ BEGIN
     END IF;
     RETURN public.finance_receipt_result_v1(v_existing.id, true);
   END IF;
-  -- Each original bank receipt is recognised once, across every rail that carries a bank reference.
+  -- Each original bank receipt is recognised once, across every rail that carries a bank reference, whether the
+  -- payment recorded it as its proof reference or as its Finance-verified bank reference.
   IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE r.bank_reference_key = v_key)
      OR EXISTS (SELECT 1 FROM public.order_payments p
                  WHERE coalesce(p.status, '') <> 'rejected'
-                   AND (lower(btrim(p.reference_no)) = v_key OR starts_with(lower(btrim(p.reference_no)), v_key || '#'))) THEN
+                   AND (lower(btrim(p.reference_no)) = v_key OR starts_with(lower(btrim(p.reference_no)), v_key || '#')
+                        OR lower(btrim(p.verified_reference)) = v_key OR starts_with(lower(btrim(p.verified_reference)), v_key || '#'))) THEN
     RAISE EXCEPTION 'FINANCE_RECEIPT_DUPLICATE_REFERENCE' USING ERRCODE = '23505';
   END IF;
   -- Customer-selected invoices first, then oldest first; ties break on id. Rows are locked in that same order.
@@ -85,9 +87,9 @@ BEGIN
     SELECT r.payment_id INTO v_pay FROM public.record_order_payment_proof_v1(
       v_pi.order_id, v_pi.pi_id, v_pi.commercial_version_id, v_type, v_apply::numeric / 100, 'INR', 'BANK_TRANSFER',
       v_ref || '#' || v_line::text, NULL, v_proof || '#' || v_line::text, 'BANK_RECEIPT', v_receipt_id::text,
-      v_corr, p_idempotency_key || ':R' || v_line::text) r;
+      v_corr, v_receipt_id::text || ':R' || v_line::text) r;
     PERFORM public.verify_order_payment_v1(v_pay, v_apply::numeric / 100, v_ref || '#' || v_line::text, v_ver,
-      'Finance-posted verified bank receipt', v_corr, p_idempotency_key || ':V' || v_line::text);
+      'Finance-posted verified bank receipt', v_corr, v_receipt_id::text || ':V' || v_line::text);
     v_lines := v_lines || jsonb_build_object('line_no', v_line, 'order_id', v_pi.order_id, 'pi_id', v_pi.pi_id,
       'payment_id', v_pay, 'allocated_minor', v_apply, 'basis', CASE WHEN v_is_selected THEN 'selected' ELSE 'fifo' END);
     v_remaining := v_remaining - v_apply;
@@ -164,6 +166,7 @@ DECLARE
   v_verified numeric;
   v_moved numeric;
   v_reversed numeric;
+  v_wallet_variance numeric;
   v_rows jsonb;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'ORDER_PAYMENT_AUTHENTICATION_REQUIRED' USING ERRCODE = '42501'; END IF;
@@ -182,7 +185,8 @@ BEGIN
     FROM public.final_invoice_variance_credits vc WHERE vc.proforma_invoice_id = v_pi.id;
   SELECT coalesce(sum(l.amount_minor), 0)::numeric / 100 INTO v_reversed
     FROM public.finance_receipt_reversal_lines l WHERE l.proforma_invoice_id = v_pi.id;
-  v_verified := greatest(0, v_verified - v_moved - v_reversed);
+  v_wallet_variance := public.invoice_variance_from_wallet_v1(v_verified, v_reversed, v_moved);
+  v_verified := public.invoice_cash_coverage_net_v1(v_verified, v_reversed, v_moved);
   SELECT coalesce(jsonb_agg(jsonb_build_object(
     'payment_id', p.id, 'status', p.status, 'payment_type', p.payment_type,
     'submitted_amount', p.amount, 'verified_amount', p.verified_amount,
@@ -201,6 +205,7 @@ BEGIN
     'verified_total', v_verified,
     'variance_moved_to_wallet', v_moved,
     'reversed_receipts', v_reversed,
+    'variance_moved_from_wallet', v_wallet_variance,
     'remaining_commercial_amount', greatest(0,
       coalesce((v_pi.frozen_commercial_snapshot ->> 'sales_order_value')::numeric, 0) - v_verified),
     'payments', v_rows,
@@ -229,7 +234,8 @@ BEGIN
   SELECT coalesce(sum(amount), 0) INTO v_wallet FROM public.wallet_transactions
    WHERE order_id = v_pi.order_id AND proforma_invoice_id = p_pi_id
      AND commercial_version_id = v_pi.commercial_version_id AND direction = 'debit';
-  RETURN greatest(0, round((v_target - greatest(0, v_verified - v_moved - v_reversed) - v_wallet) * 100))::bigint;
+  RETURN greatest(0, round((v_target - public.invoice_cash_coverage_net_v1(v_verified, v_reversed, v_moved)
+    - public.invoice_wallet_coverage_net_v1(v_verified, v_reversed, v_moved, v_wallet)) * 100))::bigint;
 END;
 $$;
 
@@ -265,7 +271,8 @@ BEGIN
   SELECT coalesce(sum(amount), 0) INTO v_wallet FROM public.wallet_transactions
    WHERE order_id = v_invoice.order_id AND proforma_invoice_id = v_invoice.proforma_invoice_id
      AND commercial_version_id = v_invoice.commercial_version_id AND direction = 'debit';
-  v_surplus := round((greatest(0, v_verified - v_moved - v_reversed) + v_wallet - v_invoice.gross_total) * 100)::bigint;
+  v_surplus := round((public.invoice_cash_coverage_net_v1(v_verified, v_reversed, v_moved)
+    + public.invoice_wallet_coverage_net_v1(v_verified, v_reversed, v_moved, v_wallet) - v_invoice.gross_total) * 100)::bigint;
   IF v_surplus <= 0 THEN RAISE EXCEPTION 'FINAL_INVOICE_NO_VARIANCE' USING ERRCODE = '55000'; END IF;
   SELECT w.entry_id INTO STRICT v_entry FROM public.record_wallet_entry_v1(
     v_invoice.company_id, 'credit', v_surplus::numeric / 100, 'INR', NULL, NULL, NULL,
@@ -352,10 +359,13 @@ CREATE TABLE public.cash_collection_ledger (
   order_id uuid NOT NULL REFERENCES public.orders(id),
   payer_identity_key text NOT NULL CHECK (length(payer_identity_key) BETWEEN 6 AND 128 AND payer_identity_key = lower(btrim(payer_identity_key))),
   event_ref text CHECK (event_ref IS NULL OR length(event_ref) BETWEEN 3 AND 128),
+  -- Finance must state whether the cash belongs to a linked event or to none; an unstated event is never treated as none.
+  event_determination text NOT NULL CHECK (event_determination IN ('linked_event','no_event')),
   collected_on date NOT NULL,
   amount_minor bigint NOT NULL CHECK (amount_minor > 0 AND amount_minor < 20000000),
   state text NOT NULL DEFAULT 'reserved' CHECK (state IN ('reserved','received','released')),
-  created_at timestamptz NOT NULL DEFAULT statement_timestamp()
+  created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  CHECK ((event_determination = 'linked_event') = (event_ref IS NOT NULL))
 );
 CREATE INDEX cash_collection_ledger_payer_day_idx ON public.cash_collection_ledger (payer_identity_key, collected_on);
 CREATE INDEX cash_collection_ledger_payer_order_idx ON public.cash_collection_ledger (payer_identity_key, order_id);
@@ -370,7 +380,8 @@ BEGIN
   IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'CASH_LEDGER_DELETE_DENIED' USING ERRCODE = '55000'; END IF;
   IF NEW.declaration_id IS DISTINCT FROM OLD.declaration_id OR NEW.company_id IS DISTINCT FROM OLD.company_id
      OR NEW.order_id IS DISTINCT FROM OLD.order_id OR NEW.payer_identity_key IS DISTINCT FROM OLD.payer_identity_key
-     OR NEW.event_ref IS DISTINCT FROM OLD.event_ref OR NEW.collected_on IS DISTINCT FROM OLD.collected_on
+     OR NEW.event_ref IS DISTINCT FROM OLD.event_ref OR NEW.event_determination IS DISTINCT FROM OLD.event_determination
+     OR NEW.collected_on IS DISTINCT FROM OLD.collected_on
      OR NEW.amount_minor IS DISTINCT FROM OLD.amount_minor OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
     RAISE EXCEPTION 'CASH_LEDGER_IDENTITY_IMMUTABLE' USING ERRCODE = '55000';
   END IF;
@@ -471,13 +482,15 @@ REVOKE ALL ON FUNCTION public.confirm_offline_custody_v1(uuid,text,text,text) FR
 -- Finance verifies (and for cash, reserves against the statutory ceiling and posts) or rejects a cash declaration.
 CREATE FUNCTION public.review_offline_cash_v1(
   p_declaration_id uuid, p_action text, p_reason text, p_evidence_reference text, p_event_key text,
-  p_payer_identity_key text DEFAULT NULL, p_event_ref text DEFAULT NULL
+  p_payer_identity_key text DEFAULT NULL, p_event_ref text DEFAULT NULL,
+  p_no_event_confirmed boolean DEFAULT false, p_bank_deposit_reference text DEFAULT NULL
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, auth
 AS $$
 DECLARE
   v_actor uuid := auth.uid(); v_role text; v_d public.offline_collection_declarations%ROWTYPE; v_w public.offline_collection_workflow%ROWTYPE;
   v_replay jsonb; v_payer text := lower(btrim(p_payer_identity_key)); v_event text := nullif(btrim(p_event_ref), '');
   v_day date; v_daily bigint; v_txn bigint; v_evt bigint; v_receipt jsonb; v_receipt_id uuid;
+  v_deposit text := nullif(btrim(p_bank_deposit_reference), ''); v_bank_ref text;
 BEGIN
   v_role := public.assert_credit_actor_v1(v_actor, 'SHORT_TERM');
   IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','ADMIN','SUPER_ADMIN','OWNER') THEN
@@ -487,8 +500,13 @@ BEGIN
      OR p_evidence_reference IS NULL OR length(btrim(p_evidence_reference)) NOT BETWEEN 1 AND 256
      OR p_event_key IS NULL OR p_event_key !~ '^[A-Za-z0-9._-]{16,128}$'
      OR (p_action = 'verify' AND (v_payer IS NULL OR length(v_payer) NOT BETWEEN 6 AND 128))
-     OR (v_event IS NOT NULL AND length(v_event) NOT BETWEEN 3 AND 128) THEN
+     OR (v_event IS NOT NULL AND length(v_event) NOT BETWEEN 3 AND 128)
+     OR (v_deposit IS NOT NULL AND length(v_deposit) NOT BETWEEN 6 AND 64) THEN
     RAISE EXCEPTION 'OFFLINE_COLLECTION_EVIDENCE_REQUIRED' USING ERRCODE = '22023';
+  END IF;
+  -- The statutory event total is only authoritative when Finance has said which it is: a linked event, or no event.
+  IF p_action = 'verify' AND (v_event IS NOT NULL) = coalesce(p_no_event_confirmed, false) THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED' USING ERRCODE = '22023';
   END IF;
   SELECT * INTO v_d FROM public.offline_collection_declarations WHERE id = p_declaration_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
@@ -516,6 +534,12 @@ BEGIN
   IF NOT public.offline_collection_proof_owned_v1(v_d.company_id, v_d.declared_by, v_d.evidence_reference) THEN
     RAISE EXCEPTION 'OFFLINE_COLLECTION_PROOF_NOT_OWNED' USING ERRCODE = '42501';
   END IF;
+  -- A branch deposit is recognised once by the bank deposit identity Finance verified, however many declarations
+  -- (each with its own retry key) describe the same slip. The identity is taken here, never when the buyer declares.
+  IF v_d.mode = 'branch_cash' AND v_deposit IS NULL THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_DEPOSIT_REFERENCE_REQUIRED' USING ERRCODE = '22023';
+  END IF;
+  v_bank_ref := coalesce(v_deposit, 'CASH-' || v_d.id::text);
   -- Atomic cross-channel statutory cash guard: payer then event, always in that lock order.
   PERFORM pg_advisory_xact_lock(hashtextextended('cash-payer:' || v_payer, 0));
   IF v_event IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('cash-event:' || v_event, 0)); END IF;
@@ -531,9 +555,9 @@ BEGIN
     PERFORM public.offline_collection_move_v1(p_declaration_id, 'cash_exception', 'cash_blocked', v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event);
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'cash_exception', 'blocked', true, 'already_applied', false);
   END IF;
-  INSERT INTO public.cash_collection_ledger(declaration_id, company_id, order_id, payer_identity_key, event_ref, collected_on, amount_minor)
-  VALUES (v_d.id, v_d.company_id, v_d.order_id, v_payer, v_event, v_day, v_d.amount_minor);
-  v_receipt := public.post_finance_receipt_v1(v_d.company_id, 'CASH-' || v_d.id::text, v_d.amount_minor, v_day,
+  INSERT INTO public.cash_collection_ledger(declaration_id, company_id, order_id, payer_identity_key, event_ref, event_determination, collected_on, amount_minor)
+  VALUES (v_d.id, v_d.company_id, v_d.order_id, v_payer, v_event, CASE WHEN v_event IS NULL THEN 'no_event' ELSE 'linked_event' END, v_day, v_d.amount_minor);
+  v_receipt := public.post_finance_receipt_v1(v_d.company_id, v_bank_ref, v_d.amount_minor, v_day,
     'declaration:' || v_d.id::text, btrim(p_evidence_reference), ARRAY[v_d.pi_id], 'offline-cash-' || v_d.id::text);
   v_receipt_id := (v_receipt ->> 'receipt_id')::uuid;
   UPDATE public.cash_collection_ledger SET state = 'received' WHERE declaration_id = v_d.id;
@@ -541,7 +565,7 @@ BEGIN
   RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'posted', 'receipt_id', v_receipt_id, 'already_applied', false);
 END;
 $$;
-REVOKE ALL ON FUNCTION public.review_offline_cash_v1(uuid,text,text,text,text,text,text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text) FROM PUBLIC, anon, authenticated, service_role;
 
 -- Finance records that a cheque / demand draft was deposited at the bank. Cheques are never cash.
 CREATE FUNCTION public.mark_offline_cheque_deposited_v1(p_declaration_id uuid, p_evidence_reference text, p_event_key text)
@@ -631,6 +655,10 @@ BEGIN
   SELECT * INTO v_d FROM public.offline_collection_declarations WHERE id = p_declaration_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   IF v_d.mode <> 'cheque_dd' THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_MODE_UNSUPPORTED' USING ERRCODE = '22023'; END IF;
+  -- A reversal reopens receivables, so it serialises with dispatch clearance and credit reservation for the company
+  -- first. Lock order: finance-dispatch-eligibility(company), then wallet-company, then offline-collection. No path
+  -- takes the eligibility lock while holding the wallet lock, so this order cannot deadlock.
+  PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_d.company_id);
   PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:' || v_d.company_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('offline-collection:' || p_declaration_id::text, 0));
   INSERT INTO public.offline_collection_workflow(declaration_id, company_id) VALUES (v_d.id, v_d.company_id) ON CONFLICT (declaration_id) DO NOTHING;
@@ -651,11 +679,11 @@ BEGIN
               JOIN public.finance_receipt_allocations a ON a.proforma_invoice_id = vc.proforma_invoice_id
              WHERE a.receipt_id = v_receipt.id) THEN
     v_hold := 'VARIANCE_ALREADY_CREDITED';
-  ELSIF v_receipt.wallet_credit_minor > 0 AND (
-          public.get_wallet_balance_v1(v_receipt.company_id) * 100 < v_receipt.wallet_credit_minor::numeric
-          OR EXISTS (SELECT 1 FROM public.wallet_withdrawal_requests w
-                      WHERE w.company_id = v_receipt.company_id AND w.requested_at >= v_receipt.posted_at
-                        AND w.status IN ('requested','reserved','payout_pending','paid'))) THEN
+  ELSIF v_receipt.wallet_credit_minor > 0
+        AND public.get_wallet_balance_v1(v_receipt.company_id) * 100 < v_receipt.wallet_credit_minor::numeric THEN
+    -- The hold follows the funds, not the existence of a later withdrawal. A reserved or paid withdrawal has already
+    -- debited the wallet, so committed funds show up as an insufficient balance; a withdrawal that used unrelated
+    -- funds leaves enough balance and no longer blocks. Once Finance restores the balance, a fresh request resolves it.
     v_hold := 'WALLET_FUNDS_COMMITTED';
   END IF;
   IF v_hold IS NOT NULL THEN

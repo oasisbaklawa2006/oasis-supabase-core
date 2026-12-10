@@ -1,7 +1,7 @@
 -- Contract for migration 20261211110000_oa_fin_pay_002_receipt_allocation_authority.sql.
 -- Receipt allocation and zero-auto-refund wallet variance posting. Disposable, rolled-back fixtures only.
 BEGIN;
-SELECT plan(29);
+SELECT plan(34);
 
 SELECT has_table('public','finance_receipts','original bank receipts recognised once');
 SELECT has_table('public','finance_receipt_allocations','receipt to invoice allocation lines');
@@ -41,5 +41,11 @@ SELECT throws_ok($$INSERT INTO public.finance_receipts(id,company_id,bank_refere
 SELECT throws_ok($$INSERT INTO public.finance_receipts(id,company_id,bank_reference,bank_reference_key,amount_minor,received_on,proof_evidence_reference,verification_evidence_reference,applied_minor,wallet_credit_minor,request_key,posted_by) VALUES (gen_random_uuid(),'e2000000-0000-4000-8000-0000000000c1','utr000111222','utr000111222',50000,'2026-12-11','private/proof-r5','private/ver-r5',50000,0,'fixture-receipt-key-0005','e2000000-0000-4000-8000-000000000001')$$,'23505',NULL,'one bank reference is recognised once, case-insensitively');
 SELECT throws_ok($$UPDATE public.finance_receipts SET amount_minor=1 WHERE id='e2000000-0000-4000-8000-0000000000a1'$$,'55000','FINANCE_RECEIPT_IMMUTABLE','receipts cannot be rewritten');
 SELECT throws_ok($$DELETE FROM public.finance_receipts WHERE id='e2000000-0000-4000-8000-0000000000a1'$$,'55000','FINANCE_RECEIPT_IMMUTABLE','receipts cannot be deleted');
+-- Coverage arithmetic: variance moved to wallet is netted out of effective coverage exactly once whoever funded the invoice.
+SELECT ok(NOT has_function_privilege('authenticated','public.invoice_wallet_coverage_net_v1(numeric,numeric,numeric,numeric)','EXECUTE') AND NOT has_function_privilege('authenticated','public.invoice_cash_coverage_net_v1(numeric,numeric,numeric)','EXECUTE'),'coverage helpers are internal');
+SELECT is((public.invoice_cash_coverage_net_v1(100,0,20), public.invoice_wallet_coverage_net_v1(100,0,20,0)), (80::numeric, 0::numeric),'bank-funded surplus is subtracted from cash once');
+SELECT is((public.invoice_cash_coverage_net_v1(0,0,20), public.invoice_wallet_coverage_net_v1(0,0,20,100)), (0::numeric, 80::numeric),'wallet-funded surplus is subtracted from wallet, so INR 100 against INR 80 covers INR 80');
+SELECT is((public.invoice_cash_coverage_net_v1(50,0,20), public.invoice_wallet_coverage_net_v1(50,0,20,50)), (30::numeric, 50::numeric),'mixed funding subtracts the credit once, from cash first');
+SELECT is((public.invoice_cash_coverage_net_v1(100,100,0), public.invoice_wallet_coverage_net_v1(100,100,0,0)), (0::numeric, 0::numeric),'a fully reversed receipt leaves no coverage');
 SELECT * FROM finish();
 ROLLBACK;

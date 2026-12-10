@@ -1,7 +1,7 @@
 -- Contract for migration 20261211090000_oa_fin_pay_002_verified_beneficiary_authority.sql.
 -- Verified beneficiary registry and wallet withdrawal hardening. Disposable, rolled-back fixtures only; no provider calls.
 BEGIN;
-SELECT plan(34);
+SELECT plan(36);
 
 -- Structure and privileges.
 SELECT has_table('public','company_verified_beneficiaries','beneficiary registry');
@@ -55,5 +55,8 @@ SELECT throws_ok($$UPDATE public.company_beneficiary_events SET reason='rewritte
 
 -- A withdrawal without a beneficiary is refused at the table, whatever path wrote it.
 SELECT throws_ok($$INSERT INTO public.wallet_withdrawal_requests(company_id,amount_minor,requested_by,destination_reference,request_key) VALUES ('e1000000-0000-4000-8000-0000000000c1',100,'e1000000-0000-4000-8000-000000000001','free text','fixture-request-key-0006')$$,'23514',NULL,'withdrawals require a beneficiary');
+-- Review findings: an audited cancellation of a reserved withdrawal, and the exact beneficiary on the Finance read.
+SELECT ok(pg_get_functiondef('public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text)'::regprocedure) LIKE '%withdrawal-cancel:%' AND pg_get_functiondef('public.decide_wallet_withdrawal_v1(uuid,text,text,text,text,text)'::regprocedure) LIKE '%''cancelled''%','a reserved withdrawal can be cancelled before payout, releasing the reservation once');
+SELECT ok(has_function_privilege('authenticated','public.list_wallet_withdrawals_finance_v2(uuid)','EXECUTE') AND NOT has_function_privilege('anon','public.list_wallet_withdrawals_finance_v2(uuid)','EXECUTE') AND pg_get_function_result('public.list_wallet_withdrawals_finance_v2(uuid)'::regprocedure) LIKE '%beneficiary_id%','the Finance withdrawal read returns the exact beneficiary');
 SELECT * FROM finish();
 ROLLBACK;

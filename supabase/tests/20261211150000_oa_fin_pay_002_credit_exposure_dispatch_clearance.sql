@@ -2,7 +2,7 @@
 -- Due dates, atomic credit exposure reservation, dispatch clearance gate and the repayment review separation.
 -- Structure, privileges and definitions only: the invoice and clearance tables need full commercial fixtures.
 BEGIN;
-SELECT plan(33);
+SELECT plan(40);
 
 SELECT has_table('public','finance_credit_exposure_rollout','credit gate rollout switch');
 SELECT has_table('public','final_invoice_due_dates','authoritative invoice due dates');
@@ -44,5 +44,13 @@ SELECT ok(pg_get_functiondef('public.decide_finance_dispatch_clearance_v1(uuid,t
 SELECT ok(pg_get_functiondef('public.decide_finance_dispatch_clearance_v1(uuid,text,text,text,text,text,uuid)'::regprocedure) LIKE '%state=''converted''%','a granted clearance converts the reservation');
 SELECT ok(NOT has_function_privilege('anon','public.decide_finance_dispatch_clearance_v1(uuid,text,text,text,text,text,uuid)','EXECUTE'),'clearance not public');
 SELECT ok(public.cash_aggregate_eligible_minor_v1(1,0,0,0,true),'earlier guardrails still present');
+-- Review findings: durable dispatch evidence, reservation validity, no double charge, upgrade-safe replay, extension control.
+SELECT has_column('public','credit_exposure_reservations','expires_at','reservations record the validity of the approval they rest on');
+SELECT ok(NOT has_function_privilege('authenticated','public.credit_invoice_counts_as_utilized_v1(uuid)','EXECUTE') AND pg_get_functiondef('public.credit_invoice_counts_as_utilized_v1(uuid)'::regprocedure) LIKE '%dispatch_proof_packets%','physical dispatch evidence keeps exposure counted even if clearance is revoked');
+SELECT ok(pg_get_functiondef('public.credit_exposure_company_v1(uuid)'::regprocedure) LIKE '%expires_at%' AND pg_get_functiondef('public.credit_exposure_company_v1(uuid)'::regprocedure) LIKE '%credit_invoice_counts_as_utilized_v1%','expired reservations stop consuming headroom');
+SELECT ok(pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,text)'::regprocedure) LIKE '%CREDIT_RESERVATION_INVOICE_ALREADY_UTILIZED%' AND pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,text)'::regprocedure) LIKE '%Expired with the credit approval%','no second reservation for a utilized invoice; lapsed reservations are closed first');
+SELECT ok(pg_get_functiondef('public.decide_finance_dispatch_clearance_v1(uuid,text,text,text,text,text,uuid)'::regprocedure) LIKE '%Released by dispatch clearance%','a grant that uses no credit releases the obsolete reservation');
+SELECT ok(pg_get_functiondef('public.decide_finance_dispatch_clearance_v1(uuid,text,text,text,text,text,uuid)'::regprocedure) LIKE '%variance_moved_from_wallet%' AND pg_get_functiondef('public.decide_finance_dispatch_clearance_v1(uuid,text,text,text,text,text,uuid)'::regprocedure) LIKE '%reversed_receipts%','the replay fingerprint stays compatible with decisions stored before the upgrade');
+SELECT ok(pg_get_functiondef('public.set_final_invoice_due_date_v1(uuid,date,text,integer,text,text,text)'::regprocedure) LIKE '%EXTENSION_INDEPENDENT_APPROVER_REQUIRED%','a later due date needs a different approver than the date it replaces');
 SELECT * FROM finish();
 ROLLBACK;

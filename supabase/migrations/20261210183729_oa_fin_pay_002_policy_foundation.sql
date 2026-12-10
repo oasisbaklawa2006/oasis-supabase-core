@@ -204,7 +204,7 @@ CREATE TABLE public.wallet_withdrawal_requests (
   destination_reference text NOT NULL CHECK(length(btrim(destination_reference)) BETWEEN 1 AND 256),
   request_key text NOT NULL CHECK(request_key ~ '^[A-Za-z0-9._-]{16,128}$'),
   requested_at timestamptz NOT NULL DEFAULT statement_timestamp(),
-  status text NOT NULL DEFAULT 'requested' CHECK(status IN ('requested','rejected','reserved','payout_pending','paid','payout_failed')),
+  status text NOT NULL DEFAULT 'requested' CHECK(status IN ('requested','rejected','reserved','payout_pending','paid','payout_failed','cancelled')),
   reserve_entry_id uuid UNIQUE REFERENCES public.wallet_transactions(id),
   release_entry_id uuid UNIQUE REFERENCES public.wallet_transactions(id),
   approved_by uuid REFERENCES auth.users(id),
@@ -215,7 +215,7 @@ CREATE TABLE public.wallet_withdrawal_requests (
   CHECK ((reserve_entry_id IS NULL) = (approved_by IS NULL)),
   CHECK ((status IN ('payout_pending','paid','payout_failed')) = (payout_authorized_by IS NOT NULL)),
   CHECK ((status = 'paid') = (bank_reference IS NOT NULL)),
-  CHECK ((status = 'payout_failed') = (release_entry_id IS NOT NULL))
+  CHECK ((status IN ('payout_failed','cancelled')) = (release_entry_id IS NOT NULL))
 );
 ALTER TABLE public.wallet_withdrawal_requests ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.wallet_withdrawal_requests FROM PUBLIC, anon, authenticated, service_role;
@@ -223,7 +223,7 @@ REVOKE ALL ON TABLE public.wallet_withdrawal_requests FROM PUBLIC, anon, authent
 CREATE TABLE public.wallet_withdrawal_events (
   request_id uuid NOT NULL REFERENCES public.wallet_withdrawal_requests(id),
   event_key text NOT NULL CHECK(event_key ~ '^[A-Za-z0-9._-]{16,128}$'),
-  action text NOT NULL CHECK(action IN ('reserve','reject','authorize_payout','confirm_paid','confirm_failed')),
+  action text NOT NULL CHECK(action IN ('reserve','reject','authorize_payout','confirm_paid','confirm_failed','cancel')),
   status_after text NOT NULL,
   actor_id uuid NOT NULL REFERENCES auth.users(id),
   reason text NOT NULL CHECK(length(btrim(reason)) BETWEEN 1 AND 512),
