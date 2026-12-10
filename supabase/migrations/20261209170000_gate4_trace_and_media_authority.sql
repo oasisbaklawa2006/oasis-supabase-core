@@ -124,7 +124,7 @@ BEGIN
    WHERE id = $1 FOR UPDATE;
 
   IF v_draft.operation = 'update'
-     AND v_draft.payload ->> 'type' = 'hero_image'
+     AND btrim(v_draft.payload ->> 'type') = 'hero_image'
      AND NOT (v_draft.payload ?| ARRAY['file_url', 'fileUrl', 'promotion']) THEN
     SELECT * INTO v_media FROM public.product_media
      WHERE id = v_draft.target_record_id FOR UPDATE;
