@@ -81,6 +81,7 @@ BEGIN
     OR p_idempotency_key IS NULL OR p_idempotency_key !~ '^[A-Za-z0-9._-]{16,128}$' THEN
     RAISE EXCEPTION 'COMMERCIAL_POLICY_EVIDENCE_REQUIRED' USING ERRCODE = '22023';
   END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('oa-fin-policy:'||p_company_id::text,0));
   PERFORM 1 FROM public.companies WHERE id = p_company_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'COMPANY_NOT_FOUND' USING ERRCODE = 'P0001'; END IF;
   SELECT * INTO v_existing FROM public.company_commercial_policies
@@ -365,3 +366,577 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.list_wallet_withdrawals_finance_v1(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.list_wallet_withdrawals_finance_v1(uuid) TO authenticated;
+
+
+-- Checkout rollout is intentionally disabled until enabled-path integration,
+-- concurrency, app compatibility and independent release certification pass.
+-- No application role can enable it.
+CREATE TABLE public.finance_commercial_policy_rollout (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+  enabled boolean NOT NULL DEFAULT false
+);
+INSERT INTO public.finance_commercial_policy_rollout(singleton,enabled) VALUES(true,false);
+ALTER TABLE public.finance_commercial_policy_rollout ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.finance_commercial_policy_rollout FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE TABLE public.order_payment_policy_snapshots (
+  order_id uuid PRIMARY KEY REFERENCES public.orders(id),
+  company_id uuid NOT NULL REFERENCES public.companies(id),
+  policy_terms jsonb NOT NULL CHECK(jsonb_typeof(policy_terms)='object'),
+  accepted_at timestamptz NOT NULL,
+  transfer_expires_at timestamptz NOT NULL,
+  CHECK(transfer_expires_at=accepted_at+interval '24 hours')
+);
+ALTER TABLE public.order_payment_policy_snapshots ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.order_payment_policy_snapshots FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER order_payment_policy_snapshot_immutable BEFORE UPDATE OR DELETE ON public.order_payment_policy_snapshots
+ FOR EACH ROW EXECUTE FUNCTION public.prevent_company_commercial_policy_rewrite_v1();
+
+-- Only canonical quote and checkout writers call this helper. It serializes
+-- policy publication with quote validation and submission in the same xact.
+-- Historical and non-INR flows are not silently repriced.
+CREATE FUNCTION public.resolve_checkout_payment_policy_internal_v1(p_company_id uuid,p_total numeric,p_lines jsonb)
+RETURNS jsonb LANGUAGE plpgsql SET search_path=pg_catalog,public
+AS $$
+DECLARE v_policy public.company_commercial_policies%ROWTYPE; v_tier text; v_minor bigint; v_advance bigint;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.finance_commercial_policy_rollout WHERE singleton AND enabled) THEN RETURN NULL; END IF;
+ IF EXISTS(SELECT 1 FROM jsonb_array_elements(p_lines) x(line) WHERE x.line->>'currency' IS DISTINCT FROM 'INR') THEN RETURN NULL; END IF;
+ IF p_company_id IS NULL OR p_total IS NULL OR p_total<=0 OR p_total<>round(p_total,2) THEN
+   RAISE EXCEPTION 'COMMERCIAL_POLICY_AMOUNT_INVALID' USING ERRCODE='22023';
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('oa-fin-policy:'||p_company_id::text,0));
+ SELECT * INTO v_policy FROM public.company_commercial_policies
+  WHERE company_id=p_company_id ORDER BY version DESC LIMIT 1;
+ v_tier:=coalesce(v_policy.advance_tier,'general');
+ v_minor:=(p_total*100)::bigint;
+ v_advance:=public.calculate_company_advance_minor_v1(v_minor,v_tier);
+ IF v_advance>v_minor THEN RAISE EXCEPTION 'COMMERCIAL_POLICY_SMALL_ORDER_EXCEPTION_REQUIRED' USING ERRCODE='22023'; END IF;
+ RETURN jsonb_build_object('contract','OA-FIN-PAY-002','company_id',p_company_id,
+  'version',coalesce(v_policy.version,0),'advance_tier',v_tier,
+  'production_without_advance',coalesce(v_policy.production_without_advance,false),
+  'order_value_minor',v_minor,'advance_required_minor',v_advance,'transfer_window_seconds',86400);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.resolve_checkout_payment_policy_internal_v1(uuid,numeric,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
+create or replace function public.customer_checkout_quote_v1()
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth, extensions
+as $$
+declare
+  v_uid uuid := auth.uid(); v_company_id uuid; v_draft public.customer_order_drafts%rowtype;
+  v_line record; v_auth record; v_snapshot jsonb := '[]'::jsonb; v_total numeric := 0; v_advance numeric; v_quote jsonb;
+  v_fingerprint text; v_expires timestamptz; v_policy jsonb;
+begin
+  if v_uid is null then raise exception 'AUTH_REQUIRED' using errcode = '28000'; end if;
+  v_company_id := public.customer_buyer_eligible_company_id();
+  if v_company_id is null then raise exception 'BUYER_NOT_ELIGIBLE' using errcode = '42501'; end if;
+  select * into v_draft from public.customer_order_drafts d where d.company_id = v_company_id and d.status = 'active'
+  order by d.updated_at desc, d.created_at desc, d.id limit 1;
+  if not found then raise exception 'DRAFT_NOT_FOUND' using errcode = 'P0002'; end if;
+  if public.customer_draft_last_activity_v1(v_draft.id) < statement_timestamp() - public.customer_draft_ttl_v1() then
+    raise exception 'DRAFT_EXPIRED' using errcode = '22023';
+  end if;
+  if v_draft.readiness_status is distinct from 'ready' then raise exception 'DRAFT_NOT_READY' using errcode = '22023'; end if;
+  for v_line in select l.* from public.customer_order_draft_lines l where l.draft_id = v_draft.id order by l.product_id, l.id loop
+    select * into v_auth from public.customer_resolve_buyer_product_authority_v1(v_company_id, v_line.product_id);
+    if not coalesce(v_auth.is_available, false) then raise exception 'PRODUCT_UNAVAILABLE' using errcode = '22023'; end if;
+    if not public.customer_validate_order_quantity_v1(v_line.quantity, v_auth.minimum_order_quantity, v_auth.order_increment, v_auth.min_carton_qty)
+    then raise exception 'QUANTITY_RULE_VIOLATION' using errcode = '22023'; end if;
+    if v_line.quantity is null or v_line.quantity <= 0 or v_auth.selling_price is null or v_auth.selling_price <= 0
+       or nullif(btrim(v_auth.currency), '') is null or nullif(btrim(v_auth.uom), '') is null
+       or v_auth.gst_rate is null or v_auth.gst_rate < 0 or v_auth.gst_rate > 100 or v_auth.tax_inclusive is null
+       or nullif(btrim(v_auth.sku), '') is null or nullif(btrim(v_auth.product_name), '') is null
+    then raise exception 'CHECKOUT_COMMERCIAL_AUTHORITY_INCOMPLETE' using errcode = '22023'; end if;
+    v_snapshot := v_snapshot || jsonb_build_array(jsonb_build_object(
+      'product_id', v_line.product_id, 'quantity', v_line.quantity, 'selling_price', v_auth.selling_price, 'currency', v_auth.currency,
+      'uom', v_auth.uom, 'gst_rate', v_auth.gst_rate, 'tax_inclusive', v_auth.tax_inclusive, 'sku', v_auth.sku, 'product_name', v_auth.product_name,
+      'minimum_order_quantity', v_auth.minimum_order_quantity, 'order_increment', v_auth.order_increment, 'min_carton_qty', v_auth.min_carton_qty));
+    v_total := v_total + (v_line.quantity * v_auth.selling_price *
+      case when v_auth.tax_inclusive then 1::numeric else 1::numeric + (v_auth.gst_rate / 100::numeric) end);
+  end loop;
+  if jsonb_array_length(v_snapshot) = 0 then raise exception 'CHECKOUT_SNAPSHOT_INVALID' using errcode = '22023'; end if;
+  v_total := round(v_total, 2);
+  if v_total <= 0 then raise exception 'CHECKOUT_TOTAL_INVALID' using errcode = '22023'; end if;
+  v_policy := public.resolve_checkout_payment_policy_internal_v1(v_company_id,v_total,v_snapshot);
+  v_advance := CASE WHEN v_policy IS NULL THEN public.calculate_sales_order_advance_v1(v_total)
+    ELSE (v_policy->>'advance_required_minor')::numeric/100 END;
+  if v_advance < 0 OR (v_advance = 0 AND (v_policy->>'advance_tier') IS DISTINCT FROM 'zero')
+    then raise exception 'CHECKOUT_ADVANCE_INVALID' using errcode = '22023'; end if;
+  v_quote := jsonb_build_object('draft_id', v_draft.id, 'lines', v_snapshot, 'sales_order_value', v_total, 'advance_required', v_advance);
+  IF v_policy IS NOT NULL THEN v_quote:=v_quote||jsonb_build_object('payment_policy',v_policy); END IF;
+  v_fingerprint := md5(v_quote::text);
+
+  insert into public.customer_checkout_quote_issues as qi (company_id, draft_id, fingerprint, issued_at, expires_at)
+  values (v_company_id, v_draft.id, v_fingerprint, statement_timestamp(), statement_timestamp() + public.customer_checkout_quote_ttl_v1())
+  on conflict (company_id, draft_id, fingerprint) do update
+    set issued_at = excluded.issued_at, expires_at = excluded.expires_at
+    where qi.expires_at <= statement_timestamp()
+  returning qi.expires_at into v_expires;
+  if v_expires is null then
+    select qi.expires_at into v_expires from public.customer_checkout_quote_issues qi
+     where qi.company_id = v_company_id and qi.draft_id = v_draft.id and qi.fingerprint = v_fingerprint;
+  end if;
+
+  return v_quote || jsonb_build_object('fingerprint', v_fingerprint, 'expires_at', v_expires);
+end;
+$$;
+
+CREATE OR REPLACE FUNCTION public.submit_customer_order_v1(p_idempotency_key text,p_requested_dispatch_date date DEFAULT NULL)
+RETURNS TABLE(order_id uuid,order_number text,sales_order_value numeric,advance_required numeric,draft_id uuid,is_duplicate_submission boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,auth,extensions AS $$
+#variable_conflict use_column
+DECLARE
+ v_uid uuid:=auth.uid(); v_company_id uuid; v_draft public.customer_order_drafts%rowtype;
+ v_existing_order_id uuid; v_existing_order_number text; v_existing_so_value numeric; v_existing_advance numeric; v_promoted_draft_id uuid;
+ v_order_id uuid; v_order_number text; v_snapshot jsonb:='[]'::jsonb; v_total numeric:=0; v_advance numeric; v_line record; v_auth record; v_policy jsonb; v_accepted_at timestamptz;
+BEGIN
+ IF v_uid IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED: authentication is required' USING ERRCODE='28000'; END IF;
+ IF coalesce(btrim(p_idempotency_key),'')='' THEN RAISE EXCEPTION 'VALIDATION_FAILED: idempotency_key is required'; END IF;
+ v_company_id:=public.customer_buyer_eligible_company_id();
+ IF v_company_id IS NULL THEN RAISE EXCEPTION 'BUYER_NOT_ELIGIBLE: approved buyer company context is required' USING ERRCODE='42501'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('customer_checkout:'||v_company_id::text||':'||btrim(p_idempotency_key),0));
+ SELECT o.id,o.order_number,o.sales_order_value,o.advance_required INTO v_existing_order_id,v_existing_order_number,v_existing_so_value,v_existing_advance
+ FROM public.orders o WHERE o.company_id=v_company_id AND o.order_origin='CUSTOMER_APP' AND o.checkout_idempotency_key=btrim(p_idempotency_key) LIMIT 1;
+ IF v_existing_order_id IS NOT NULL THEN
+   SELECT d.id INTO v_promoted_draft_id FROM public.customer_order_drafts d WHERE d.promoted_order_id=v_existing_order_id LIMIT 1;
+   RETURN QUERY SELECT v_existing_order_id,v_existing_order_number,v_existing_so_value,v_existing_advance,v_promoted_draft_id,true; RETURN;
+ END IF;
+ SELECT * INTO v_draft FROM public.customer_order_drafts d WHERE d.company_id=v_company_id AND d.status='active'
+ ORDER BY d.updated_at DESC,d.created_at DESC,d.id LIMIT 1 FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'DRAFT_NOT_FOUND: no active customer order draft exists for checkout' USING ERRCODE='P0002'; END IF;
+ PERFORM public.customer_order_draft_audit_v1(v_draft.id,v_company_id,v_uid,'SUBMIT_ATTEMPT',jsonb_build_object('idempotency_key',btrim(p_idempotency_key)));
+ PERFORM public.customer_recompute_draft_readiness_v1(v_draft.id);
+ SELECT * INTO v_draft FROM public.customer_order_drafts WHERE id=v_draft.id;
+ IF v_draft.readiness_status<>'ready' THEN RAISE EXCEPTION 'DRAFT_NOT_READY: draft cannot be submitted (issues: %)',v_draft.readiness_issues::text; END IF;
+ FOR v_line IN SELECT l.* FROM public.customer_order_draft_lines l WHERE l.draft_id=v_draft.id LOOP
+   SELECT * INTO v_auth FROM public.customer_resolve_buyer_product_authority_v1(v_company_id,v_line.product_id);
+   IF NOT coalesce(v_auth.is_available,false) THEN RAISE EXCEPTION 'PRODUCT_UNAVAILABLE: product % is not available at checkout',v_line.product_id; END IF;
+   IF NOT public.customer_validate_order_quantity_v1(v_line.quantity,v_auth.minimum_order_quantity,v_auth.order_increment,v_auth.min_carton_qty) THEN
+     RAISE EXCEPTION 'QUANTITY_RULE_VIOLATION: product % failed MOQ/increment/carton validation at checkout',v_line.product_id;
+   END IF;
+   IF v_line.quantity IS NULL OR v_line.quantity<=0 OR v_auth.selling_price IS NULL OR v_auth.selling_price<=0
+      OR nullif(btrim(v_auth.currency),'') IS NULL OR nullif(btrim(v_auth.uom),'') IS NULL
+      OR v_auth.gst_rate IS NULL OR v_auth.gst_rate<0 OR v_auth.gst_rate>100 OR v_auth.tax_inclusive IS NULL
+      OR nullif(btrim(v_auth.sku),'') IS NULL OR nullif(btrim(v_auth.product_name),'') IS NULL THEN
+     RAISE EXCEPTION 'CHECKOUT_COMMERCIAL_AUTHORITY_INCOMPLETE: product % has incomplete pricing/tax/UOM authority',v_line.product_id USING ERRCODE='22023';
+   END IF;
+   v_snapshot:=v_snapshot||jsonb_build_array(jsonb_build_object(
+     'product_id',v_line.product_id,'quantity',v_line.quantity,'selling_price',v_auth.selling_price,'currency',v_auth.currency,
+     'uom',v_auth.uom,'gst_rate',v_auth.gst_rate,'tax_inclusive',v_auth.tax_inclusive,'sku',v_auth.sku,'product_name',v_auth.product_name,
+     'minimum_order_quantity',v_auth.minimum_order_quantity,'order_increment',v_auth.order_increment,'min_carton_qty',v_auth.min_carton_qty));
+   v_total:=v_total+(v_line.quantity*v_auth.selling_price*
+     CASE WHEN v_auth.tax_inclusive THEN 1::numeric ELSE 1::numeric+(v_auth.gst_rate/100::numeric) END);
+ END LOOP;
+ IF jsonb_array_length(v_snapshot)=0 THEN RAISE EXCEPTION 'CHECKOUT_SNAPSHOT_INVALID: no checkout lines captured' USING ERRCODE='22023'; END IF;
+ v_total:=round(v_total,2);
+ IF v_total<=0 THEN RAISE EXCEPTION 'CHECKOUT_TOTAL_INVALID: Sales Order value must be positive' USING ERRCODE='22023'; END IF;
+ v_policy:=public.resolve_checkout_payment_policy_internal_v1(v_company_id,v_total,v_snapshot);
+ v_advance:=CASE WHEN v_policy IS NULL THEN public.calculate_sales_order_advance_v1(v_total)
+   ELSE (v_policy->>'advance_required_minor')::numeric/100 END;
+ IF v_advance<0 OR (v_advance=0 AND (v_policy->>'advance_tier') IS DISTINCT FROM 'zero')
+ THEN RAISE EXCEPTION 'CHECKOUT_ADVANCE_INVALID' USING ERRCODE='22023'; END IF;
+ PERFORM set_config('app.sales_order_authority','CUSTOMER_CHECKOUT',true);
+ INSERT INTO public.sales_order_creation_scopes(backend_pid,transaction_id,authority) VALUES(pg_backend_pid(),txid_current(),'CUSTOMER_CHECKOUT')
+ ON CONFLICT(backend_pid,transaction_id) DO UPDATE SET authority=EXCLUDED.authority,created_at=statement_timestamp();
+ INSERT INTO public.orders(company_id,status,order_origin,checkout_idempotency_key,checkout_snapshot,requested_dispatch_date,tracking_token,sales_order_value,advance_required)
+ VALUES(v_company_id,'submitted','CUSTOMER_APP',btrim(p_idempotency_key),v_snapshot,p_requested_dispatch_date,encode(extensions.gen_random_bytes(16),'hex'),v_total,v_advance)
+ RETURNING id,orders.order_number INTO v_order_id,v_order_number;
+ IF v_policy IS NOT NULL THEN
+   v_accepted_at:=clock_timestamp();
+   INSERT INTO public.order_payment_policy_snapshots(order_id,company_id,policy_terms,accepted_at,transfer_expires_at)
+   VALUES(v_order_id,v_company_id,v_policy,v_accepted_at,public.accepted_order_transfer_expires_at_v1(v_accepted_at));
+ END IF;
+ DELETE FROM public.sales_order_creation_scopes WHERE backend_pid=pg_backend_pid() AND transaction_id=txid_current();
+ FOR v_line IN SELECT l.* FROM public.customer_order_draft_lines l WHERE l.draft_id=v_draft.id LOOP
+   INSERT INTO public.order_items(order_id,product_id,quantity,pack_size) VALUES(v_order_id,v_line.product_id,v_line.quantity,v_line.uom_snapshot);
+ END LOOP;
+ UPDATE public.customer_order_drafts SET status='promoted',promoted_order_id=v_order_id,updated_at=now() WHERE id=v_draft.id;
+ PERFORM public.customer_order_draft_audit_v1(v_draft.id,v_company_id,v_uid,'PROMOTE',jsonb_build_object('order_id',v_order_id,'idempotency_key',btrim(p_idempotency_key)));
+ RETURN QUERY SELECT v_order_id,v_order_number,o.sales_order_value,o.advance_required,v_draft.id,false FROM public.orders o WHERE o.id=v_order_id;
+EXCEPTION WHEN unique_violation THEN
+ SELECT o.id,o.order_number,o.sales_order_value,o.advance_required INTO v_existing_order_id,v_existing_order_number,v_existing_so_value,v_existing_advance
+ FROM public.orders o WHERE o.company_id=v_company_id AND o.order_origin='CUSTOMER_APP' AND o.checkout_idempotency_key=btrim(p_idempotency_key) LIMIT 1;
+ IF v_existing_order_id IS NULL THEN RAISE; END IF;
+ SELECT d.id INTO v_promoted_draft_id FROM public.customer_order_drafts d WHERE d.promoted_order_id=v_existing_order_id LIMIT 1;
+ RETURN QUERY SELECT v_existing_order_id,v_existing_order_number,v_existing_so_value,v_existing_advance,v_promoted_draft_id,true;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.submit_customer_order_quoted_v1(p_idempotency_key text, p_quote_fingerprint text, p_requested_dispatch_date date DEFAULT NULL::date)
+ RETURNS TABLE(order_id uuid, order_number text, sales_order_value numeric, advance_required numeric, draft_id uuid, is_duplicate_submission boolean)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'auth', 'extensions'
+AS $function$
+DECLARE v_company_id uuid; v_draft_id uuid; v_quote jsonb; v_result record; v_final_lines jsonb; v_expires timestamptz; v_frozen_policy jsonb;
+BEGIN
+ IF auth.uid() IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED' USING ERRCODE='28000'; END IF;
+ IF p_quote_fingerprint IS NULL OR p_quote_fingerprint !~ '^[0-9a-f]{32}$' THEN RAISE EXCEPTION 'QUOTE_APPROVAL_REQUIRED' USING ERRCODE='22023'; END IF;
+ v_company_id:=public.customer_buyer_eligible_company_id();
+ IF v_company_id IS NULL THEN RAISE EXCEPTION 'COMPANY_ACCESS_REQUIRED' USING ERRCODE='42501'; END IF;
+ IF coalesce(btrim(p_idempotency_key),'')='' THEN RAISE EXCEPTION 'VALIDATION_FAILED' USING ERRCODE='22023'; END IF;
+ -- Same advisory lock, same order (advisory then draft row) as the canonical writer: no lock-order inversion.
+ PERFORM pg_advisory_xact_lock(hashtextextended('customer_checkout:'||v_company_id::text||':'||btrim(p_idempotency_key),0));
+ -- Replay is allowed only for the SAME approved commercial quote.
+ -- Reconstruct its fingerprint from the immutable order snapshot and promoted draft.
+ -- Never use live catalogue prices for replay: they may have changed since approval.
+ IF EXISTS (SELECT 1 FROM public.orders o WHERE o.company_id=v_company_id AND o.order_origin='CUSTOMER_APP'
+            AND o.checkout_idempotency_key=btrim(p_idempotency_key)) THEN
+   SELECT jsonb_build_object('draft_id',d.id,
+     -- The quote sorts lines by product UUID; the canonical writer stores them in unspecified scan order.
+     -- Normalize the immutable stored snapshot before reconstructing the original fingerprint.
+     'lines',(SELECT coalesce(jsonb_agg(s.line ORDER BY (s.line->>'product_id')::uuid),'[]'::jsonb)
+              FROM jsonb_array_elements(o.checkout_snapshot) AS s(line)),
+     'sales_order_value',o.sales_order_value,'advance_required',o.advance_required)
+   INTO v_quote FROM public.orders o
+   JOIN public.customer_order_drafts d ON d.promoted_order_id=o.id AND d.company_id=v_company_id
+   WHERE o.company_id=v_company_id AND o.order_origin='CUSTOMER_APP'
+     AND o.checkout_idempotency_key=btrim(p_idempotency_key);
+   SELECT s.policy_terms INTO v_frozen_policy FROM public.order_payment_policy_snapshots s
+     JOIN public.orders o ON o.id=s.order_id AND o.company_id=s.company_id
+     WHERE o.company_id=v_company_id AND o.order_origin='CUSTOMER_APP' AND o.checkout_idempotency_key=btrim(p_idempotency_key);
+   IF v_frozen_policy IS NOT NULL THEN v_quote:=v_quote||jsonb_build_object('payment_policy',v_frozen_policy); END IF;
+   IF v_quote IS NULL OR md5(v_quote::text) IS DISTINCT FROM p_quote_fingerprint
+   THEN RAISE EXCEPTION 'QUOTE_CHANGED_REFRESH_REQUIRED' USING ERRCODE='22023'; END IF;
+   RETURN QUERY SELECT * FROM public.submit_customer_order_v1(p_idempotency_key,p_requested_dispatch_date);
+   RETURN;
+ END IF;
+ IF p_requested_dispatch_date IS NOT NULL AND p_requested_dispatch_date < current_date
+ THEN RAISE EXCEPTION 'DISPATCH_DATE_IN_PAST' USING ERRCODE='22023'; END IF;
+ SELECT d.id INTO v_draft_id FROM public.customer_order_drafts d WHERE d.company_id=v_company_id AND d.status='active'
+ ORDER BY d.updated_at DESC,d.created_at DESC,d.id LIMIT 1 FOR UPDATE;
+ IF v_draft_id IS NULL THEN RAISE EXCEPTION 'DRAFT_NOT_FOUND' USING ERRCODE='P0002'; END IF;
+ IF public.customer_draft_last_activity_v1(v_draft_id) < statement_timestamp() - public.customer_draft_ttl_v1()
+ THEN RAISE EXCEPTION 'DRAFT_EXPIRED' USING ERRCODE='22023'; END IF;
+ SELECT qi.expires_at INTO v_expires FROM public.customer_checkout_quote_issues qi
+  WHERE qi.company_id=v_company_id AND qi.draft_id=v_draft_id AND qi.fingerprint=p_quote_fingerprint;
+ IF v_expires IS NULL THEN RAISE EXCEPTION 'QUOTE_CHANGED_REFRESH_REQUIRED' USING ERRCODE='22023'; END IF;
+ IF v_expires <= statement_timestamp() THEN RAISE EXCEPTION 'QUOTE_EXPIRED' USING ERRCODE='22023'; END IF;
+ PERFORM public.customer_recompute_draft_readiness_v1(v_draft_id);
+ IF NOT EXISTS (SELECT 1 FROM public.customer_order_drafts d WHERE d.id=v_draft_id AND d.status='active' AND d.readiness_status='ready')
+ THEN RAISE EXCEPTION 'DRAFT_NOT_READY' USING ERRCODE='22023'; END IF;
+ v_quote:=public.customer_checkout_quote_v1();
+ IF v_quote->>'draft_id' IS DISTINCT FROM v_draft_id::text OR v_quote->>'fingerprint' IS DISTINCT FROM p_quote_fingerprint
+ THEN RAISE EXCEPTION 'QUOTE_CHANGED_REFRESH_REQUIRED' USING ERRCODE='22023'; END IF;
+ SELECT * INTO v_result FROM public.submit_customer_order_v1(p_idempotency_key,p_requested_dispatch_date);
+ -- The canonical writer re-resolves prices and taxes after the quote check. Validate the
+ -- ENTIRE persisted immutable commercial snapshot: offsetting price changes can leave totals equal.
+ -- Any mismatch raises an exception and rolls back the order, items, and draft promotion.
+ IF v_result.order_id IS NULL OR v_result.draft_id IS DISTINCT FROM v_draft_id
+    OR v_result.is_duplicate_submission IS DISTINCT FROM false
+ THEN RAISE EXCEPTION 'QUOTE_CHANGED_REFRESH_REQUIRED' USING ERRCODE='22023'; END IF;
+ SELECT coalesce(jsonb_agg(s.line ORDER BY (s.line->>'product_id')::uuid),'[]'::jsonb)
+   INTO v_final_lines
+   FROM public.orders o
+   CROSS JOIN LATERAL jsonb_array_elements(o.checkout_snapshot) AS s(line)
+   WHERE o.id=v_result.order_id AND o.company_id=v_company_id AND o.order_origin='CUSTOMER_APP';
+ SELECT s.policy_terms INTO v_frozen_policy FROM public.order_payment_policy_snapshots s WHERE s.order_id=v_result.order_id AND s.company_id=v_company_id;
+ IF v_frozen_policy IS DISTINCT FROM (v_quote->'payment_policy')
+    OR v_final_lines IS DISTINCT FROM (v_quote->'lines')
+    OR v_result.sales_order_value IS DISTINCT FROM (v_quote->>'sales_order_value')::numeric
+    OR v_result.advance_required IS DISTINCT FROM (v_quote->>'advance_required')::numeric
+ THEN RAISE EXCEPTION 'QUOTE_CHANGED_REFRESH_REQUIRED' USING ERRCODE='22023'; END IF;
+ RETURN QUERY SELECT v_result.order_id,v_result.order_number,v_result.sales_order_value,
+   v_result.advance_required,v_result.draft_id,v_result.is_duplicate_submission;
+END $function$;
+
+CREATE OR REPLACE FUNCTION public.build_sales_order_commercial_snapshot_v1(p_order_id uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE
+ v_order public.orders%rowtype; v_company public.companies%rowtype; v_lines jsonb:='[]'::jsonb; v_unavailable_product uuid;
+ v_source_reference text; v_source_draft_id uuid; v_expected_advance numeric; v_snapshot_total numeric; v_terms jsonb; v_payment_snapshot public.order_payment_policy_snapshots%ROWTYPE;
+BEGIN
+ SELECT * INTO v_order FROM public.orders WHERE id=p_order_id FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'ORDER_NOT_FOUND' USING ERRCODE='P0001'; END IF;
+ SELECT * INTO v_company FROM public.companies WHERE id=v_order.company_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'ORDER_COMPANY_REQUIRED' USING ERRCODE='P0001'; END IF;
+ IF v_order.order_origin='CUSTOMER_APP' THEN
+   v_snapshot_total:=public.customer_checkout_snapshot_total_v1(p_order_id);
+   IF v_order.sales_order_value IS DISTINCT FROM v_snapshot_total THEN
+     RAISE EXCEPTION 'CHECKOUT_ORDER_TOTAL_MISMATCH: stored %, snapshot %',v_order.sales_order_value,v_snapshot_total USING ERRCODE='P0001';
+   END IF;
+   SELECT * INTO v_payment_snapshot FROM public.order_payment_policy_snapshots WHERE order_id=p_order_id AND company_id=v_order.company_id;
+   IF FOUND THEN
+     v_terms:=v_payment_snapshot.policy_terms;
+     IF (v_terms->>'order_value_minor')::numeric/100 IS DISTINCT FROM v_snapshot_total THEN
+       RAISE EXCEPTION 'COMMERCIAL_POLICY_SNAPSHOT_TOTAL_MISMATCH' USING ERRCODE='40001';
+     END IF;
+     v_expected_advance:=(v_terms->>'advance_required_minor')::numeric/100;
+   ELSE
+     v_expected_advance:=public.calculate_sales_order_advance_v1(v_snapshot_total);
+   END IF;
+   IF v_order.advance_required IS DISTINCT FROM v_expected_advance THEN
+     RAISE EXCEPTION 'GOVERNED_ADVANCE_STALE: stored %, expected % for checkout value %',v_order.advance_required,v_expected_advance,v_snapshot_total USING ERRCODE='P0001';
+   END IF;
+   SELECT coalesce(jsonb_agg(jsonb_build_object(
+     'order_item_id',q.id,'product_id',q.product_id,'sku',q.sku,'product_name',q.product_name,'quantity',q.quantity,
+     'uom',q.uom,'pack_size',q.uom,'carton_type',q.carton_type,'unit_price',q.selling_price,'discount_amount',0,
+     'taxable_value',round(q.taxable_value,2),'tax_amount',round(q.line_total-q.taxable_value,2),'currency',q.currency,
+     'gst_rate',q.gst_rate,'tax_inclusive',q.tax_inclusive,'line_total',round(q.line_total,2)) ORDER BY q.id),'[]'::jsonb) INTO v_lines
+   FROM (
+     SELECT oi.id,oi.product_id,oi.carton_type,s.line->>'sku' sku,s.line->>'product_name' product_name,
+       (s.line->>'quantity')::numeric quantity,s.line->>'uom' uom,(s.line->>'selling_price')::numeric selling_price,
+       s.line->>'currency' currency,(s.line->>'gst_rate')::numeric gst_rate,(s.line->>'tax_inclusive')::boolean tax_inclusive,
+       CASE WHEN (s.line->>'tax_inclusive')::boolean AND (s.line->>'gst_rate')::numeric>0
+         THEN (s.line->>'quantity')::numeric*(s.line->>'selling_price')::numeric/(1+(s.line->>'gst_rate')::numeric/100)
+         ELSE (s.line->>'quantity')::numeric*(s.line->>'selling_price')::numeric END taxable_value,
+       (s.line->>'quantity')::numeric*(s.line->>'selling_price')::numeric*
+       CASE WHEN (s.line->>'tax_inclusive')::boolean THEN 1 ELSE 1+(s.line->>'gst_rate')::numeric/100 END line_total
+     FROM public.order_items oi JOIN LATERAL
+       (SELECT x.line FROM jsonb_array_elements(v_order.checkout_snapshot) x(line) WHERE (x.line->>'product_id')::uuid=oi.product_id) s ON true
+     WHERE oi.order_id=p_order_id
+   ) q;
+ ELSE
+   v_expected_advance:=public.calculate_sales_order_advance_v1(v_order.sales_order_value);
+   IF v_order.advance_required IS DISTINCT FROM v_expected_advance THEN
+     RAISE EXCEPTION 'GOVERNED_ADVANCE_STALE: stored %, expected % for sales order value %',v_order.advance_required,v_expected_advance,v_order.sales_order_value USING ERRCODE='P0001';
+   END IF;
+   SELECT oi.product_id INTO v_unavailable_product FROM public.order_items oi LEFT JOIN LATERAL
+     public.customer_resolve_buyer_product_authority_v1(v_order.company_id,oi.product_id) a ON true
+     WHERE oi.order_id=p_order_id AND NOT coalesce(a.is_available,false) ORDER BY oi.id LIMIT 1;
+   IF v_unavailable_product IS NOT NULL THEN RAISE EXCEPTION 'PRODUCT_UNAVAILABLE' USING ERRCODE='P0001'; END IF;
+   SELECT coalesce(jsonb_agg(jsonb_build_object(
+     'order_item_id',q.id,'product_id',q.product_id,'sku',q.sku,'product_name',q.product_name,'quantity',q.quantity,
+     'uom',coalesce(q.pack_size,q.uom),'pack_size',q.pack_size,'carton_type',q.carton_type,'unit_price',q.selling_price,
+     'discount_amount',0,'taxable_value',round(q.taxable_value,2),'tax_amount',round(q.line_total-q.taxable_value,2),
+     'currency',q.currency,'gst_rate',q.gst_rate,'tax_inclusive',q.tax_inclusive,'line_total',round(q.line_total,2)) ORDER BY q.id),'[]'::jsonb) INTO v_lines
+   FROM (
+     SELECT oi.id,oi.product_id,oi.quantity,oi.pack_size,oi.carton_type,p.sku,p.product_name,a.uom,a.selling_price,a.currency,
+       coalesce(a.gst_rate,0) gst_rate,coalesce(a.tax_inclusive,false) tax_inclusive,
+       CASE WHEN coalesce(a.tax_inclusive,false) AND coalesce(a.gst_rate,0)>0
+         THEN coalesce(oi.quantity,0)*coalesce(a.selling_price,0)/(1+a.gst_rate/100)
+         ELSE coalesce(oi.quantity,0)*coalesce(a.selling_price,0) END taxable_value,
+       coalesce(oi.quantity,0)*coalesce(a.selling_price,0)*
+       CASE WHEN coalesce(a.tax_inclusive,false) THEN 1 ELSE 1+coalesce(a.gst_rate,0)/100 END line_total
+     FROM public.order_items oi JOIN public.products p ON p.id=oi.product_id LEFT JOIN LATERAL
+       public.customer_resolve_buyer_product_authority_v1(v_order.company_id,oi.product_id) a ON true WHERE oi.order_id=p_order_id
+   ) q;
+ END IF;
+ IF jsonb_array_length(v_lines)=0 THEN RAISE EXCEPTION 'ORDER_HAS_NO_COMMERCIAL_LINES' USING ERRCODE='P0001'; END IF;
+ IF v_order.order_origin='WHATSAPP' THEN
+   SELECT source_reference INTO v_source_reference FROM public.sales_order_commercial_versions WHERE order_id=p_order_id ORDER BY version_number DESC LIMIT 1;
+   IF v_source_reference IS NULL THEN
+     SELECT d.id INTO v_source_draft_id FROM public.sales_order_drafts d WHERE d.promoted_order_id=p_order_id ORDER BY d.id LIMIT 1;
+     IF NOT FOUND THEN RAISE EXCEPTION 'WHATSAPP_SOURCE_REFERENCE_REQUIRED' USING ERRCODE='P0001'; END IF;
+     IF EXISTS(SELECT 1 FROM public.sales_order_drafts d WHERE d.promoted_order_id=p_order_id AND d.id<>v_source_draft_id) THEN
+       RAISE EXCEPTION 'WHATSAPP_SOURCE_REFERENCE_AMBIGUOUS' USING ERRCODE='P0001';
+     END IF;
+     v_source_reference:='wa-draft:'||v_source_draft_id::text;
+   END IF;
+ ELSE v_source_reference:=coalesce(v_order.checkout_idempotency_key,v_order.order_number); END IF;
+ RETURN jsonb_build_object('order_id',v_order.id,'order_number',v_order.order_number,'source_channel',v_order.order_origin,
+   'source_reference',v_source_reference,'company_id',v_company.id,'company_name',v_company.business_name,'branch_reference',null,
+   'contact_reference',null,'payment_terms',v_company.payment_terms,'requested_dispatch_date',v_order.requested_dispatch_date,
+   'lines',v_lines,'packing_charge',0,'other_approved_charges',0,'discount_total',0,'sales_order_value',v_order.sales_order_value,
+   'advance_required',v_order.advance_required,'advance_rule_version',
+   CASE WHEN v_terms IS NULL THEN 'advance-30pct-nearest-inr-500/v2' ELSE 'OA-FIN-PAY-002' END)
+   || CASE WHEN v_terms IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('payment_policy',v_terms,
+      'payment_accepted_at',v_payment_snapshot.accepted_at,'transfer_expires_at',v_payment_snapshot.transfer_expires_at) END;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.create_sales_order_commercial_version_v1(
+  p_order_id uuid, p_change_reason text, p_correlation_id text, p_idempotency_key text, p_actor_id uuid DEFAULT auth.uid()
+) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE v_existing uuid; v_order public.orders%rowtype; v_snapshot jsonb; v_version int; v_id uuid;
+BEGIN
+  IF nullif(btrim(p_change_reason), '') IS NULL OR nullif(btrim(p_correlation_id), '') IS NULL OR nullif(btrim(p_idempotency_key), '') IS NULL THEN
+    RAISE EXCEPTION 'COMMERCIAL_VERSION_EVIDENCE_REQUIRED' USING ERRCODE = 'P0001';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('so-commercial-version:' || p_order_id::text, 0));
+  SELECT id INTO v_existing FROM public.sales_order_commercial_versions
+   WHERE idempotency_key = p_idempotency_key AND order_id = p_order_id;
+  IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
+  IF EXISTS (SELECT 1 FROM public.sales_order_commercial_versions WHERE idempotency_key = p_idempotency_key) THEN
+    RAISE EXCEPTION 'COMMERCIAL_VERSION_IDEMPOTENCY_CONFLICT' USING ERRCODE = '23505';
+  END IF;
+  SELECT * INTO v_order FROM public.orders WHERE id = p_order_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ORDER_NOT_FOUND' USING ERRCODE = 'P0001'; END IF;
+  v_snapshot := public.build_sales_order_commercial_snapshot_v1(p_order_id);
+  SELECT coalesce(max(version_number), 0) + 1 INTO v_version FROM public.sales_order_commercial_versions WHERE order_id = p_order_id;
+  INSERT INTO public.sales_order_commercial_versions(order_id, version_number, supersedes_version_id, source_channel, source_reference,
+    commercial_snapshot, previous_commercial_snapshot, snapshot_fingerprint, sales_order_value, advance_required, advance_rule_version, change_reason, correlation_id, idempotency_key, created_by)
+  VALUES (p_order_id, v_version, (SELECT id FROM public.sales_order_commercial_versions WHERE order_id=p_order_id ORDER BY version_number DESC LIMIT 1),
+    v_order.order_origin, v_snapshot->>'source_reference', v_snapshot,
+    (SELECT commercial_snapshot FROM public.sales_order_commercial_versions WHERE order_id=p_order_id ORDER BY version_number DESC LIMIT 1), md5(v_snapshot::text),
+    v_order.sales_order_value, v_order.advance_required, v_snapshot->>'advance_rule_version', p_change_reason, p_correlation_id, p_idempotency_key, p_actor_id) RETURNING id INTO v_id;
+  UPDATE public.orders SET commercial_current_version=v_version, commercial_versioned_at=statement_timestamp() WHERE id=p_order_id;
+  RETURN v_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.recalculate_customer_app_order_financials(p_order_id uuid)
+RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE v_origin text; v_total numeric; v_terms jsonb;
+BEGIN
+ SELECT o.order_origin INTO v_origin FROM public.orders o WHERE o.id=p_order_id FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'ORDER_NOT_FOUND' USING ERRCODE='P0002'; END IF;
+ IF v_origin IS DISTINCT FROM 'CUSTOMER_APP' THEN RAISE EXCEPTION 'ORDER_SOURCE_MISMATCH' USING ERRCODE='P0001'; END IF;
+ v_total:=public.customer_checkout_snapshot_total_v1(p_order_id);
+ SELECT policy_terms INTO v_terms FROM public.order_payment_policy_snapshots WHERE order_id=p_order_id;
+ IF v_terms IS NOT NULL AND (v_terms->>'order_value_minor')::numeric/100 IS DISTINCT FROM v_total THEN
+   RAISE EXCEPTION 'COMMERCIAL_POLICY_SNAPSHOT_TOTAL_MISMATCH' USING ERRCODE='40001';
+ END IF;
+ UPDATE public.orders SET sales_order_value=v_total,advance_required=CASE WHEN v_terms IS NULL
+   THEN public.calculate_sales_order_advance_v1(v_total) ELSE (v_terms->>'advance_required_minor')::numeric/100 END WHERE id=p_order_id;
+ RETURN v_total;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.get_finance_operations_clearance_facts_v1(
+  p_order_id uuid,
+  p_pi_id uuid,
+  p_commercial_version_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public, auth
+AS $$
+DECLARE
+  v_order public.orders%rowtype;
+  v_pi public.sales_order_proforma_invoices%rowtype;
+  v_version public.sales_order_commercial_versions%rowtype;
+  v_payment jsonb;
+  v_value numeric;
+  v_required numeric;
+  v_verified numeric;
+  v_wallet_applied numeric;
+  v_credit numeric;
+  v_covered numeric;
+  v_latest_decision text;
+  v_latest_event uuid;
+  v_terms jsonb;
+  v_policy_no_advance boolean := false;
+BEGIN
+  IF auth.uid() IS NULL OR NOT public.is_internal_staff(auth.uid()) THEN
+    RAISE EXCEPTION 'FINANCE_CLEARANCE_FACTS_INTERNAL_ONLY' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM public.assert_order_payment_binding_v1(p_order_id, p_pi_id, p_commercial_version_id);
+  SELECT * INTO v_order FROM public.orders WHERE id = p_order_id;
+  SELECT * INTO v_pi FROM public.sales_order_proforma_invoices
+   WHERE id = p_pi_id AND order_id = p_order_id AND commercial_version_id = p_commercial_version_id;
+  SELECT * INTO v_version FROM public.sales_order_commercial_versions
+   WHERE id = p_commercial_version_id AND order_id = p_order_id;
+  IF v_order.company_id IS NULL OR v_pi.id IS NULL OR v_version.id IS NULL THEN
+    RAISE EXCEPTION 'FINANCE_CLEARANCE_BINDING_INCOMPLETE' USING ERRCODE = '40001';
+  END IF;
+
+  v_value := v_version.sales_order_value;
+  v_required := v_version.advance_required;
+  IF v_version.advance_rule_version='OA-FIN-PAY-002' THEN
+    SELECT policy_terms INTO v_terms FROM public.order_payment_policy_snapshots WHERE order_id=p_order_id AND company_id=v_order.company_id;
+    IF v_terms IS NULL OR v_terms IS DISTINCT FROM v_version.commercial_snapshot->'payment_policy'
+       OR (v_terms->>'order_value_minor')::numeric/100 IS DISTINCT FROM v_value
+       OR (v_terms->>'advance_required_minor')::numeric/100 IS DISTINCT FROM v_required THEN
+       RAISE EXCEPTION 'FINANCE_CLEARANCE_POLICY_BINDING_MISMATCH' USING ERRCODE='40001';
+    END IF;
+    v_policy_no_advance:=coalesce((v_terms->>'production_without_advance')::boolean,false);
+  END IF;
+  IF v_value IS NULL OR v_value < 0 OR v_required IS NULL OR v_required < 0
+     OR (v_value > 0 AND v_required <= 0 AND (v_terms->>'advance_tier') IS DISTINCT FROM 'zero')
+     OR v_pi.frozen_commercial_snapshot IS DISTINCT FROM v_version.commercial_snapshot
+     OR v_pi.frozen_snapshot_fingerprint IS DISTINCT FROM v_version.snapshot_fingerprint
+     OR md5(v_pi.frozen_commercial_snapshot::text) IS DISTINCT FROM v_pi.frozen_snapshot_fingerprint
+     OR (v_pi.frozen_commercial_snapshot ->> 'sales_order_value')::numeric IS DISTINCT FROM v_value
+     OR (v_pi.frozen_commercial_snapshot ->> 'advance_required')::numeric IS DISTINCT FROM v_required THEN
+    RAISE EXCEPTION 'FINANCE_CLEARANCE_COMMERCIAL_TRUTH_INCOMPLETE' USING ERRCODE = '40001';
+  END IF;
+
+  v_payment := public.get_order_payment_facts_v1(p_pi_id);
+  v_verified := coalesce((v_payment ->> 'verified_total')::numeric, 0);
+
+  -- Only a positive, still-effective governed debit applied to this exact
+  -- commercial obligation contributes. A later reversal_of_id removes the
+  -- original debit from coverage instead of leaving stale funding behind.
+  SELECT coalesce(sum(w.amount), 0) INTO v_wallet_applied
+    FROM public.wallet_transactions w
+   WHERE w.order_id = p_order_id
+     AND w.proforma_invoice_id = p_pi_id
+     AND w.commercial_version_id = p_commercial_version_id
+     AND w.direction = 'debit'
+     AND w.amount > 0
+     AND NOT EXISTS (
+       SELECT 1 FROM public.wallet_transactions r
+        WHERE r.reversal_of_id = w.id
+     );
+
+  SELECT coalesce(sum(c.requested_amount), 0) INTO v_credit
+    FROM public.credit_requests c
+   WHERE c.order_id = p_order_id
+     AND c.proforma_invoice_id = p_pi_id
+     AND c.commercial_version_id = p_commercial_version_id
+     AND c.status = 'approved'
+     AND c.requested_amount > 0
+     AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp());
+
+  v_covered := v_verified + v_wallet_applied + v_credit;
+
+  SELECT e.id, e.decision INTO v_latest_event, v_latest_decision
+    FROM public.finance_clearance_events e
+   WHERE e.order_id = p_order_id AND e.clearance_type = 'OPERATIONS'
+   ORDER BY e.created_at DESC, e.id DESC LIMIT 1;
+
+  RETURN jsonb_build_object(
+    'order_id', p_order_id,
+    'company_id', v_order.company_id,
+    'pi_id', p_pi_id,
+    'commercial_version_id', p_commercial_version_id,
+    'commercial_value', v_value,
+    'advance_rule_version', v_version.advance_rule_version,
+    'required_advance', v_required,
+    'verified_payment_amount', v_verified,
+    'wallet_applied_amount', v_wallet_applied,
+    'approved_credit_amount', v_credit,
+    'covered_amount', v_covered,
+    'eligible_for_operations_clearance', (v_policy_no_advance OR (v_covered >= v_required AND (v_required>0 OR v_terms IS NULL OR v_covered>=v_value))),
+    'approved_production_without_advance',v_policy_no_advance,
+    'latest_clearance_event_id', v_latest_event,
+    'latest_clearance_decision', v_latest_decision,
+    'payment_facts', v_payment,
+    'facts_as_of', statement_timestamp(),
+    'payment_verified_is_not_clearance', true,
+    'advance_requirement_is_frozen_commercial_truth', true,
+    'wallet_coverage_excludes_reversed_debits', true
+  );
+END;
+$$;
+
+
+REVOKE ALL ON FUNCTION public.customer_checkout_quote_v1() FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.customer_checkout_quote_v1() TO authenticated;
+REVOKE ALL ON FUNCTION public.submit_customer_order_quoted_v1(text,text,date) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.submit_customer_order_quoted_v1(text,text,date) TO authenticated;
+REVOKE ALL ON FUNCTION public.submit_customer_order_v1(text,date) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.submit_customer_order_v1(text,date) TO service_role;
+REVOKE ALL ON FUNCTION public.build_sales_order_commercial_snapshot_v1(uuid) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION public.create_sales_order_commercial_version_v1(uuid,text,text,text,uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.create_sales_order_commercial_version_v1(uuid,text,text,text,uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.recalculate_customer_app_order_financials(uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.recalculate_customer_app_order_financials(uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.get_finance_operations_clearance_facts_v1(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.get_finance_operations_clearance_facts_v1(uuid,uuid,uuid) TO authenticated;
+
+
+-- Accepted terms are facts only. No client can change policy or acceptance time.
+CREATE FUNCTION public.get_accepted_order_payment_policy_v1(p_order_id uuid)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,auth
+AS $$
+DECLARE v_order public.orders%ROWTYPE; v_snapshot public.order_payment_policy_snapshots%ROWTYPE;
+BEGIN
+ IF auth.uid() IS NULL THEN RAISE EXCEPTION 'PAYMENT_POLICY_AUTH_REQUIRED' USING ERRCODE='42501'; END IF;
+ SELECT * INTO v_order FROM public.orders WHERE id=p_order_id;
+ IF NOT FOUND OR (NOT public.is_internal_staff(auth.uid()) AND v_order.company_id IS DISTINCT FROM public.customer_buyer_eligible_company_id()) THEN
+   RAISE EXCEPTION 'PAYMENT_POLICY_SCOPE_REQUIRED' USING ERRCODE='42501';
+ END IF;
+ SELECT * INTO v_snapshot FROM public.order_payment_policy_snapshots WHERE order_id=p_order_id AND company_id=v_order.company_id;
+ IF NOT FOUND THEN RETURN jsonb_build_object('contract','OA-FIN-PAY-002','order_id',p_order_id,'company_id',v_order.company_id,'available',false); END IF;
+ RETURN v_snapshot.policy_terms||jsonb_build_object('order_id',p_order_id,'available',true,
+  'accepted_at',v_snapshot.accepted_at,'transfer_expires_at',v_snapshot.transfer_expires_at,
+  'transfer_window_state',CASE WHEN statement_timestamp()<v_snapshot.transfer_expires_at THEN 'open' ELSE 'refresh_required' END,
+  'provider_required',false);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.get_accepted_order_payment_policy_v1(uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.get_accepted_order_payment_policy_v1(uuid) TO authenticated;
