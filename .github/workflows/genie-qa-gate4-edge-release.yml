@@ -194,7 +194,36 @@ jobs:
           # Keep the AI route inert before deploying any part of this wave.
           supabase secrets set AI_STUDIO_AI_ENABLED=false --project-ref "$QA_PROJECT_REF" --yes
           api="https://api.supabase.com/v1/projects/$QA_PROJECT_REF"
+          # Setting an Edge secret can advance function versions. Re-read and
+          # verify immutable identity, source bundle, JWT and status before
+          # accepting any version-only change as the deployment baseline.
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions" \
+            > "$RUNNER_TEMP/gate4-after-secret.json"
+          for inventory in "$RUNNER_TEMP/gate4-functions-before.json" "$RUNNER_TEMP/gate4-after-secret.json"; do
+            jq -e 'type=="array" and (map(.slug)|unique|length == length) and
+              all(.[]; (.id|type)=="string" and (.slug|type)=="string" and
+                (.version|type)=="number" and (.status|type)=="string" and
+                (.verify_jwt|type)=="boolean" and (.ezbr_sha256|type)=="string" and
+                (.ezbr_sha256|test("^[a-f0-9]{64}$")))' "$inventory" >/dev/null || {
+                  echo "::error::GATE4_INVENTORY_INVALID_AFTER_SECRET"; exit 1;
+                }
+          done
+          jq -S '[.[]|{id,slug,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
+            "$RUNNER_TEMP/gate4-functions-before.json" > "$RUNNER_TEMP/gate4-pre-secret-identity.json"
+          jq -S '[.[]|{id,slug,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
+            "$RUNNER_TEMP/gate4-after-secret.json" > "$RUNNER_TEMP/gate4-post-secret-identity.json"
+          cmp -s "$RUNNER_TEMP/gate4-pre-secret-identity.json" "$RUNNER_TEMP/gate4-post-secret-identity.json" || {
+            echo "::error::GATE4_SECRET_UPDATE_CHANGED_FUNCTION_IDENTITY_OR_SOURCE"; exit 1;
+          }
+          jq -e --slurpfile before "$RUNNER_TEMP/gate4-functions-before.json" \
+            'all(.[]; . as $after | any($before[0][]; .slug == $after.slug and .version <= $after.version))' \
+            "$RUNNER_TEMP/gate4-after-secret.json" >/dev/null || {
+              echo "::error::GATE4_SECRET_UPDATE_VERSION_REGRESSION"; exit 1;
+            }
+          cp "$RUNNER_TEMP/gate4-after-secret.json" "$RUNNER_TEMP/gate4-functions-before.json"
           cp "$RUNNER_TEMP/gate4-functions-before.json" "$RUNNER_TEMP/gate4-stage-before.json"
+          echo GENIE_QA_GATE4_POST_SECRET_INVENTORY_VERIFIED
           for fn in buyer-login-gateway payment-provider-create-session catalogue-media-promote catalogue-ai-copy; do
             # Stop the wave on any deployment, readback, JWT or inventory mismatch.
             if [[ "$fn" == buyer-login-gateway || "$fn" == payment-provider-create-session ]]; then
@@ -212,13 +241,13 @@ jobs:
             python3 -I scripts/edge-function-source-manifest.py \
               "$RUNNER_TEMP/gate4-readback/$fn/supabase/functions" "$fn" \
               --output "$RUNNER_TEMP/gate4-$fn-readback.json"
-            cmp -s "$RUNNER_TEMP/gate4-$fn-source.json" "$RUNNER_TEMP/gate4-$fn-readback.json"
+            cmp -s "$RUNNER_TEMP/gate4-$fn-source.json" "$RUNNER_TEMP/gate4-$fn-readback.json" || { echo "::error::GATE4_SOURCE_MANIFEST_MISMATCH=$fn"; exit 1; }
             curl --fail --silent --show-error --max-time 30 \
               -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions/$fn" \
               > "$RUNNER_TEMP/gate4-$fn-metadata.json"
             jq -e --arg fn "$fn" --argjson jwt "$jwt" \
               '.slug==$fn and .status=="ACTIVE" and .verify_jwt==$jwt and (.version|type)=="number"' \
-              "$RUNNER_TEMP/gate4-$fn-metadata.json" >/dev/null
+              "$RUNNER_TEMP/gate4-$fn-metadata.json" >/dev/null || { echo "::error::GATE4_FUNCTION_METADATA_MISMATCH=$fn"; exit 1; }
             curl --fail --silent --show-error --max-time 30 \
               -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$api/functions" \
               > "$RUNNER_TEMP/gate4-functions-after.json"
@@ -226,7 +255,7 @@ jobs:
               "$RUNNER_TEMP/gate4-stage-before.json" > "$RUNNER_TEMP/gate4-stage-others-before.json"
             jq -S --arg fn "$fn" '[.[]|select(.slug!=$fn)|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
               "$RUNNER_TEMP/gate4-functions-after.json" > "$RUNNER_TEMP/gate4-stage-others-after.json"
-            cmp -s "$RUNNER_TEMP/gate4-stage-others-before.json" "$RUNNER_TEMP/gate4-stage-others-after.json"
+            cmp -s "$RUNNER_TEMP/gate4-stage-others-before.json" "$RUNNER_TEMP/gate4-stage-others-after.json" || { echo "::error::GATE4_UNRELATED_FUNCTION_CHANGED_AFTER=$fn"; exit 1; }
             cp "$RUNNER_TEMP/gate4-functions-after.json" "$RUNNER_TEMP/gate4-stage-before.json"
             echo "GENIE_QA_GATE4_FUNCTION_ATTESTED=$fn"
           done
@@ -234,7 +263,7 @@ jobs:
             "$RUNNER_TEMP/gate4-functions-before.json" > "$RUNNER_TEMP/gate4-unrelated-before.json"
           jq -S '[.[]|select(.slug!="buyer-login-gateway" and .slug!="payment-provider-create-session" and .slug!="catalogue-media-promote" and .slug!="catalogue-ai-copy")|{slug,version,status,verify_jwt,ezbr_sha256}]|sort_by(.slug)' \
             "$RUNNER_TEMP/gate4-functions-after.json" > "$RUNNER_TEMP/gate4-unrelated-after.json"
-          cmp -s "$RUNNER_TEMP/gate4-unrelated-before.json" "$RUNNER_TEMP/gate4-unrelated-after.json"
+          cmp -s "$RUNNER_TEMP/gate4-unrelated-before.json" "$RUNNER_TEMP/gate4-unrelated-after.json" || { echo "::error::GATE4_UNRELATED_FUNCTION_FINAL_MISMATCH"; exit 1; }
           for protected_fn in msg91-otp msg91-session-bridge ai-order-parse; do
             jq -e --arg fn "$protected_fn" 'any(.[]; .slug == $fn and .status == "ACTIVE" and (.version|type)=="number")' \
               "$RUNNER_TEMP/gate4-functions-after.json" >/dev/null || {
