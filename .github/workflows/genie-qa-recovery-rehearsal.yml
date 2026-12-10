@@ -71,6 +71,21 @@ jobs:
               QA_EXPECTED_ROLE_CENSUS='18|ed8cdb7b21f115022f9a9c3157c6652310ecc3d246359162c1db10d705d0018b|29|32d165ce589d74c9a0029267f8b83fa81f6b10fe9ae5f9643551349dad07f051'
               approved_baseline=533:20261126060000:5a0094bb85895a2f1f510b9adbc99fa152ccf0cb887f5e46790ddff194c662f5
               ;;
+            16363089353)
+              QA_SOURCE_SHA=539a3b4e38fcd38b7d5c6575c2b15a1857d1276f
+              QA_SOURCE_RUN=48466504562
+              QA_ARTIFACT_DIGEST=6d028bab460d0efa0920cb4801d54ced5cf4ed9f38f2edf649ab97412eb63560
+              QA_ARTIFACT_NAME=genie-qa-encrypted-recovery-48466504562-1
+              QA_EXPECTED_ROLE_CENSUS='18|ed8cdb7b21f115022f9a9c3157c6652310ecc3d246359162c1db10d705d0018b|29|32d165ce589d74c9a0029267f8b83fa81f6b10fe9ae5f9643551349dad07f051'
+              approved_baseline=540:20261208100000:0bd3570b4634d927594d04bd5f377fadee24bb427c79d17b24763f2a1bcac478
+              # The restored archive may support the new dispatch SHA only
+              # when the preflight source differs solely by this archive pin.
+              if ! git diff --quiet --no-ext-diff "$QA_SOURCE_SHA" HEAD -- . \
+                ':(top,exclude).github/workflows/genie-qa-recovery-rehearsal.yml'; then
+                echo "::error::QA_REHEARSAL_PREFLIGHT_SOURCE_DRIFT"
+                exit 1
+              fi
+              ;;
             *)
               echo "::error::QA_REHEARSAL_ARTIFACT_NOT_APPROVED"
               exit 1
