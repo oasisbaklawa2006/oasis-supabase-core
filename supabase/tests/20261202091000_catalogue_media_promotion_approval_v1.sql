@@ -1,7 +1,7 @@
 -- Contracts: 20261202091000_catalogue_media_promotion_approval_v1.sql and
 -- 20261209170000_gate4_trace_and_media_authority.sql (disposable fixtures; rolls back).
 begin;
-select plan(60);
+select plan(61);
 
 select is(
   array(select privilege from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) privilege
@@ -266,7 +266,7 @@ SELECT is((SELECT hero_image_url FROM public.published_products_v1()
 INSERT INTO public.catalogue_media_submissions
  (id, source_app, target_table, target_record_id, operation, payload, status, submitted_by)
  SELECT patch.id, 'catalogue_app', 'products', approved.target_record_id, 'update',
-   jsonb_build_object('product_id', approved.payload->>'product_id', 'type', 'hero_image', 'alt_text', 'Reviewer edit'),
+   jsonb_build_object('product_id', approved.payload->>'product_id', 'type', ' hero_image ', 'alt_text', 'Reviewer edit'),
    'pending_approval', approved.submitted_by
  FROM (VALUES
    ('a1202100-0000-0000-0000-000000000029'::uuid, 'a1202100-0000-0000-0000-000000000028'::uuid),
@@ -275,12 +275,16 @@ INSERT INTO public.catalogue_media_submissions
  JOIN public.catalogue_media_submissions approved ON approved.id = patch.original;
 SET LOCAL ROLE authenticated;
 SELECT lives_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000029')$$,
- 'a reviewer can change an already promoted nonhero to hero');
+ 'a reviewer can change a promoted nonhero to hero with a whitespace-padded type');
 RESET ROLE;
 SELECT is((SELECT hero_image_url FROM public.published_products_v1()
  WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
  'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
- (SELECT result->>'promoted_path' FROM media_claim_test_raw), 'the reviewer type change publishes the proven copy');
+ (SELECT result->>'promoted_path' FROM media_claim_test_raw), 'the normalized reviewer type change publishes the proven copy');
+SELECT is((SELECT pm.type::text FROM public.product_media pm
+  JOIN public.catalogue_media_submissions approved ON approved.target_record_id = pm.id
+  WHERE approved.id = 'a1202100-0000-0000-0000-000000000028'),
+  'hero_image', 'the approved media row stores the canonical hero type');
 SET LOCAL ROLE authenticated;
 SELECT lives_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-00000000002a')$$,
  'a reviewer can edit the alt text of the previously selected hero');
@@ -288,7 +292,7 @@ RESET ROLE;
 SELECT is((SELECT hero_image_url FROM public.published_products_v1()
  WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
  'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
- (SELECT result->>'promoted_path' FROM media_claim_test_raw), 'editing the prior hero does not republish it');
+ (SELECT result->>'promoted_path' FROM media_claim_test_raw), 'editing the prior hero with a whitespace-padded type does not republish it');
 
 select * from finish();
 rollback;
