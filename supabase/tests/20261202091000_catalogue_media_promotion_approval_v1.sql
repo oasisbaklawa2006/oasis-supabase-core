@@ -123,7 +123,7 @@ INSERT INTO public.catalogue_media_submissions
  'pending_approval', 'a1202100-0000-0000-0000-000000000021');
 SET LOCAL ROLE authenticated;
 SELECT throws_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000023')$$,
- 'Media requires governed publication before approval', 'legacy wrapper holds the staged draft');
+ 'Media create draft requires file_url in payload', 'legacy wrapper holds the staged draft');
 SELECT throws_ok($$SELECT public.approve_catalogue_media_submission('a1202100-0000-0000-0000-000000000024')$$,
  'Governed media approval requires a confirmed promotion claim', 'legacy wrapper cannot approve a governed object URL without its draft claim');
 RESET ROLE;
