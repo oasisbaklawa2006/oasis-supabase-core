@@ -94,6 +94,12 @@ rebaseline = text.index('cp "$RUNNER_TEMP/gate4-after-secret.json" "$RUNNER_TEMP
 first_deploy = text.index('supabase --workdir "$release_dir" functions deploy')
 if not secret_write < identity_check < version_check < rebaseline < first_deploy:
     raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: unsafe post-secret inventory baseline")
+# jq's pipe binds loosest, so "unique|length == length" compares the deduplicated array with itself and always
+# passes. The unique count must be parenthesised so duplicate function slugs are actually rejected.
+if "unique|length == length" in text:
+    raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: duplicate-slug check compares the unique array with itself")
+if text.count("((map(.slug)|unique|length) == length)") != 2:
+    raise SystemExit("GATE4_QA_EDGE_WORKFLOW_DENIED: both inventory validations must reject duplicate slugs")
 for token in (
     '{id,slug,status,verify_jwt,ezbr_sha256}',
     '(.ezbr_sha256|test("^[a-f0-9]{64}$"))',
