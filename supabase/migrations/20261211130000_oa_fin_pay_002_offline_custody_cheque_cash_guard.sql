@@ -24,12 +24,13 @@ DECLARE
   v_receipt_id uuid := gen_random_uuid(); v_existing public.finance_receipts%ROWTYPE;
   v_remaining bigint := p_amount_minor; v_open bigint; v_apply bigint; v_applied bigint := 0; v_line integer := 0;
   v_found_selected integer := 0; v_is_selected boolean; v_type text; v_pay uuid; v_wallet_entry uuid;
+  v_allocation_ref text;
   v_corr text := 'finance-receipt:' || v_receipt_id::text; v_pi record;
   v_lines jsonb[] := '{}';
 BEGIN
   v_role := public.assert_credit_actor_v1(v_actor, 'SHORT_TERM');
   IF v_actor IS NULL OR v_role IS NULL THEN RAISE EXCEPTION 'FINANCE_RECEIPT_ACTOR_REQUIRED' USING ERRCODE = '42501'; END IF;
-  IF p_company_id IS NULL OR v_ref IS NULL OR length(v_ref) NOT BETWEEN 6 AND 64
+  IF p_company_id IS NULL OR v_ref IS NULL OR length(v_ref) NOT BETWEEN 6 AND 64 OR starts_with(v_key, 'oa-alloc-')
      OR p_amount_minor IS NULL OR p_amount_minor NOT BETWEEN 1 AND 9007199254740991
      OR p_received_on IS NULL OR p_received_on > current_date + 1
      OR v_proof IS NULL OR length(v_proof) NOT BETWEEN 1 AND 200 OR v_ver IS NULL OR length(v_ver) NOT BETWEEN 1 AND 240
@@ -41,6 +42,8 @@ BEGIN
   SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_selected_sorted FROM unnest(v_selected) x;
   PERFORM 1 FROM public.companies WHERE id = p_company_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'FINANCE_RECEIPT_COMPANY_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  -- Company eligibility precedes wallet and receipt identity locks.
+  PERFORM public.lock_finance_dispatch_eligibility_company_v1(p_company_id);
   -- Same lock the wallet authority takes, so receipts and wallet movements serialise per company.
   PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:' || p_company_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('finance-receipt-reference:' || v_key, 0));
@@ -83,12 +86,15 @@ BEGIN
     v_type := CASE WHEN EXISTS (SELECT 1 FROM public.order_payments p WHERE p.proforma_invoice_id = v_pi.pi_id AND p.status = 'verified')
                      OR EXISTS (SELECT 1 FROM public.final_invoices f WHERE f.proforma_invoice_id = v_pi.pi_id AND f.status = 'ISSUED')
                    THEN 'balance' ELSE 'advance' END;
+    -- The original bank identity is held by finance_receipts. Individual canonical
+    -- payments carry a separate, server-generated allocation identity, not a suffixed UTR.
+    v_allocation_ref := 'OA-ALLOC-' || v_receipt_id::text || '-' || v_line::text;
     -- Existing authorities do the recording and verification, with their own locks, evidence rules and AAL2 checks.
     SELECT r.payment_id INTO v_pay FROM public.record_order_payment_proof_v1(
       v_pi.order_id, v_pi.pi_id, v_pi.commercial_version_id, v_type, v_apply::numeric / 100, 'INR', 'BANK_TRANSFER',
-      v_ref || '#' || v_line::text, NULL, v_proof || '#' || v_line::text, 'BANK_RECEIPT', v_receipt_id::text,
+      v_allocation_ref, NULL, v_proof || '#' || v_line::text, 'BANK_RECEIPT', v_receipt_id::text,
       v_corr, v_receipt_id::text || ':R' || v_line::text) r;
-    PERFORM public.verify_order_payment_v1(v_pay, v_apply::numeric / 100, v_ref || '#' || v_line::text, v_ver,
+    PERFORM public.verify_order_payment_v1(v_pay, v_apply::numeric / 100, v_allocation_ref, v_ver,
       'Finance-posted verified bank receipt', v_corr, v_receipt_id::text || ':V' || v_line::text);
     v_lines := v_lines || jsonb_build_object('line_no', v_line, 'order_id', v_pi.order_id, 'pi_id', v_pi.pi_id,
       'payment_id', v_pay, 'allocated_minor', v_apply, 'basis', CASE WHEN v_is_selected THEN 'selected' ELSE 'fifo' END);
@@ -488,7 +494,7 @@ CREATE FUNCTION public.review_offline_cash_v1(
 AS $$
 DECLARE
   v_actor uuid := auth.uid(); v_role text; v_d public.offline_collection_declarations%ROWTYPE; v_w public.offline_collection_workflow%ROWTYPE;
-  v_replay jsonb; v_payer text := lower(btrim(p_payer_identity_key)); v_event text := nullif(btrim(p_event_ref), '');
+  v_replay jsonb; v_payer text := lower(btrim(p_payer_identity_key)); v_event text := nullif(lower(btrim(p_event_ref)), '');
   v_day date; v_daily bigint; v_txn bigint; v_evt bigint; v_receipt jsonb; v_receipt_id uuid;
   v_deposit text := nullif(btrim(p_bank_deposit_reference), ''); v_bank_ref text;
 BEGIN
@@ -504,17 +510,19 @@ BEGIN
      OR (v_deposit IS NOT NULL AND length(v_deposit) NOT BETWEEN 6 AND 64) THEN
     RAISE EXCEPTION 'OFFLINE_COLLECTION_EVIDENCE_REQUIRED' USING ERRCODE = '22023';
   END IF;
-  -- The statutory event total is only authoritative when Finance has said which it is: a linked event, or no event.
-  IF p_action = 'verify' AND (v_event IS NOT NULL) = coalesce(p_no_event_confirmed, false) THEN
-    RAISE EXCEPTION 'OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED' USING ERRCODE = '22023';
-  END IF;
   SELECT * INTO v_d FROM public.offline_collection_declarations WHERE id = p_declaration_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   IF v_d.mode NOT IN ('branch_cash','in_hand_cash') THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_MODE_UNSUPPORTED' USING ERRCODE = '22023'; END IF;
+  PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_d.company_id);
+  PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:' || v_d.company_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('offline-collection:' || p_declaration_id::text, 0));
   INSERT INTO public.offline_collection_workflow(declaration_id, company_id) VALUES (v_d.id, v_d.company_id) ON CONFLICT (declaration_id) DO NOTHING;
   SELECT * INTO v_w FROM public.offline_collection_workflow WHERE declaration_id = p_declaration_id FOR UPDATE;
-  v_replay := public.offline_collection_replay_v1(p_declaration_id, p_event_key, CASE p_action WHEN 'verify' THEN 'post_cash' ELSE 'reject' END, v_actor, p_reason, p_evidence_reference);
+  v_replay := public.offline_collection_replay_v1(p_declaration_id, p_event_key,
+    CASE WHEN p_action = 'verify' AND EXISTS (SELECT 1 FROM public.offline_collection_events e
+      WHERE e.declaration_id = p_declaration_id AND e.event_key = p_event_key AND e.action = 'cash_blocked')
+      THEN 'cash_blocked' WHEN p_action = 'verify' THEN 'post_cash' ELSE 'reject' END,
+    v_actor, p_reason, p_evidence_reference);
   IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
   -- Review is independent of both the declarer and the collecting staff member.
   IF v_d.declared_by = v_actor OR v_w.collected_by_staff_id = v_actor THEN
@@ -538,6 +546,15 @@ BEGIN
   -- (each with its own retry key) describe the same slip. The identity is taken here, never when the buyer declares.
   IF v_d.mode = 'branch_cash' AND v_deposit IS NULL THEN
     RAISE EXCEPTION 'OFFLINE_COLLECTION_DEPOSIT_REFERENCE_REQUIRED' USING ERRCODE = '22023';
+  END IF;
+  -- Unknown/contradictory event determination must be recorded as an exception,
+  -- not posted or treated as zero event exposure. Finance must resolve evidence
+  -- through the governed exception queue before any new declaration is posted.
+  IF (v_event IS NOT NULL) = coalesce(p_no_event_confirmed, false) THEN
+    PERFORM public.offline_collection_move_v1(p_declaration_id, 'cash_exception', 'cash_blocked',
+      v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event);
+    RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'cash_exception',
+      'blocked', true, 'hold_reason', 'OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED', 'already_applied', false);
   END IF;
   v_bank_ref := coalesce(v_deposit, 'CASH-' || v_d.id::text);
   -- Atomic cross-channel statutory cash guard: payer then event, always in that lock order.
@@ -618,6 +635,8 @@ BEGIN
   SELECT * INTO v_d FROM public.offline_collection_declarations WHERE id = p_declaration_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   IF v_d.mode <> 'cheque_dd' THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_MODE_UNSUPPORTED' USING ERRCODE = '22023'; END IF;
+  PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_d.company_id);
+  PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:' || v_d.company_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('offline-collection:' || p_declaration_id::text, 0));
   INSERT INTO public.offline_collection_workflow(declaration_id, company_id) VALUES (v_d.id, v_d.company_id) ON CONFLICT (declaration_id) DO NOTHING;
   SELECT * INTO v_w FROM public.offline_collection_workflow WHERE declaration_id = p_declaration_id FOR UPDATE;
@@ -656,19 +675,18 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   IF v_d.mode <> 'cheque_dd' THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_MODE_UNSUPPORTED' USING ERRCODE = '22023'; END IF;
   -- A reversal reopens receivables, so it serialises with dispatch clearance and credit reservation for the company
-  -- first. Lock order: finance-dispatch-eligibility(company), then wallet-company, then offline-collection. No path
-  -- takes the eligibility lock while holding the wallet lock, so this order cannot deadlock.
+  -- first. Cash posting and cheque realization use the same company -> wallet -> offline
+  -- lock order, including before their calls to post_finance_receipt_v1.
   PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_d.company_id);
   PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:' || v_d.company_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('offline-collection:' || p_declaration_id::text, 0));
   INSERT INTO public.offline_collection_workflow(declaration_id, company_id) VALUES (v_d.id, v_d.company_id) ON CONFLICT (declaration_id) DO NOTHING;
   SELECT * INTO v_w FROM public.offline_collection_workflow WHERE declaration_id = p_declaration_id FOR UPDATE;
-  v_replay := public.offline_collection_replay_v1(p_declaration_id, p_event_key, 'dishonour', v_actor, p_reason, p_evidence_reference);
+  v_replay := public.offline_collection_replay_v1(p_declaration_id, p_event_key,
+    CASE WHEN EXISTS (SELECT 1 FROM public.offline_collection_events e
+      WHERE e.declaration_id=p_declaration_id AND e.event_key=p_event_key AND e.action='dishonour_hold')
+      THEN 'dishonour_hold' ELSE 'dishonour' END, v_actor, p_reason, p_evidence_reference);
   IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
-  IF v_w.state = 'dishonour_hold' THEN
-    v_replay := public.offline_collection_replay_v1(p_declaration_id, p_event_key, 'dishonour_hold', v_actor, p_reason, p_evidence_reference);
-    IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
-  END IF;
   IF v_w.state NOT IN ('deposited','realized','dishonour_hold') THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_TRANSITION_DENIED' USING ERRCODE = '55000'; END IF;
   IF v_w.state = 'deposited' THEN
     PERFORM public.offline_collection_move_v1(p_declaration_id, 'dishonoured', 'dishonour', v_actor, p_reason, p_evidence_reference, p_event_key);
