@@ -1,7 +1,7 @@
 -- Contract for migration 20261210183729_oa_fin_pay_002_policy_foundation.sql.
 -- OA-FIN-PAY-002 additive foundation; no financial mutations or provider calls.
 BEGIN;
-SELECT plan(57);
+SELECT plan(60);
 SELECT is(public.calculate_company_advance_minor_v1(900000,'general'),300000::bigint,'9000 rounds upward to 3000');
 SELECT is(public.calculate_company_advance_minor_v1(1100000,'general'),350000::bigint,'11000 rounds upward to 3500');
 SELECT is(public.calculate_company_advance_minor_v1(500001,'zero'),0::bigint,'zero advance');
@@ -62,5 +62,8 @@ SELECT ok(NOT public.validate_offline_collection_details_internal_v1('bank_trans
 SELECT ok(has_function_privilege('authenticated','public.list_offline_collection_finance_v1(uuid)','EXECUTE'),'finance review projection granted subject to actor authorization');
 SELECT ok(NOT has_function_privilege('anon','public.get_company_repayment_review_v1(uuid)','EXECUTE'),'repayment review not public');
 SELECT ok(pg_get_functiondef('public.get_company_repayment_review_v1(uuid)'::regprocedure) LIKE '%q.gross_total-q.cash_verified-q.wallet_applied%' AND pg_get_functiondef('public.get_company_repayment_review_v1(uuid)'::regprocedure) LIKE '%''auto_credit_authorization_ready'',false%','credit is never treated as repayment and auto-credit is held');
+SELECT ok(pg_get_functiondef('public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text)'::regprocedure) LIKE '%order_payment_policy_snapshots%' AND pg_get_functiondef('public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text)'::regprocedure) LIKE '%if v_frozen_policy is not null then%' AND pg_get_functiondef('public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text)'::regprocedure) LIKE '%jsonb_build_object(''payment_policy'', v_frozen_policy)%','QA quote digest includes frozen policy only when present');
+SELECT ok(NOT has_function_privilege('authenticated','public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text)','EXECUTE') AND has_function_privilege('service_role','public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text)','EXECUTE'),'QA reservation ACL unchanged');
+SELECT ok(pg_get_functiondef('public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text)'::regprocedure) LIKE '%PAYMENT_QUOTE_EXPIRED%' AND pg_get_functiondef('public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text)'::regprocedure) LIKE '%advance_required <= 0%','QA positive-advance and expiry guards remain');
 SELECT * FROM finish();
 ROLLBACK;
