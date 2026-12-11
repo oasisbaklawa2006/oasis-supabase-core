@@ -144,6 +144,20 @@ REVOKE ALL ON TABLE public.finance_receipt_reversals FROM PUBLIC, anon, authenti
 CREATE TRIGGER finance_receipt_reversals_immutable BEFORE UPDATE OR DELETE ON public.finance_receipt_reversals
   FOR EACH ROW EXECUTE FUNCTION public.prevent_finance_receipt_rewrite_v1();
 
+-- An immutable cheque failure invalidates the specific existing grants it
+-- funded. A later grant needs independently re-established coverage.
+CREATE TABLE public.finance_dispatch_cheque_invalidations (
+  clearance_event_id uuid NOT NULL REFERENCES public.finance_clearance_events(id),
+  receipt_id uuid NOT NULL REFERENCES public.finance_receipts(id),
+  declaration_id uuid NOT NULL REFERENCES public.offline_collection_declarations(id),
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  PRIMARY KEY(clearance_event_id,receipt_id)
+);
+ALTER TABLE public.finance_dispatch_cheque_invalidations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.finance_dispatch_cheque_invalidations FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER finance_dispatch_cheque_invalidations_immutable BEFORE UPDATE OR DELETE ON public.finance_dispatch_cheque_invalidations
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_finance_receipt_rewrite_v1();
+
 CREATE TABLE public.finance_receipt_reversal_lines (
   receipt_id uuid NOT NULL REFERENCES public.finance_receipt_reversals(receipt_id),
   line_no integer NOT NULL CHECK (line_no > 0),
@@ -375,7 +389,7 @@ CREATE TABLE public.cash_collection_ledger (
   CHECK ((event_determination = 'linked_event') = (event_ref IS NOT NULL))
 );
 CREATE INDEX cash_collection_ledger_payer_day_idx ON public.cash_collection_ledger (payer_identity_key, collected_on);
-CREATE INDEX cash_collection_ledger_payer_order_idx ON public.cash_collection_ledger (payer_identity_key, order_id);
+CREATE INDEX cash_collection_ledger_order_idx ON public.cash_collection_ledger (order_id);
 CREATE INDEX cash_collection_ledger_event_idx ON public.cash_collection_ledger (event_ref) WHERE event_ref IS NOT NULL;
 ALTER TABLE public.cash_collection_ledger ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.cash_collection_ledger FROM PUBLIC, anon, authenticated, service_role;
@@ -545,11 +559,6 @@ BEGIN
   IF NOT public.offline_collection_proof_owned_v1(v_d.company_id, v_d.declared_by, v_d.evidence_reference) THEN
     RAISE EXCEPTION 'OFFLINE_COLLECTION_PROOF_NOT_OWNED' USING ERRCODE = '42501';
   END IF;
-  -- A branch deposit is recognised once by the bank deposit identity Finance verified, however many declarations
-  -- (each with its own retry key) describe the same slip. The identity is taken here, never when the buyer declares.
-  IF v_d.mode = 'branch_cash' AND v_deposit IS NULL THEN
-    RAISE EXCEPTION 'OFFLINE_COLLECTION_DEPOSIT_REFERENCE_REQUIRED' USING ERRCODE = '22023';
-  END IF;
   -- Unknown/contradictory event determination must be recorded as an exception,
   -- not posted or treated as zero event exposure. Finance must resolve evidence
   -- through the governed exception queue before any new declaration is posted.
@@ -561,15 +570,32 @@ BEGIN
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'cash_exception',
       'blocked', true, 'hold_reason', 'OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED', 'already_applied', false);
   END IF;
-  v_bank_ref := coalesce(v_deposit, 'CASH-' || v_d.id::text);
-  -- Atomic cross-channel statutory cash guard: payer then event, always in that lock order.
+  -- For both rails use the actual Finance-verified collection identity,
+  -- not a buyer declaration UUID. The existing reference parameter represents
+  -- the deposit identity for branch cash and the counter/handover identity
+  -- for in-hand cash. Never reserve a reference at declaration time.
+  IF v_deposit IS NULL THEN
+    IF v_d.mode='branch_cash' THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_DEPOSIT_REFERENCE_REQUIRED' USING ERRCODE='22023'; END IF;
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_HANDOVER_REFERENCE_REQUIRED' USING ERRCODE='22023';
+  END IF;
+  IF v_d.mode='in_hand_cash' AND EXISTS (
+    SELECT 1 FROM public.offline_collection_workflow w
+    JOIN public.offline_collection_declarations d ON d.id=w.declaration_id
+    WHERE w.company_id=v_d.company_id AND d.id<>v_d.id
+      AND d.mode='in_hand_cash' AND w.state='posted'
+      AND d.evidence_reference=v_d.evidence_reference
+  ) THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_DUPLICATE_HANDOVER_PROOF' USING ERRCODE='23505'; END IF;
+  v_bank_ref := v_deposit;
+  -- Atomic cross-channel guard: transaction, payer then event in fixed order.
+  -- Transaction scope is the order, independent of the number of payers.
+  PERFORM pg_advisory_xact_lock(hashtextextended('cash-transaction:' || v_d.order_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('cash-payer:' || v_payer, 0));
   IF v_event IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('cash-event:' || v_event, 0)); END IF;
   v_day := (v_d.declared_occurred_at AT TIME ZONE 'Asia/Kolkata')::date;
   SELECT coalesce(sum(amount_minor), 0) INTO v_daily FROM public.cash_collection_ledger
    WHERE payer_identity_key = v_payer AND collected_on = v_day AND state IN ('reserved','received');
   SELECT coalesce(sum(amount_minor), 0) INTO v_txn FROM public.cash_collection_ledger
-   WHERE payer_identity_key = v_payer AND order_id = v_d.order_id AND state IN ('reserved','received');
+   WHERE order_id = v_d.order_id AND state IN ('reserved','received');
   SELECT CASE WHEN v_event IS NULL THEN 0 ELSE coalesce((SELECT sum(amount_minor) FROM public.cash_collection_ledger
           WHERE event_ref = v_event AND state IN ('reserved','received')), 0) END INTO v_evt;
   IF NOT public.cash_aggregate_eligible_minor_v1(v_d.amount_minor, v_daily, v_txn, v_evt, v_event_complete) THEN
@@ -701,7 +727,20 @@ BEGIN
       p_outcome=>jsonb_build_object('reversed',false));
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'dishonoured', 'reversed', false, 'already_applied', false);
   END IF;
-  SELECT * INTO v_receipt FROM public.finance_receipts WHERE id = v_w.receipt_id FOR UPDATE;
+  SELECT * INTO STRICT v_receipt FROM public.finance_receipts WHERE id = v_w.receipt_id AND company_id=v_d.company_id FOR UPDATE;
+  -- Invalidate affected existing grants even if a reversal must be held.
+  -- If surplus entered the fungible company wallet, conservatively invalidate
+  -- all current company grants; wallet provenance cannot identify one order.
+  INSERT INTO public.finance_dispatch_cheque_invalidations(clearance_event_id,receipt_id,declaration_id)
+  SELECT e.id,v_receipt.id,v_d.id FROM public.finance_clearance_events e
+   WHERE e.company_id=v_d.company_id AND e.clearance_type='DISPATCH' AND e.decision='GRANTED'
+     AND (v_receipt.wallet_credit_minor>0 OR EXISTS(
+       SELECT 1 FROM public.finance_receipt_allocations a
+       WHERE a.receipt_id=v_receipt.id AND a.order_id=e.order_id))
+     AND NOT EXISTS(SELECT 1 FROM public.finance_clearance_events newer
+       WHERE newer.order_id=e.order_id AND newer.clearance_type='DISPATCH'
+         AND (newer.created_at,newer.id)>(e.created_at,e.id))
+  ON CONFLICT DO NOTHING;
   IF EXISTS (SELECT 1 FROM public.final_invoice_variance_credits vc
               JOIN public.finance_receipt_allocations a ON a.proforma_invoice_id = vc.proforma_invoice_id
              WHERE a.receipt_id = v_receipt.id) THEN
