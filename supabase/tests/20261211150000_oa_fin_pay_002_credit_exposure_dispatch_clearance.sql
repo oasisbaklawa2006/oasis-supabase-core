@@ -2,7 +2,7 @@
 -- Due dates, atomic credit exposure reservation, dispatch clearance gate and the repayment review separation.
 -- Structure, privileges and definitions only: the invoice and clearance tables need full commercial fixtures.
 BEGIN;
-SELECT plan(52);
+SELECT plan(59);
 
 SELECT has_table('public','finance_credit_exposure_rollout','credit gate rollout switch');
 SELECT has_table('public','final_invoice_due_dates','authoritative invoice due dates');
@@ -64,5 +64,12 @@ SELECT is(public.credit_coverage_expiry_internal_v1(100,ARRAY[50,50,50]::numeric
 SELECT throws_ok($$SELECT public.credit_coverage_expiry_internal_v1(101,ARRAY[100]::numeric[],ARRAY[NULL]::timestamptz[])$$,'22023','CREDIT_COVERAGE_EXPIRY_INPUT_INVALID','insufficient approved amounts denied');
 SELECT ok(NOT has_function_privilege('authenticated','public.credit_coverage_expiry_internal_v1(bigint,numeric[],timestamptz[])','EXECUTE'),'expiry calculator is internal');
 SELECT ok(pg_get_functiondef('public.credit_exposure_company_v1(uuid)'::regprocedure) LIKE '%NOT public.credit_invoice_counts_as_utilized_v1(x.order_id)%','utilized receivable not double counted as reservation');
+SELECT ok(pg_get_functiondef('public.credit_invoice_counts_as_utilized_v1(uuid)'::regprocedure) LIKE '%b2b_dispatch_gate_decisions%' AND pg_get_functiondef('public.credit_invoice_counts_as_utilized_v1(uuid)'::regprocedure) LIKE '%g.decision=''released''%','released cartons count even without dispatch proof');
+SELECT has_column('public','credit_exposure_reservations','requested_exception_reason','reservation stores exact requested exception reason');
+SELECT ok(pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,text)'::regprocedure) LIKE '%v_prior.evidence_reference IS DISTINCT FROM btrim(p_evidence_reference)%' AND pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,text)'::regprocedure) LIKE '%v_prior.requested_exception_reason IS DISTINCT FROM v_reason%','reservation replay requires original evidence and exception reason');
+SELECT ok(pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,text)'::regprocedure) LIKE '%''expires_at'',v_prior.expires_at%' AND pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,text)'::regprocedure) LIKE '%''valid_for_clearance'',v_prior.state=%','replay reports validity independently of stored state');
+SELECT ok(NOT has_function_privilege('authenticated','public.assert_gate_financial_funding_v1(uuid,uuid)','EXECUTE') AND NOT has_function_privilege('service_role','public.assert_gate_financial_funding_v1(uuid,uuid)','EXECUTE'),'physical release funding assertion internal');
+SELECT ok(pg_get_functiondef('public.assert_gate_financial_funding_v1(uuid,uuid)'::regprocedure) LIKE '%finance_dispatch_cheque_invalidations%' AND pg_get_functiondef('public.assert_gate_financial_funding_v1(uuid,uuid)'::regprocedure) LIKE '%dishonour_hold%' AND pg_get_functiondef('public.assert_gate_financial_funding_v1(uuid,uuid)'::regprocedure) LIKE '%FINANCE_DISPATCH_CURRENT_CREDIT_INSUFFICIENT%','physical release rejects invalidated grants, unresolved cheque holds and expired credit');
+SELECT ok(position('lock_finance_dispatch_eligibility_company_v1' in pg_get_functiondef('public.release_b2b_dispatch_carton_at_gate_v1(uuid,uuid)'::regprocedure)) BETWEEN 1 AND position('assert_gate_financial_funding_v1' in pg_get_functiondef('public.release_b2b_dispatch_carton_at_gate_v1(uuid,uuid)'::regprocedure)) AND position('assert_gate_financial_funding_v1' in pg_get_functiondef('public.release_b2b_dispatch_carton_at_gate_v1(uuid,uuid)'::regprocedure)) < position('UPDATE public.b2b_dispatch_cartons' in pg_get_functiondef('public.release_b2b_dispatch_carton_at_gate_v1(uuid,uuid)'::regprocedure)),'current funding checked under eligibility lock before physical handover');
 SELECT * FROM finish();
 ROLLBACK;
