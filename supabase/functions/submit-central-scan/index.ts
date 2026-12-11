@@ -84,14 +84,18 @@ async function centralReadback(
   url: string, secret: string, key: string,
 ): Promise<Obj> {
   const target = centralTarget(url);
-  target.searchParams.set("idempotency_key", key);
-  const methodPath = "GET\n" + target.pathname + target.search;
+  // Keep request-derived data entirely outside the HTTP destination.
+  // The readback operation is read-only despite using POST for its envelope.
+  const raw = JSON.stringify({ action: "readback", idempotency_key: key });
+  const methodPath = "POST\n" + target.pathname + "\n" + raw;
   const res = await fetch(target, {
     redirect: "error",
-    method: "GET",
+    method: "POST",
+    body: raw,
     headers: {
       "x-oasis-signature": hex(await hmac(secret, methodPath)),
       "Accept": "application/json",
+      "Content-Type": "application/json",
     },
     signal: AbortSignal.timeout(10000),
   });
