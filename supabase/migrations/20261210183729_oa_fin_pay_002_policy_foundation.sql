@@ -1144,3 +1144,78 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.get_company_repayment_review_v1(uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.get_company_repayment_review_v1(uuid) TO authenticated;
+
+-- Preserve the existing QA-only reservation ACL and positive-advance/expiry guards.
+-- This compatibility change neither activates Easebuzz nor modifies its Edge adapter.
+create or replace function public.reserve_qa_buyer_payment_v1(
+  p_company_id uuid, p_order_id uuid, p_key text, p_fingerprint text
+)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_order public.orders;
+  v_draft_id uuid;
+  v_quote jsonb;
+  v_frozen_policy jsonb;
+  v_expiry timestamptz;
+  v_session public.qa_buyer_payment_sessions;
+begin
+  if p_key is null or p_key !~ '^[A-Za-z0-9._-]{16,128}$'
+    or p_fingerprint is null or p_fingerprint !~ '^[a-f0-9]{32}$' then
+    raise exception 'PAYMENT_INPUT_INVALID' using errcode = '22023';
+  end if;
+
+  select * into v_order from public.orders o
+    where o.id = p_order_id and o.company_id = p_company_id and o.order_origin = 'CUSTOMER_APP'
+    for update;
+  if not found or coalesce(v_order.payment_status,'') not in ('unpaid','pending','awaiting_receipt')
+      or coalesce(v_order.status,'') not in ('submitted','awaiting_advance','awaiting_payment') then
+    raise exception 'PAYMENT_ORDER_FORBIDDEN' using errcode = '42501';
+  end if;
+  select d.id into strict v_draft_id from public.customer_order_drafts d
+    where d.promoted_order_id = v_order.id and d.company_id = p_company_id;
+  v_quote := jsonb_build_object('draft_id', v_draft_id,
+    'lines', (select coalesce(jsonb_agg(s.line order by (s.line->>'product_id')::uuid), '[]'::jsonb)
+      from jsonb_array_elements(v_order.checkout_snapshot) as s(line)),
+    'sales_order_value', v_order.sales_order_value, 'advance_required', v_order.advance_required);
+  -- Reconstruct the exact accepted quote; a policy-free historical order keeps its legacy digest.
+  select s.policy_terms into v_frozen_policy from public.order_payment_policy_snapshots s
+    where s.order_id = v_order.id and s.company_id = p_company_id;
+  if v_frozen_policy is not null then
+    v_quote := v_quote || jsonb_build_object('payment_policy', v_frozen_policy);
+  end if;
+  if md5(v_quote::text) is distinct from p_fingerprint
+    or v_order.advance_required is null or v_order.advance_required <= 0
+    or v_order.advance_required * 100 <> trunc(v_order.advance_required * 100)
+    or v_order.advance_required * 100 > 9007199254740991
+    or jsonb_array_length(v_quote->'lines') = 0
+    or exists (select 1 from jsonb_array_elements(v_quote->'lines') s(line)
+      where s.line->>'currency' is distinct from 'INR') then
+    raise exception 'PAYMENT_QUOTE_CHANGED' using errcode = '22023';
+  end if;
+  select q.expires_at into v_expiry from public.customer_checkout_quote_issues q
+    where q.company_id = p_company_id and q.draft_id = v_draft_id and q.fingerprint = p_fingerprint
+      and q.expires_at <= q.issued_at + public.customer_checkout_quote_ttl_v1()
+    for share;
+  if v_expiry is null or v_expiry <= clock_timestamp() then
+    raise exception 'PAYMENT_QUOTE_EXPIRED' using errcode = '22023';
+  end if;
+
+  select * into v_session from public.qa_buyer_payment_sessions s where s.order_id = p_order_id;
+  if found then
+    if v_session.idempotency_key <> p_key or v_session.quote_fingerprint <> p_fingerprint
+      or v_session.expires_at <= clock_timestamp()
+      or v_session.sandbox_paid_at is not null then
+      raise exception 'PAYMENT_RESERVATION_CONFLICT' using errcode = '23505';
+    end if;
+    return to_jsonb(v_session) || jsonb_build_object('created', false);
+  end if;
+  insert into public.qa_buyer_payment_sessions (company_id,order_id,idempotency_key,quote_fingerprint,amount_minor,expires_at)
+    values (p_company_id,p_order_id,p_key,p_fingerprint,(v_order.advance_required * 100)::bigint,v_expiry)
+    returning * into v_session;
+  return to_jsonb(v_session) || jsonb_build_object('created', true);
+end;
+$$;
+
+
+revoke all on function public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text) from public, anon, authenticated, service_role;
+grant execute on function public.reserve_qa_buyer_payment_v1(uuid,uuid,text,text) to service_role;
