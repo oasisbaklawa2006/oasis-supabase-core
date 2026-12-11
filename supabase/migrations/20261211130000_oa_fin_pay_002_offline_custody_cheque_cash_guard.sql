@@ -61,6 +61,7 @@ BEGIN
   -- Each original bank receipt is recognised once, across every rail that carries a bank reference, whether the
   -- payment recorded it as its proof reference or as its Finance-verified bank reference.
   IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE split_part(r.bank_reference_key, '#', 1) = split_part(v_key, '#', 1))
+     OR EXISTS (SELECT 1 FROM public.finance_receipt_recoveries r WHERE r.bank_reference_key = split_part(v_key, '#', 1))
      OR EXISTS (SELECT 1 FROM public.order_payments p
                  WHERE coalesce(p.status, '') <> 'rejected'
                    AND (split_part(lower(btrim(p.reference_no)), '#', 1) = split_part(v_key, '#', 1)
@@ -323,7 +324,7 @@ REVOKE ALL ON TABLE public.offline_collection_workflow FROM PUBLIC, anon, authen
 CREATE TABLE public.offline_collection_events (
   declaration_id uuid NOT NULL REFERENCES public.offline_collection_declarations(id),
   event_key text NOT NULL CHECK (event_key ~ '^[A-Za-z0-9._-]{16,128}$'),
-  action text NOT NULL CHECK (action IN ('custody_confirm','post_cash','cash_blocked','reject','deposit','realize','dishonour','dishonour_hold')),
+  action text NOT NULL CHECK (action IN ('custody_confirm','post_cash','cash_blocked','reject','deposit','realize','dishonour','dishonour_hold','dishonour_reconciled')),
   state_after text NOT NULL,
   outcome jsonb NOT NULL DEFAULT '{}'::jsonb CHECK(jsonb_typeof(outcome)='object'),
   actor_id uuid NOT NULL REFERENCES auth.users(id),
@@ -725,6 +726,9 @@ BEGIN
     CASE WHEN EXISTS (SELECT 1 FROM public.offline_collection_events e
       WHERE e.declaration_id=p_declaration_id AND e.event_key=p_event_key AND e.action='dishonour_hold')
       THEN 'dishonour_hold' ELSE 'dishonour' END, v_actor, p_reason, p_evidence_reference);
+  IF EXISTS(SELECT 1 FROM public.finance_receipt_recoveries r WHERE r.declaration_id=p_declaration_id) THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_ALREADY_RECONCILED' USING ERRCODE='55000';
+  END IF;
   IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
   IF v_w.state NOT IN ('deposited','realized','dishonour_hold') THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_TRANSITION_DENIED' USING ERRCODE = '55000'; END IF;
   IF v_w.state = 'deposited' THEN
@@ -782,6 +786,87 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.dishonour_offline_cheque_v1(uuid,text,text,text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- A held receipt has not been reversed at all: its exact missing backing is
+-- the original receipt amount, including both allocations and wallet surplus.
+-- Only independently verified replacement bank funds can restore that backing.
+-- No duplicate allocation/credit, variance rewrite or reactivation of old grants.
+CREATE FUNCTION public.reconcile_dishonour_hold_v1(
+  p_declaration_id uuid, p_bank_reference text, p_amount_minor bigint, p_received_on date,
+  p_reason text, p_evidence_reference text, p_event_key text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, auth
+AS $$
+DECLARE
+  v_actor uuid := auth.uid(); v_role text; v_d public.offline_collection_declarations%ROWTYPE;
+  v_w public.offline_collection_workflow%ROWTYPE; v_receipt public.finance_receipts%ROWTYPE;
+  v_prior public.finance_receipt_recoveries%ROWTYPE; v_hold_actor uuid;
+  v_ref text := btrim(p_bank_reference); v_key text := split_part(lower(btrim(p_bank_reference)),'#',1);
+BEGIN
+  v_role := public.assert_credit_actor_v1(v_actor,'SHORT_TERM');
+  IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','ADMIN','SUPER_ADMIN','OWNER') THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_APPROVER_REQUIRED' USING ERRCODE='42501';
+  END IF;
+  IF v_ref IS NULL OR length(v_ref) NOT BETWEEN 6 AND 64 OR length(v_key)<6 OR starts_with(v_key,'oa-alloc-')
+     OR p_amount_minor IS NULL OR p_amount_minor<=0 OR p_received_on IS NULL OR p_received_on>current_date
+     OR p_reason IS NULL OR length(btrim(p_reason)) NOT BETWEEN 1 AND 512
+     OR p_evidence_reference IS NULL OR length(btrim(p_evidence_reference)) NOT BETWEEN 1 AND 256
+     OR p_event_key IS NULL OR p_event_key !~ '^[A-Za-z0-9._-]{16,128}$' THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_EVIDENCE_REQUIRED' USING ERRCODE='22023';
+  END IF;
+  SELECT * INTO v_d FROM public.offline_collection_declarations WHERE id=p_declaration_id;
+  IF NOT FOUND OR v_d.mode<>'cheque_dd' THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_NOT_FOUND' USING ERRCODE='P0002'; END IF;
+  PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_d.company_id);
+  PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:' || v_d.company_id::text,0));
+  PERFORM pg_advisory_xact_lock(hashtextextended('offline-collection:' || p_declaration_id::text,0));
+  SELECT * INTO v_w FROM public.offline_collection_workflow WHERE declaration_id=p_declaration_id FOR UPDATE;
+  IF NOT FOUND OR v_w.company_id IS DISTINCT FROM v_d.company_id OR v_w.receipt_id IS NULL THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_TRANSITION_DENIED' USING ERRCODE='55000';
+  END IF;
+  SELECT * INTO STRICT v_receipt FROM public.finance_receipts WHERE id=v_w.receipt_id AND company_id=v_d.company_id FOR UPDATE;
+  SELECT * INTO v_prior FROM public.finance_receipt_recoveries WHERE declaration_id=p_declaration_id;
+  IF FOUND THEN
+    IF v_prior.verified_by IS DISTINCT FROM v_actor OR v_prior.request_key IS DISTINCT FROM p_event_key
+       OR lower(v_prior.bank_reference) IS DISTINCT FROM lower(v_ref)
+       OR v_prior.amount_minor IS DISTINCT FROM p_amount_minor OR v_prior.received_on IS DISTINCT FROM p_received_on
+       OR v_prior.reason IS DISTINCT FROM btrim(p_reason) OR v_prior.evidence_reference IS DISTINCT FROM btrim(p_evidence_reference) THEN
+      RAISE EXCEPTION 'OFFLINE_COLLECTION_IDEMPOTENCY_CONFLICT' USING ERRCODE='23505';
+    END IF;
+    RETURN jsonb_build_object('declaration_id',p_declaration_id,'state','dishonoured','reconciled',true,
+      'receipt_id',v_receipt.id,'recovered_minor',v_prior.amount_minor,'already_applied',true);
+  END IF;
+  IF v_w.state<>'dishonour_hold' OR EXISTS(SELECT 1 FROM public.finance_receipt_reversals r WHERE r.receipt_id=v_receipt.id) THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_TRANSITION_DENIED' USING ERRCODE='55000';
+  END IF;
+  SELECT e.actor_id INTO v_hold_actor FROM public.offline_collection_events e
+   WHERE e.declaration_id=p_declaration_id AND e.action='dishonour_hold' AND e.outcome->>'reversed'='false'
+   ORDER BY e.created_at DESC,e.event_key DESC LIMIT 1;
+  IF v_hold_actor IS NULL OR v_actor=v_hold_actor OR v_actor=v_d.declared_by
+     OR v_actor=v_w.collected_by_staff_id OR v_actor=v_receipt.posted_by THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_INDEPENDENT_REVIEW_REQUIRED' USING ERRCODE='42501';
+  END IF;
+  IF p_amount_minor IS DISTINCT FROM v_receipt.amount_minor OR p_amount_minor IS DISTINCT FROM v_d.amount_minor
+     OR p_received_on<v_receipt.received_on THEN
+    RAISE EXCEPTION 'OFFLINE_COLLECTION_FULL_REPLACEMENT_REQUIRED' USING ERRCODE='22023';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('finance-receipt-reference:' || v_key,0));
+  IF EXISTS(SELECT 1 FROM public.finance_receipts r WHERE split_part(r.bank_reference_key,'#',1)=v_key)
+     OR EXISTS(SELECT 1 FROM public.finance_receipt_recoveries r WHERE r.bank_reference_key=v_key)
+     OR EXISTS(SELECT 1 FROM public.order_payments p WHERE coalesce(p.status,'')<>'rejected'
+       AND (split_part(lower(btrim(p.reference_no)),'#',1)=v_key OR split_part(lower(btrim(p.verified_reference)),'#',1)=v_key)) THEN
+    RAISE EXCEPTION 'FINANCE_RECEIPT_DUPLICATE_REFERENCE' USING ERRCODE='23505';
+  END IF;
+  INSERT INTO public.finance_receipt_recoveries(receipt_id,declaration_id,company_id,bank_reference,bank_reference_key,
+    amount_minor,received_on,reason,evidence_reference,request_key,verified_by)
+  VALUES(v_receipt.id,p_declaration_id,v_d.company_id,v_ref,v_key,p_amount_minor,p_received_on,
+    btrim(p_reason),btrim(p_evidence_reference),p_event_key,v_actor);
+  PERFORM public.offline_collection_move_v1(p_declaration_id,'dishonoured','dishonour_reconciled',
+    v_actor,p_reason,p_evidence_reference,p_event_key,
+    p_outcome=>jsonb_build_object('reconciled',true,'receipt_id',v_receipt.id,'recovered_minor',p_amount_minor));
+  RETURN jsonb_build_object('declaration_id',p_declaration_id,'state','dishonoured','reconciled',true,
+    'receipt_id',v_receipt.id,'recovered_minor',p_amount_minor,'already_applied',false);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION public.list_offline_collection_workflow_v1(p_company_id uuid)
 RETURNS TABLE(declaration_id uuid, mode text, amount_minor bigint, state text, collected_by_staff_id uuid, receipt_id uuid, updated_at timestamptz)

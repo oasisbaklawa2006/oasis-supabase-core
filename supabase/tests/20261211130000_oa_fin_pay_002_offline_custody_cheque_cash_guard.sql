@@ -2,7 +2,7 @@
 -- Offline custody, cheque realization / dishonour reversal and the atomic cash guardrail. No fixtures: the
 -- declaration tables need full commercial fixtures, so behaviour is certified by structure, privileges and definitions.
 BEGIN;
-SELECT plan(53);
+SELECT plan(61);
 
 SELECT has_table('public','finance_receipt_reversals','receipt reversals');
 SELECT has_table('public','finance_receipt_reversal_lines','per-invoice reversal lines');
@@ -67,5 +67,13 @@ SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,
 SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%cash-transaction:%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%WHERE order_id = v_d.order_id AND state IN%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) NOT LIKE '%WHERE payer_identity_key = v_payer AND order_id%','transaction cap includes every payer under the transaction lock');
 SELECT ok(NOT public.cash_aggregate_eligible_minor_v1(11000000,0,11000000,0,true) AND NOT public.cash_aggregate_eligible_minor_v1(11000000,0,0,0,false),'two payer transaction breach and incomplete event fail closed');
 SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%(v_replay->>''cash_reference_key'') IS DISTINCT FROM lower(v_deposit)%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%''cash_reference_key'',lower(v_deposit)%','cash replay rejects changed verified handover or deposit identity');
+SELECT has_table('public','finance_receipt_recoveries','immutable recovery ledger exists');
+SELECT ok(NOT has_table_privilege('authenticated','public.finance_receipt_recoveries','INSERT') AND NOT has_table_privilege('service_role','public.finance_receipt_recoveries','INSERT'),'recovery writes are internal');
+SELECT ok(NOT has_function_privilege('authenticated','public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)','EXECUTE') AND NOT has_function_privilege('anon','public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)','EXECUTE') AND NOT has_function_privilege('service_role','public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)','EXECUTE'),'reconciliation held for activation');
+SELECT ok(pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) LIKE '%assert_credit_actor_v1%' AND pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) LIKE '%v_actor=v_hold_actor%','independent AAL2 Finance authority');
+SELECT ok(pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) LIKE '%p_amount_minor IS DISTINCT FROM v_receipt.amount_minor%' AND pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) LIKE '%finance_receipt_reversals%','full unreversed shortfall required');
+SELECT ok(pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%finance_receipt_recoveries%' AND pg_get_functiondef('public.post_finance_receipt_v1(uuid,text,bigint,date,text,text,uuid[],text)'::regprocedure) LIKE '%finance_receipt_recoveries%','recovery identity cannot be posted again across rails');
+SELECT ok(pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) NOT LIKE '%record_wallet_entry_v1%' AND pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) NOT LIKE '%post_finance_receipt_v1%' AND pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) LIKE '%dishonour_reconciled%','recovery event without duplicate allocation or credit');
+SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%OFFLINE_COLLECTION_ALREADY_RECONCILED%','old dishonour cannot reopen reconciled hold');
 SELECT * FROM finish();
 ROLLBACK;

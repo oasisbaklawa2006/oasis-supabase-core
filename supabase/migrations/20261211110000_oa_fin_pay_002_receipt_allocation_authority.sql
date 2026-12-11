@@ -45,6 +45,26 @@ REVOKE ALL ON TABLE public.finance_receipts FROM PUBLIC, anon, authenticated, se
 CREATE TRIGGER finance_receipts_immutable BEFORE UPDATE OR DELETE ON public.finance_receipts
   FOR EACH ROW EXECUTE FUNCTION public.prevent_finance_receipt_rewrite_v1();
 
+-- Replacement funding is immutable and does not create another allocation or wallet credit.
+CREATE TABLE public.finance_receipt_recoveries (
+  receipt_id uuid PRIMARY KEY REFERENCES public.finance_receipts(id),
+  declaration_id uuid NOT NULL UNIQUE REFERENCES public.offline_collection_declarations(id),
+  company_id uuid NOT NULL REFERENCES public.companies(id),
+  bank_reference text NOT NULL CHECK (length(bank_reference) BETWEEN 6 AND 64 AND bank_reference=btrim(bank_reference)),
+  bank_reference_key text NOT NULL UNIQUE CHECK (bank_reference_key=split_part(lower(bank_reference),'#',1) AND length(bank_reference_key)>=6 AND NOT starts_with(bank_reference_key,'oa-alloc-')),
+  amount_minor bigint NOT NULL CHECK (amount_minor BETWEEN 1 AND 9007199254740991),
+  received_on date NOT NULL,
+  reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 512),
+  evidence_reference text NOT NULL CHECK (length(btrim(evidence_reference)) BETWEEN 1 AND 256),
+  request_key text NOT NULL CHECK (request_key ~ '^[A-Za-z0-9._-]{16,128}$'),
+  verified_by uuid NOT NULL REFERENCES auth.users(id),
+  verified_at timestamptz NOT NULL DEFAULT statement_timestamp()
+);
+ALTER TABLE public.finance_receipt_recoveries ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.finance_receipt_recoveries FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER finance_receipt_recoveries_immutable BEFORE UPDATE OR DELETE ON public.finance_receipt_recoveries
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_finance_receipt_rewrite_v1();
+
 CREATE TABLE public.finance_receipt_allocations (
   receipt_id uuid NOT NULL REFERENCES public.finance_receipts(id),
   line_no integer NOT NULL CHECK (line_no > 0),
@@ -250,6 +270,7 @@ BEGIN
   -- Each original bank receipt is recognised once, across every rail that carries a bank reference, whether the
   -- payment recorded it as its proof reference or as its Finance-verified bank reference.
   IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE split_part(r.bank_reference_key, '#', 1) = split_part(v_key, '#', 1))
+     OR EXISTS (SELECT 1 FROM public.finance_receipt_recoveries r WHERE r.bank_reference_key = split_part(v_key, '#', 1))
      OR EXISTS (SELECT 1 FROM public.order_payments p
                  WHERE coalesce(p.status, '') <> 'rejected'
                    AND (split_part(lower(btrim(p.reference_no)), '#', 1) = split_part(v_key, '#', 1)
@@ -468,7 +489,8 @@ BEGIN
    WHERE k IS NOT NULL AND split_part(k, '#', 1) <> '';
   FOREACH v_bank_key IN ARRAY coalesce(v_bank_keys,ARRAY[]::text[]) LOOP
     PERFORM pg_advisory_xact_lock(hashtextextended('finance-receipt-reference:' || v_bank_key, 0));
-    IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE split_part(r.bank_reference_key, '#', 1) = v_bank_key) THEN
+    IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE split_part(r.bank_reference_key, '#', 1) = v_bank_key)
+       OR EXISTS (SELECT 1 FROM public.finance_receipt_recoveries r WHERE r.bank_reference_key = v_bank_key) THEN
       RAISE EXCEPTION 'FINANCE_RECEIPT_DUPLICATE_REFERENCE' USING ERRCODE = '23505';
     END IF;
   END LOOP;

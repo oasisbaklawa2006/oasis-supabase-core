@@ -2,7 +2,7 @@
 -- Due dates, atomic credit exposure reservation, dispatch clearance gate and the repayment review separation.
 -- Structure, privileges and definitions only: the invoice and clearance tables need full commercial fixtures.
 BEGIN;
-SELECT plan(64);
+SELECT plan(65);
 
 SELECT has_table('public','finance_credit_exposure_rollout','credit gate rollout switch');
 SELECT has_table('public','final_invoice_due_dates','authoritative invoice due dates');
@@ -76,5 +76,58 @@ SELECT ok(pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,t
 SELECT ok(pg_get_functiondef('public.assert_gate_financial_funding_v1(uuid,uuid)'::regprocedure) LIKE '%v_cutoff:=clock_timestamp()%' AND pg_get_functiondef('public.assert_gate_financial_funding_v1(uuid,uuid)'::regprocedure) LIKE '%credit_exposure_for_invoice_v1(v_fi.id,v_cutoff)%','locked gate uses a fresh credit cutoff');
 SELECT ok(pg_get_functiondef('public.credit_exposure_for_invoice_v1(uuid,timestamptz)'::regprocedure) LIKE '%cr.expires_at > p_cutoff%' AND pg_get_functiondef('public.credit_exposure_for_invoice_v1(uuid,timestamptz)'::regprocedure) LIKE '%credit_exposure_company_v1(v_fi.company_id, p_cutoff)%' AND pg_get_functiondef('public.credit_exposure_company_v1(uuid,timestamptz)'::regprocedure) LIKE '%cr.expires_at > p_cutoff%','invoice coverage and company headroom share the same cutoff');
 SELECT ok(pg_get_functiondef('public.release_b2b_dispatch_carton_at_gate_v1(uuid,uuid)'::regprocedure) LIKE '%v_eway.valid_until<=clock_timestamp()%','eway evidence expiry is checked after the eligibility wait');
+-- Same-statement behavioral regression: the outer statement begins with valid
+-- company credit, then reaches eligibility evaluation just after expiry.
+-- This deterministic pre-lock variant exercises the real reservation RPC.
+SELECT lives_ok($expiry$
+DO $test$
+DECLARE
+  v_actor uuid := 'e5000000-0000-4000-8000-000000000001';
+  v_company uuid := 'e5000000-0000-4000-8000-000000000010';
+  v_order uuid := 'e5000000-0000-4000-8000-000000000020';
+  v_version uuid := 'e5000000-0000-4000-8000-000000000050';
+  v_pi uuid := 'e5000000-0000-4000-8000-000000000060';
+  v_dpl uuid := 'e5000000-0000-4000-8000-000000000070';
+  v_invoice uuid := 'e5000000-0000-4000-8000-000000000080';
+  v_expires timestamptz;
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO auth.users(id,email) VALUES(v_actor,'oa-fin-expiry@test.invalid');
+  INSERT INTO public.users(id,role,name,is_active) VALUES(v_actor,'FINANCE_HEAD','Expiry fixture',true);
+  INSERT INTO public.companies(id,business_name,status) VALUES(v_company,'OA expiry fixture','active');
+  INSERT INTO public.orders(id,company_id,order_number,order_origin,tracking_token,status,sales_order_value,advance_required)
+    VALUES(v_order,v_company,'OA-FIN-EXPIRY','MANUAL','oa-fin-expiry','cleared_for_dispatch',118,0);
+  INSERT INTO public.final_invoices(id,order_id,company_id,proforma_invoice_id,commercial_version_id,finance_dpl_receipt_id,
+    invoice_number,invoice_date,taxable_total,tax_total,gross_total,status,document_reference,invoice_fingerprint,
+    issued_by,issued_role,reason,correlation_id,idempotency_key)
+  VALUES(v_invoice,v_order,v_company,v_pi,v_version,v_dpl,'OA-FIN-EXPIRY-INV',current_date,100,18,118,'ISSUED','fixture/expiry',
+    repeat('a',64),v_actor,'FINANCE_HEAD','expiry fixture','oa-fin-expiry-invoice','oa-fin-expiry-invoice-key');
+  v_expires:=clock_timestamp()+interval '200 milliseconds';
+  INSERT INTO public.credit_requests(company_id,requested_by,credit_type,requested_amount,status,notes,expires_at)
+    VALUES(v_company,v_actor,'long_term_limit',1000,'approved','expiry company limit',v_expires);
+  INSERT INTO public.credit_requests(company_id,requested_by,credit_type,requested_amount,status,notes,
+    order_id,proforma_invoice_id,commercial_version_id,expires_at)
+    VALUES(v_company,v_actor,'short_term_so',118,'approved','invoice approval remains valid',v_order,v_pi,v_version,NULL);
+  SET LOCAL session_replication_role = default;
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',v_actor::text,'role','authenticated','aal','aal2')::text,true);
+  IF (public.credit_exposure_company_v1(v_company,statement_timestamp())->>'sanctioned_limit_minor')::bigint<>100000 THEN
+    RAISE EXCEPTION 'expiry fixture lacks valid statement-start credit';
+  END IF;
+  PERFORM pg_sleep_until(v_expires+interval '10 milliseconds');
+  IF clock_timestamp()<=v_expires OR statement_timestamp()>=v_expires THEN
+    RAISE EXCEPTION 'expiry fixture did not cross boundary in same statement';
+  END IF;
+  BEGIN
+    PERFORM public.reserve_credit_exposure_v1(v_invoice,'fixture expiry evidence','oa-fin-expiry-reserve-key',NULL);
+    RAISE EXCEPTION 'expired company credit was accepted';
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    IF SQLERRM<>'CREDIT_NOT_SANCTIONED' THEN RAISE; END IF;
+  END;
+  IF EXISTS(SELECT 1 FROM public.credit_exposure_reservations WHERE final_invoice_id=v_invoice) THEN
+    RAISE EXCEPTION 'expired credit wrote a reservation';
+  END IF;
+END;
+$test$;
+$expiry$,'reservation refuses expired company approval despite valid statement-start facts');
 SELECT * FROM finish();
 ROLLBACK;
