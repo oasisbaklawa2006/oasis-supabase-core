@@ -181,6 +181,7 @@ CREATE TABLE public.credit_exposure_reservations (
   amount_minor bigint NOT NULL CHECK (amount_minor > 0),
   state text NOT NULL DEFAULT 'active' CHECK (state IN ('active','converted','released')),
   exception_id uuid REFERENCES public.credit_policy_exceptions(id),
+  requested_exception_reason text CHECK(requested_exception_reason IS NULL OR length(requested_exception_reason) BETWEEN 10 AND 512),
   evidence_reference text NOT NULL CHECK (length(btrim(evidence_reference)) BETWEEN 1 AND 256),
   request_key text NOT NULL CHECK (request_key ~ '^[A-Za-z0-9._-]{16,128}$'),
   reserved_by uuid NOT NULL REFERENCES auth.users(id),
@@ -206,6 +207,7 @@ BEGIN
   IF NEW.id IS DISTINCT FROM OLD.id OR NEW.company_id IS DISTINCT FROM OLD.company_id OR NEW.final_invoice_id IS DISTINCT FROM OLD.final_invoice_id
      OR NEW.order_id IS DISTINCT FROM OLD.order_id OR NEW.amount_minor IS DISTINCT FROM OLD.amount_minor
      OR NEW.exception_id IS DISTINCT FROM OLD.exception_id OR NEW.request_key IS DISTINCT FROM OLD.request_key
+     OR NEW.requested_exception_reason IS DISTINCT FROM OLD.requested_exception_reason OR NEW.evidence_reference IS DISTINCT FROM OLD.evidence_reference
      OR NEW.reserved_by IS DISTINCT FROM OLD.reserved_by OR NEW.reserved_at IS DISTINCT FROM OLD.reserved_at
      OR NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
     RAISE EXCEPTION 'CREDIT_RESERVATION_IDENTITY_IMMUTABLE' USING ERRCODE = '55000';
@@ -247,13 +249,14 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.final_invoice_unpaid_receivable_minor_v1(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- An order's receivable counts as utilized exposure once it has physically dispatched (durable dispatch proof, which a
--- later change of clearance cannot undo) or while its latest dispatch clearance is GRANTED (a clearance commitment
+-- An order's receivable counts as utilized exposure once any carton has passed
+-- the gate (durable released decision or dispatch proof, which revocation cannot undo) or while its latest dispatch clearance is GRANTED (a clearance commitment
 -- before release, which returns capacity when revoked unused).
 CREATE FUNCTION public.credit_invoice_counts_as_utilized_v1(p_order_id uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public
 AS $$
   SELECT EXISTS (SELECT 1 FROM public.dispatch_proof_packets d WHERE d.order_id = p_order_id)
+      OR EXISTS (SELECT 1 FROM public.b2b_dispatch_gate_decisions g WHERE g.order_id=p_order_id AND g.decision='released')
       OR EXISTS (
         SELECT 1 FROM public.finance_clearance_events e
          WHERE e.order_id = p_order_id AND e.clearance_type = 'DISPATCH' AND e.decision = 'GRANTED'
@@ -456,10 +459,15 @@ BEGIN
   PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_fi.company_id);
   SELECT * INTO v_prior FROM public.credit_exposure_reservations WHERE company_id = v_fi.company_id AND request_key = p_idempotency_key;
   IF FOUND THEN
-    IF v_prior.final_invoice_id IS DISTINCT FROM p_final_invoice_id OR v_prior.reserved_by IS DISTINCT FROM v_actor THEN
+    IF v_prior.final_invoice_id IS DISTINCT FROM p_final_invoice_id OR v_prior.reserved_by IS DISTINCT FROM v_actor
+       OR v_prior.evidence_reference IS DISTINCT FROM btrim(p_evidence_reference)
+       OR v_prior.requested_exception_reason IS DISTINCT FROM v_reason THEN
       RAISE EXCEPTION 'CREDIT_RESERVATION_IDEMPOTENCY_CONFLICT' USING ERRCODE = '23505';
     END IF;
-    RETURN jsonb_build_object('reservation_id', v_prior.id, 'amount_minor', v_prior.amount_minor, 'state', v_prior.state, 'already_applied', true);
+    RETURN jsonb_build_object('reservation_id', v_prior.id, 'amount_minor', v_prior.amount_minor,
+      'state', v_prior.state, 'exception_id', v_prior.exception_id, 'expires_at',v_prior.expires_at,
+      'valid_for_clearance',v_prior.state='active' AND (v_prior.expires_at IS NULL OR v_prior.expires_at>statement_timestamp()),
+      'already_applied', true);
   END IF;
   -- A reservation whose approval has lapsed cannot fund clearance, so it is closed (audit row kept) before it can block
   -- this or any other reservation for the company.
@@ -488,11 +496,11 @@ BEGIN
     VALUES (v_fi.company_id, p_final_invoice_id, 'overdue_override', v_reason, btrim(p_evidence_reference), v_actor, v_role, v_exposure)
     RETURNING id INTO v_exception;
   END IF;
-  INSERT INTO public.credit_exposure_reservations(company_id, final_invoice_id, order_id, amount_minor, exception_id, evidence_reference, request_key, reserved_by, expires_at)
-  VALUES (v_fi.company_id, p_final_invoice_id, v_fi.order_id, v_covered, v_exception, btrim(p_evidence_reference), p_idempotency_key, v_actor, v_expires)
+  INSERT INTO public.credit_exposure_reservations(company_id, final_invoice_id, order_id, amount_minor, exception_id, requested_exception_reason, evidence_reference, request_key, reserved_by, expires_at)
+  VALUES (v_fi.company_id, p_final_invoice_id, v_fi.order_id, v_covered, v_exception, v_reason, btrim(p_evidence_reference), p_idempotency_key, v_actor, v_expires)
   RETURNING id INTO v_id;
   RETURN jsonb_build_object('reservation_id', v_id, 'amount_minor', v_covered, 'state', 'active', 'exception_id', v_exception,
-    'expires_at', v_expires, 'already_applied', false);
+    'expires_at', v_expires, 'valid_for_clearance',true, 'already_applied', false);
 END;
 $$;
 REVOKE ALL ON FUNCTION public.reserve_credit_exposure_v1(uuid,text,text,text) FROM PUBLIC, anon, authenticated, service_role;
@@ -749,3 +757,120 @@ BEGIN
 END;
 $$;
 
+
+
+-- Physical gate revalidation runs under the canonical order/company eligibility
+-- locks. Historical proof recording is not a second physical release.
+CREATE FUNCTION public.assert_gate_financial_funding_v1(p_order_id uuid,p_clearance_id uuid)
+RETURNS void LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public
+AS $$
+DECLARE v_grant public.finance_clearance_events%ROWTYPE; v_fi public.final_invoices%ROWTYPE;
+ v_exposure jsonb; v_unpaid bigint;
+BEGIN
+ SELECT * INTO v_grant FROM public.finance_clearance_events
+  WHERE id=p_clearance_id AND order_id=p_order_id AND clearance_type='DISPATCH' AND decision='GRANTED';
+ IF NOT FOUND THEN RAISE EXCEPTION 'FINANCE_DISPATCH_CLEARANCE_REQUIRED' USING ERRCODE='55000'; END IF;
+ IF EXISTS(SELECT 1 FROM public.finance_dispatch_cheque_invalidations i WHERE i.clearance_event_id=p_clearance_id) THEN
+  RAISE EXCEPTION 'FINANCE_DISPATCH_CHEQUE_CLEARANCE_INVALIDATED' USING ERRCODE='55000';
+ END IF;
+ IF EXISTS(SELECT 1 FROM public.offline_collection_workflow w
+   JOIN public.finance_receipts r ON r.id=w.receipt_id
+   WHERE w.company_id=v_grant.company_id AND w.state='dishonour_hold'
+     AND (r.wallet_credit_minor>0 OR EXISTS(SELECT 1 FROM public.finance_receipt_allocations a
+       WHERE a.receipt_id=r.id AND a.order_id=p_order_id))) THEN
+  RAISE EXCEPTION 'FINANCE_DISPATCH_CHEQUE_RECONCILIATION_REQUIRED' USING ERRCODE='55000';
+ END IF;
+ IF NOT coalesce((SELECT enabled FROM public.finance_credit_exposure_rollout WHERE singleton),false) THEN RETURN; END IF;
+ SELECT * INTO v_fi FROM public.final_invoices WHERE order_id=p_order_id AND status='ISSUED' ORDER BY created_at DESC,id DESC LIMIT 1;
+ IF NOT FOUND OR v_fi.company_id IS DISTINCT FROM v_grant.company_id
+    OR v_fi.proforma_invoice_id IS DISTINCT FROM v_grant.proforma_invoice_id
+    OR v_fi.commercial_version_id IS DISTINCT FROM v_grant.commercial_version_id THEN
+  RAISE EXCEPTION 'FINANCE_DISPATCH_CLEARANCE_BINDING_CHANGED' USING ERRCODE='55000';
+ END IF;
+ v_unpaid:=public.final_invoice_unpaid_receivable_minor_v1(v_fi.id);
+ IF v_unpaid=0 THEN RETURN; END IF;
+ v_exposure:=public.credit_exposure_for_invoice_v1(v_fi.id);
+ IF coalesce((v_exposure->>'credit_covered_minor')::bigint,0)<v_unpaid
+    OR coalesce((v_exposure->>'headroom_minor')::bigint,-1)<0 THEN
+  RAISE EXCEPTION 'FINANCE_DISPATCH_CURRENT_CREDIT_INSUFFICIENT' USING ERRCODE='55000';
+ END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.assert_gate_financial_funding_v1(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE OR REPLACE FUNCTION public.release_b2b_dispatch_carton_at_gate_v1(p_carton_id uuid,p_scan_evidence_id uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,auth AS $$
+DECLARE v_carton public.b2b_dispatch_cartons%rowtype; v_cons public.b2b_dispatch_consignments%rowtype; v_order public.orders%rowtype;
+  v_scan public.operational_scan_records%rowtype; v_invoice public.final_invoices%rowtype; v_dpl public.finance_dpl_receipts%rowtype;
+  v_eway public.eway_bill_evidence%rowtype; v_clearance uuid; v_blockers jsonb:='[]'::jsonb;
+BEGIN
+  PERFORM public.assert_order_transition_role('gate_release');
+  -- Revoked Gate staff must not release a carton, including idempotent release requests.
+  IF NOT EXISTS (SELECT 1 FROM public.users WHERE id = auth.uid() AND is_active IS TRUE) THEN
+    RAISE EXCEPTION 'B2B_GATE_RELEASE_ACTOR_INACTIVE' USING ERRCODE = '42501';
+  END IF;
+  -- Discover scope before locking the carton. Finance decisions, cheque
+  -- reversal and physical release serialize on the same eligibility locks.
+  SELECT * INTO v_carton FROM public.b2b_dispatch_cartons WHERE id=p_carton_id;
+  IF NOT FOUND THEN RETURN jsonb_build_object('ok',false,'blockers',jsonb_build_array(jsonb_build_object('code','carton_not_found'))); END IF;
+  SELECT * INTO v_cons FROM public.b2b_dispatch_consignments WHERE id=v_carton.consignment_id;
+  SELECT * INTO v_order FROM public.orders WHERE id=v_cons.order_id;
+  IF NOT FOUND OR v_order.company_id IS NULL THEN RAISE EXCEPTION 'B2B_GATE_ORDER_SCOPE_REQUIRED' USING ERRCODE='55000'; END IF;
+  PERFORM public.lock_finance_dispatch_eligibility_v1(v_order.id);
+  PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_order.company_id);
+  SELECT * INTO v_carton FROM public.b2b_dispatch_cartons WHERE id=p_carton_id FOR UPDATE;
+  IF FOUND AND v_carton.consignment_id IS DISTINCT FROM v_cons.id THEN RAISE EXCEPTION 'B2B_GATE_ORDER_SCOPE_CHANGED' USING ERRCODE='40001'; END IF;
+  IF NOT FOUND THEN RETURN jsonb_build_object('ok',false,'blockers',jsonb_build_array(jsonb_build_object('code','carton_not_found'))); END IF;
+  SELECT * INTO v_cons FROM public.b2b_dispatch_consignments WHERE id=v_carton.consignment_id;
+  SELECT * INTO v_order FROM public.orders WHERE id=v_cons.order_id;
+  IF v_carton.status='handed_over' THEN RETURN jsonb_build_object('ok',true,'carton_id',p_carton_id,'already_released',true); END IF;
+
+  IF v_carton.status NOT IN('ready_to_load','loaded') THEN
+    v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','carton_not_ready_for_gate','status',v_carton.status));
+  END IF;
+  IF v_carton.open_photo_ref IS NULL OR v_carton.net_weight IS NULL OR v_carton.gross_weight IS NULL
+     OR v_carton.locked_by IS NULL OR v_carton.locked_at IS NULL THEN
+    v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','carton_lock_evidence_incomplete'));
+  END IF;
+
+  SELECT * INTO v_scan FROM public.operational_scan_records WHERE id=p_scan_evidence_id;
+  -- Gate evidence must be authoritative: written only by record_b2b_dispatch_gate_scan_v1 (scan_source and metadata
+  -- authority marker), authored by a Gate-authority role, and bound to this carton, order and barcode.
+  IF NOT FOUND OR v_scan.entity_id IS DISTINCT FROM p_carton_id OR v_scan.order_id IS DISTINCT FROM v_cons.order_id
+     OR coalesce(v_scan.entity_type,'') <> 'b2b_dispatch_carton' OR coalesce(v_scan.scan_type,'') <> 'dispatch_gate'
+     OR coalesce(v_scan.scan_source,'') <> 'B2B_GATE_SCAN_V1' OR coalesce(v_scan.metadata->>'authority','') <> 'B2B_GATE_SCAN_V1'
+     OR upper(coalesce(v_scan.actor_role,'')) NOT IN('SECURITY_CONTROL','GATE_SECURITY','ADMIN','SUPER_ADMIN','OWNER')
+     OR v_scan.actor_id IS NULL
+     OR coalesce(v_scan.verification_status,'') NOT IN('scanned','verified') OR lower(btrim(coalesce(v_scan.barcode_value,''))) IS DISTINCT FROM lower(btrim(v_carton.carton_code)) THEN
+    v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','invalid_scan_evidence'));
+  END IF;
+  IF v_order.status<>'cleared_for_dispatch' THEN v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','order_not_cleared_for_dispatch'));
+  ELSE BEGIN v_clearance:=public.assert_active_dispatch_clearance_v1(v_order.id);
+    PERFORM public.assert_gate_financial_funding_v1(v_order.id,v_clearance);
+    EXCEPTION WHEN OTHERS THEN v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','finance_dispatch_clearance_required','message',SQLERRM)); END; END IF;
+  SELECT * INTO v_invoice FROM public.final_invoices WHERE order_id=v_order.id AND status='ISSUED' ORDER BY created_at DESC LIMIT 1;
+  IF v_invoice.id IS NULL THEN v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','canonical_final_invoice_missing'));
+  ELSE
+    SELECT * INTO v_dpl FROM public.finance_dpl_receipts WHERE id=v_invoice.finance_dpl_receipt_id;
+    IF v_dpl.id IS NULL OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(v_dpl.dpl_snapshot->'carton_ids') c(value) WHERE c.value=p_carton_id::text) THEN
+      v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','carton_not_in_final_dpl'));
+    END IF;
+    SELECT * INTO v_eway FROM public.eway_bill_evidence WHERE final_invoice_id=v_invoice.id ORDER BY created_at DESC LIMIT 1;
+    IF v_eway.id IS NULL OR v_eway.status NOT IN('VALIDATED','NOT_REQUIRED') OR (v_eway.status='VALIDATED' AND v_eway.valid_until IS NOT NULL AND v_eway.valid_until<=statement_timestamp()) THEN
+      v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','eway_evidence_invalid_or_expired'));
+    END IF;
+  END IF;
+  IF jsonb_array_length(v_blockers)>0 THEN
+    INSERT INTO public.b2b_dispatch_gate_decisions(carton_id,order_id,scan_evidence_id,decision,blockers,actor_id,actor_role,finance_dispatch_clearance_event_id,final_invoice_id,finance_dpl_receipt_id,eway_evidence_id)
+    VALUES(p_carton_id,v_order.id,p_scan_evidence_id,'denied',v_blockers,auth.uid(),public.get_user_role(auth.uid()),v_clearance,v_invoice.id,v_dpl.id,v_eway.id);
+    RETURN jsonb_build_object('ok',false,'blockers',v_blockers);
+  END IF;
+  UPDATE public.b2b_dispatch_cartons SET status='handed_over',physical_location='LOADED' WHERE id=p_carton_id;
+  INSERT INTO public.b2b_dispatch_gate_decisions(carton_id,order_id,scan_evidence_id,decision,actor_id,actor_role,finance_dispatch_clearance_event_id,final_invoice_id,finance_dpl_receipt_id,eway_evidence_id)
+  VALUES(p_carton_id,v_order.id,p_scan_evidence_id,'released',auth.uid(),public.get_user_role(auth.uid()),v_clearance,v_invoice.id,v_dpl.id,v_eway.id);
+  RETURN jsonb_build_object('ok',true,'carton_id',p_carton_id,'order_id',v_order.id,'already_released',false,'finance_dispatch_clearance_event_id',v_clearance);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.release_b2b_dispatch_carton_at_gate_v1(uuid,uuid) FROM PUBLIC,anon,service_role;
+GRANT EXECUTE ON FUNCTION public.release_b2b_dispatch_carton_at_gate_v1(uuid,uuid) TO authenticated;
