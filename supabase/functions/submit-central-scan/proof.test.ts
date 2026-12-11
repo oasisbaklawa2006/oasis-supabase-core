@@ -23,3 +23,20 @@ Deno.test("only canonical non-synthetic receipts can be persisted and compared",
     assertEquals(isCanonicalReceipt(value), false);
   }
 });
+
+Deno.test("bounded ISO parsing rejects adversarial and noncanonical timestamp input", () => {
+  for (const value of [
+    "2026-12-11T19:00:00." + "9".repeat(100_000) + "Z",
+    "2026-12-11T19:00:00.Z", "2026-12-11T19:00:00+24:00",
+    "2026-12-11T19:00:00+00:60", "2026-12-11T19:00:00+0000",
+    "2026-12-11T19:00:00Z\n", "2026-12-11 19:00:00Z",
+    "2026-12-11T24:00:00Z", "2026-12-11T19:00:00.１２Z",
+    "2026-12-11T19:00:00.123456-05:30Z",
+  ]) {
+    assertEquals(instantMicros(value), null);
+  }
+  assertEquals(instantMicros("1970-01-01T00:00:00.000001Z"), 1n);
+  assertEquals(instantMicros("1969-12-31T23:59:59.999999Z"), -1n);
+  assertEquals(instantMicros("2026-12-11T13:30:00.1-05:30"),
+    instantMicros("2026-12-11T19:00:00.100000Z"));
+});
