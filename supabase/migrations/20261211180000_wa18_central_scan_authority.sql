@@ -53,8 +53,10 @@ BEGIN
      OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
      OR coalesce(p_payload->>'source_app','') <> 'barcode_app'
      OR coalesce(p_payload->>'verification_status','') <> 'verified'
-     OR v_scan_type NOT IN ('dispatch_gate','carton')
+     OR coalesce(v_scan_type,'') NOT IN ('dispatch_gate','carton')
      OR v_barcode = '' OR length(v_barcode) > 255
+     OR coalesce(p_payload->>'expected_barcode','') = ''
+     OR upper(btrim(p_payload->>'expected_barcode')) <> v_barcode
      OR coalesce(p_payload->>'entity_type','') <> 'order'
      OR (p_payload ? 'contract_version' AND p_payload->>'contract_version' <> '1.0')
      OR (v_scan_type = 'dispatch_gate' AND (
