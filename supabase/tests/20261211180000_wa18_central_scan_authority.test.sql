@@ -1,3 +1,4 @@
+-- Contract test for 20261211180000_wa18_central_scan_authority.sql
 -- WA-18 server-only security and reconciliation contract tests.
 BEGIN;
 SELECT plan(37);
