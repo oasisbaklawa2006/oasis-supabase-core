@@ -76,7 +76,7 @@ BEGIN
      AND p_payload->>'order_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   THEN RAISE EXCEPTION 'INVALID_CENTRAL_ORDER_ID' USING ERRCODE = '22023'; END IF;
   v_expected := 'barcode_app|' || v_scan_type || '|' || v_barcode ||
-      CASE WHEN coalesce(p_payload->>'order_id','') <> '' THEN '|' || p_payload->>'order_id' ELSE '' END;
+      CASE WHEN coalesce(p_payload->>'order_id','') <> '' THEN '|' || (p_payload->>'order_id') ELSE '' END;
   IF v_key <> v_expected THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_MISMATCH' USING ERRCODE = '22023';
   END IF;
