@@ -1,0 +1,221 @@
+/**
+ * WA-18 canonical Core scan submission and authenticated Central readback.
+ * CANDIDATE only: requires an independently implemented, HMAC-signed Central
+ * ingest + readback service. Never substitutes a local ledger receipt for it.
+ */
+import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
+import { createClient } from "npm:@supabase/supabase-js@2.49.10";
+
+type Obj = Record<string, unknown>;
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Content-Type": "application/json",
+};
+const reply = (status: number, body: Obj) =>
+  new Response(JSON.stringify(body), { status, headers: cors });
+const validUuid = (x: unknown): x is string =>
+  typeof x === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
+const validReceipt = (x: unknown): x is string =>
+  typeof x === "string" && x.trim().length > 0 && x.length <= 255 &&
+  !/^(?:dry[\s_-]*run|mock|fake|synthetic|test[\s_-]*receipt|preview|central-\d+)(?:[\s_-]|$)/i.test(x.trim());
+const validTime = (x: unknown): x is string =>
+  typeof x === "string" && Number.isFinite(Date.parse(x));
+function claims(token: string): Obj | null {
+  try {
+    const part = token.split(".")[1];
+    if (!part) return null;
+    const padded = part.replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, "="))) as Obj;
+  } catch { return null; }
+}
+function constEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+async function hmac(secret: string, input: string): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(input)));
+}
+function hex(a: Uint8Array): string {
+  return Array.from(a, v => v.toString(16).padStart(2, "0")).join("");
+}
+function unhex(s: string): Uint8Array | null {
+  if (!/^[a-f0-9]{64}$/i.test(s)) return null;
+  return new Uint8Array(s.match(/../g)!.map(v => parseInt(v, 16)));
+}
+async function verifiedCentralResponse(response: Response, secret: string): Promise<Obj> {
+  const raw = await response.text();
+  const sig = unhex(response.headers.get("x-central-signature") || "");
+  if (!response.ok || !sig || !constEqual(sig, await hmac(secret, raw))) {
+    throw new Error("CENTRAL_SIGNED_RESPONSE_UNAVAILABLE");
+  }
+  const value: unknown = JSON.parse(raw);
+  if (value === null || Array.isArray(value) || typeof value !== "object") {
+    throw new Error("CENTRAL_INVALID_RESPONSE");
+  }
+  return value as Obj;
+}
+function assertCentralProof(value: Obj, key: string, ref?: string, submittedAt?: string): void {
+  if (value.status !== "submitted" || value.idempotency_key !== key ||
+      !validReceipt(value.central_reference) || !validTime(value.submitted_at) ||
+      (ref !== undefined && value.central_reference !== ref) ||
+      (submittedAt !== undefined && value.submitted_at !== submittedAt)) {
+    throw new Error("CENTRAL_READBACK_MISMATCH");
+  }
+}
+async function centralReadback(
+  url: string, secret: string, key: string,
+): Promise<Obj> {
+  const target = new URL(url);
+  if (target.protocol !== "https:") throw new Error("CENTRAL_HTTPS_REQUIRED");
+  target.searchParams.set("idempotency_key", key);
+  const methodPath = "GET\n" + target.pathname + target.search;
+  const res = await fetch(target.toString(), {
+    method: "GET",
+    headers: {
+      "x-oasis-signature": hex(await hmac(secret, methodPath)),
+      "Accept": "application/json",
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  const signed = await verifiedCentralResponse(res, secret);
+  assertCentralProof(signed, key);
+  return signed;
+}
+async function centralIngest(
+  url: string, secret: string, key: string, payload: Obj,
+): Promise<Obj> {
+  const target = new URL(url);
+  if (target.protocol !== "https:") throw new Error("CENTRAL_HTTPS_REQUIRED");
+  const raw = JSON.stringify({ idempotency_key: key, payload });
+  const res = await fetch(target.toString(), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-oasis-signature": hex(await hmac(secret, raw)),
+    },
+    body: raw,
+    signal: AbortSignal.timeout(10000),
+  });
+  const signed = await verifiedCentralResponse(res, secret);
+  assertCentralProof(signed, key);
+  return signed;
+}
+
+serve(async (request) => {
+  if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+  if (request.method !== "POST") return reply(405, { error: "method_not_allowed" });
+  const jwt = request.headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
+  if (!jwt) return reply(401, { error: "unauthenticated" });
+
+  const endpoint = Deno.env.get("SUPABASE_URL");
+  const anon = Deno.env.get("SUPABASE_ANON_KEY");
+  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!endpoint || !anon || !service) return reply(503, { error: "backend_unconfigured" });
+
+  const admin = createClient(endpoint, service, { auth: { persistSession: false } });
+  const { data: auth, error: authError } = await admin.auth.getUser(jwt);
+  if (authError || !auth.user) return reply(401, { error: "unauthenticated" });
+  // Claims are decoded only AFTER Auth verifies the bearer. Do not trust
+  // user_metadata or accept an operator identity from the request body.
+  const verifiedClaims = claims(jwt);
+  if (verifiedClaims?.sub !== auth.user.id || !validUuid(verifiedClaims.session_id)) {
+    return reply(401, { error: "invalid_session" });
+  }
+  const actor = auth.user.id, sessionId = verifiedClaims.session_id;
+  const scoped = createClient(endpoint, anon, {
+    auth: { persistSession: false },
+    global: { headers: { Authorization: "Bearer " + jwt } },
+  });
+  const { data: mayDispatch, error: roleError } = await scoped.rpc("trace_role_allowed_v1", {
+    p_action: "dispatch",
+  });
+  if (roleError || mayDispatch !== true) return reply(403, { error: "forbidden" });
+
+  let body: Obj;
+  try {
+    const raw: unknown = await request.json();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return reply(400, { error: "invalid_request" });
+    }
+    body = raw as Obj;
+  } catch { return reply(400, { error: "invalid_request" }); }
+  const key = typeof body.idempotency_key === "string" ? body.idempotency_key.trim() : "";
+  if (!key || key.length > 512) return reply(400, { error: "invalid_request" });
+
+  const ingestUrl = Deno.env.get("CENTRAL_SCAN_INGEST_URL");
+  const readbackUrl = Deno.env.get("CENTRAL_SCAN_READBACK_URL");
+  const secret = Deno.env.get("CENTRAL_SCAN_SHARED_SECRET");
+  const rpcRead = async () => admin.rpc("trace_scan_readback_v1", {
+    p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
+  });
+
+  if (body.action === "readback") {
+    const { data: prior, error } = await rpcRead();
+    if (error) return reply(error.code === "42501" ? 403 : 503, { error: "readback_denied" });
+    if (prior?.status !== "submitted" || prior?.readback_state !== "confirmed")
+      return reply(202, { ok: false, status: prior?.status, readback_state: "unverified", idempotency_key: key });
+    if (!readbackUrl || !secret) return reply(503, { error: "central_readback_unconfigured" });
+    try {
+      const current = await centralReadback(readbackUrl, secret, key);
+      assertCentralProof(current, key, prior.central_reference, prior.submitted_at);
+      return reply(200, { ok: true, status: "submitted", readback_state: "confirmed",
+        central_reference: current.central_reference, submitted_at: current.submitted_at,
+        idempotency_key: key });
+    } catch { return reply(503, { ok: false, status: "retry_pending", error: "central_readback_unverified" }); }
+  }
+  if (body.action !== undefined && body.action !== "submit") return reply(400, { error: "invalid_action" });
+  if (!body.payload || typeof body.payload !== "object" || Array.isArray(body.payload)) {
+    return reply(400, { error: "invalid_request" });
+  }
+  const historyId = body.scan_history_id === null || body.scan_history_id === undefined
+    ? null : body.scan_history_id;
+  if (historyId !== null && !validUuid(historyId)) return reply(400, { error: "invalid_request" });
+
+  const { data: claimed, error: claimError } = await admin.rpc("trace_scan_claim_v1", {
+    p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
+    p_payload: body.payload, p_scan_history_id: historyId,
+  });
+  if (claimError) {
+    const code = claimError.code;
+    return reply(code === "42501" ? 403 : code === "23505" ? 409 : code === "22023" ? 400 : 503,
+      { error: code === "42501" ? "forbidden" : code === "23505" ? "idempotency_conflict" : "invalid_request" });
+  }
+  if (!ingestUrl || !readbackUrl || !secret) {
+    return reply(503, { error: "central_transport_unconfigured", status: "retry_pending", idempotency_key: key });
+  }
+
+  try {
+    let initial: Obj;
+    if (claimed.status === "submitted" && claimed.readback_state === "confirmed") {
+      const { data: prior, error } = await rpcRead();
+      if (error || !prior) throw new Error("LEDGER_READ_UNAVAILABLE");
+      initial = { status: "submitted", idempotency_key: key,
+        central_reference: prior.central_reference, submitted_at: prior.submitted_at };
+    } else {
+      initial = await centralIngest(ingestUrl, secret, key, body.payload as Obj);
+    }
+    const independent = await centralReadback(readbackUrl, secret, key);
+    assertCentralProof(independent, key, initial.central_reference as string, initial.submitted_at as string);
+    const { data: committed, error: confirmError } = await admin.rpc("trace_scan_confirm_v1", {
+      p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
+      p_central_reference: independent.central_reference,
+      p_central_submitted_at: independent.submitted_at,
+    });
+    if (confirmError || committed?.readback_state !== "confirmed") throw new Error("LEDGER_CONFIRM_FAILED");
+    return reply(200, { ok: true, duplicate: claimed.duplicate === true, status: "submitted",
+      readback_state: "confirmed", idempotency_key: key, central_reference: committed.central_reference,
+      submitted_at: committed.submitted_at });
+  } catch {
+    // Central may have processed a timed-out request. Preserve key for safe
+    // re-probe; never acknowledge until independent Central readback succeeds.
+    return reply(503, { ok: false, status: "retry_pending", idempotency_key: key,
+      error: "central_confirmation_unavailable" });
+  }
+});
