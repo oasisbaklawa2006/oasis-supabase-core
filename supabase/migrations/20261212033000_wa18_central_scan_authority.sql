@@ -12,6 +12,22 @@ ALTER TABLE public.ols_central_scan_submissions
   ADD CONSTRAINT ols_central_scan_readback_state_check
   CHECK (readback_state IN ('unverified','confirmed','rejected')) NOT VALID;
 
+-- ECMAScript trim whitespace, explicitly enumerated independently of database locale.
+CREATE OR REPLACE FUNCTION public.trace_scan_receipt_valid_v1(p_ref text)
+RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = ''
+AS $$
+  SELECT coalesce(length(p_ref) BETWEEN 1 AND 255
+    AND p_ref COLLATE "C" = btrim(p_ref, ws) COLLATE "C"
+    AND translate(p_ref, ws, repeat(' ', length(ws))) COLLATE "C" !~*
+      '^(dry[ _-]*run|(mock|fake|synthetic|test[ _-]*receipt|preview|central-[0-9]+)([ _-]|$))', false)
+  FROM (SELECT chr(9)||chr(10)||chr(11)||chr(12)||chr(13)||chr(32)||chr(160)||
+    chr(5760)||chr(8192)||chr(8193)||chr(8194)||chr(8195)||chr(8196)||
+    chr(8197)||chr(8198)||chr(8199)||chr(8200)||chr(8201)||chr(8202)||
+    chr(8232)||chr(8233)||chr(8239)||chr(8287)||chr(12288)||chr(65279) AS ws) whitespace
+$$;
+REVOKE ALL ON FUNCTION public.trace_scan_receipt_valid_v1(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.trace_scan_receipt_valid_v1(text) TO service_role;
+
 -- New/changed submissions must have independently checked Central readback evidence.
 -- NOT VALID retains historic data pending controlled remediation.
 ALTER TABLE public.ols_central_scan_submissions
@@ -20,11 +36,9 @@ ALTER TABLE public.ols_central_scan_submissions
   ADD CONSTRAINT ols_central_scan_confirmed_receipt_check CHECK (
     status <> 'submitted' OR (
       readback_state = 'confirmed' AND readback_confirmed_at IS NOT NULL
-      AND submitted_at IS NOT NULL
-      AND nullif(btrim(replace(central_reference, chr(160), ' ')), '') IS NOT NULL
-      AND replace(central_reference, chr(160), ' ') !~ '^[[:space:]]|[[:space:]]$'
-      AND replace(central_reference, chr(160), ' ') !~*
-        '^[[:space:]]*(dry[[:space:]_-]*run|mock|fake|synthetic|test[[:space:]_-]*receipt|preview|central-[0-9]+)([[:space:]_-]|$)'
+      AND isfinite(readback_confirmed_at)
+      AND submitted_at IS NOT NULL AND isfinite(submitted_at)
+      AND public.trace_scan_receipt_valid_v1(central_reference)
     )
   ) NOT VALID;
 
@@ -36,19 +50,25 @@ GRANT SELECT, INSERT, UPDATE ON public.ols_central_scan_submissions TO service_r
 
 -- Narrow auth-schema lookup for recovery; never grants auth.sessions table access.
 -- No caller-supplied identity is accepted at the Edge boundary.
+CREATE OR REPLACE FUNCTION public.trace_scan_session_active_v1(p_operator_id uuid, p_session_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT current_setting('role', true) = 'service_role' AND EXISTS (
+    SELECT 1 FROM auth.sessions s WHERE s.id = p_session_id AND s.user_id = p_operator_id
+      AND (s.not_after IS NULL OR s.not_after > now())
+  )
+$$;
+REVOKE ALL ON FUNCTION public.trace_scan_session_active_v1(uuid,uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.trace_scan_session_active_v1(uuid,uuid) TO service_role;
+
 CREATE OR REPLACE FUNCTION public.trace_scan_session_recovery_allowed_v1(
   p_operator_id uuid, p_old_session_id uuid, p_new_session_id uuid
 ) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
   SELECT current_setting('role', true) = 'service_role'
-    AND p_old_session_id IS NOT NULL
     AND p_new_session_id IS NOT NULL
-    AND p_old_session_id <> p_new_session_id
-    AND EXISTS (
-      SELECT 1 FROM auth.sessions s
-      WHERE s.id = p_new_session_id AND s.user_id = p_operator_id
-        AND (s.not_after IS NULL OR s.not_after > now())
-    )
+    AND p_old_session_id IS DISTINCT FROM p_new_session_id
+    AND public.trace_scan_session_active_v1(p_operator_id,p_new_session_id)
     AND NOT EXISTS (
       SELECT 1 FROM auth.sessions s
       WHERE s.id = p_old_session_id
@@ -75,6 +95,9 @@ DECLARE
 BEGIN
   IF current_user <> 'service_role' THEN
     RAISE EXCEPTION 'SERVICE_AUTHORITY_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  IF NOT coalesce(public.trace_scan_session_active_v1(p_operator_id,p_session_id), false) THEN
+    RAISE EXCEPTION 'SCAN_OPERATOR_SESSION_CONFLICT' USING ERRCODE = '42501';
   END IF;
   IF p_operator_id IS NULL OR p_session_id IS NULL OR length(v_key) NOT BETWEEN 8 AND 512
      OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
@@ -119,11 +142,20 @@ BEGIN
   END IF;
 
   PERFORM pg_advisory_xact_lock(hashtextextended('wa18:'||v_key,0));
+  -- Legacy noncanonical keys are quarantined rather than silently creating a second identity.
+  IF EXISTS (SELECT 1 FROM public.ols_central_scan_submissions
+    WHERE lower(idempotency_key COLLATE "C") = lower(v_key COLLATE "C")
+      AND idempotency_key COLLATE "C" <> v_key COLLATE "C") THEN
+    RAISE EXCEPTION 'LEGACY_SCAN_KEY_RECONCILIATION_REQUIRED' USING ERRCODE = '23505';
+  END IF;
   SELECT * INTO v_existing FROM public.ols_central_scan_submissions
    WHERE idempotency_key = v_key FOR UPDATE;
   IF FOUND THEN
     IF v_existing.created_by IS DISTINCT FROM p_operator_id THEN
       RAISE EXCEPTION 'SCAN_OPERATOR_SESSION_CONFLICT' USING ERRCODE = '42501';
+    END IF;
+    IF v_existing.status = 'submitted' AND v_existing.readback_state IS DISTINCT FROM 'confirmed' THEN
+      RAISE EXCEPTION 'LEGACY_SCAN_RECEIPT_RECONCILIATION_REQUIRED' USING ERRCODE = '23505';
     END IF;
     IF v_existing.operator_session_id IS DISTINCT FROM p_session_id
        AND NOT coalesce(public.trace_scan_session_recovery_allowed_v1(
@@ -161,9 +193,11 @@ BEGIN
   IF current_user <> 'service_role' THEN
     RAISE EXCEPTION 'SERVICE_AUTHORITY_REQUIRED' USING ERRCODE = '42501';
   END IF;
-  IF v_ref = '' OR length(v_ref) > 255 OR p_central_submitted_at IS NULL
-     OR replace(v_ref, chr(160), ' ') ~ '^[[:space:]]|[[:space:]]$'
-     OR v_ref ~* '^(dry[[:space:]_-]*run|mock|fake|synthetic|test[[:space:]_-]*receipt|preview|central-[0-9]+)([[:space:]_-]|$)' THEN
+  IF NOT coalesce(public.trace_scan_session_active_v1(p_operator_id,p_session_id), false) THEN
+    RAISE EXCEPTION 'SCAN_OPERATOR_SESSION_CONFLICT' USING ERRCODE = '42501';
+  END IF;
+  IF NOT public.trace_scan_receipt_valid_v1(v_ref)
+     OR p_central_submitted_at IS NULL OR NOT isfinite(p_central_submitted_at) THEN
     RAISE EXCEPTION 'UNVERIFIED_CENTRAL_RECEIPT' USING ERRCODE = '22023';
   END IF;
   SELECT * INTO v FROM public.ols_central_scan_submissions
@@ -195,6 +229,9 @@ DECLARE v public.ols_central_scan_submissions%ROWTYPE;
 BEGIN
   IF current_user <> 'service_role' THEN
     RAISE EXCEPTION 'SERVICE_AUTHORITY_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  IF NOT coalesce(public.trace_scan_session_active_v1(p_operator_id,p_session_id), false) THEN
+    RAISE EXCEPTION 'SCAN_OPERATOR_SESSION_CONFLICT' USING ERRCODE = '42501';
   END IF;
   SELECT * INTO v FROM public.ols_central_scan_submissions
     WHERE idempotency_key = btrim(p_idempotency_key);

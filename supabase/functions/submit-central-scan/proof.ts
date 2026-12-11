@@ -40,7 +40,7 @@ export function instantMicros(value: unknown): bigint | null {
 }
 
 export function isCanonicalReceipt(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 255 &&
-    value === value.trim() &&
-    !/^(?:dry[\s_-]*run|mock|fake|synthetic|test[\s_-]*receipt|preview|central-\d+)(?:[\s_-]|$)/i.test(value);
+  return typeof value === "string" && value.length > 0 && value.length <= 510 &&
+    Array.from(value).length <= 255 && value === value.trim() &&
+    !/^(?:dry[\s_-]*run|(?:mock|fake|synthetic|test[\s_-]*receipt|preview|central-\d+)(?:[\s_-]|$))/i.test(value);
 }

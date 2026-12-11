@@ -12,7 +12,7 @@ Deno.test("equivalent timestamp encodings preserve the same microsecond instant"
 
 Deno.test("rejects malformed, timezone-free, invalid calendar and overprecision timestamps", () => {
   for (const value of ["2026-02-30T19:00:00Z", "2026-12-11T19:00:00",
-    "2026-12-11T19:00:00.1234567Z", "not-a-date", null]) {
+    "2026-12-11T19:00:00.1234567Z", "infinity", "-infinity", "not-a-date", null]) {
     assertEquals(instantMicros(value), null);
   }
 });
@@ -20,7 +20,7 @@ Deno.test("rejects malformed, timezone-free, invalid calendar and overprecision 
 Deno.test("only canonical non-synthetic receipts can be persisted and compared", () => {
   assertEquals(isCanonicalReceipt("CS-real-001"), true);
   for (const value of ["CS-real-001 ", " CS-real-001", "\tCS-real-001", "dry-run-001",
-    "CENTRAL-123", "MOCK-abc", "", " ", null]) {
+    "CENTRAL-123", "MOCK-abc", "\u2003CS-real-001", "CS-real-001\uFEFF", "dry\u2003run-1", "", " ", null]) {
     assertEquals(isCanonicalReceipt(value), false);
   }
 });

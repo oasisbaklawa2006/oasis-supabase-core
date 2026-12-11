@@ -23,15 +23,25 @@ async function sign(raw: string): Promise<string> {
   const bytes = await crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(raw));
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 }
-type Fault = "valid" | "missing" | "tampered" | "key" | "reference" | "timestamp" | "timeout" | "unsigned-ingest";
+type Fault = "valid" | "missing" | "tampered" | "key" | "reference" | "timestamp" | "timeout" | "unsigned-ingest"
+  | "ingest-timeout" | "duplicate-409" | "wrong-ingest-binding" | "missing-ingest-binding"
+  | "readback-valid" | "readback-retired" | "readback-changed" | "readback-pending" | "readback-only";
+
+const successes: Fault[] = ["valid", "ingest-timeout", "duplicate-409", "readback-valid", "readback-only"];
+const explicit: Fault[] = ["readback-valid", "readback-retired", "readback-changed", "readback-pending"];
+const unknownIngest: Fault[] = ["ingest-timeout", "duplicate-409", "wrong-ingest-binding", "missing-ingest-binding"];
 async function runScenario(fault: Fault) {
   const saved = new Map(Object.keys(env).map(name => [name, Deno.env.get(name)]));
   const originalFetch = globalThis.fetch;
   let confirms = 0;
   let calls = 0;
   let claims = 0;
+  let reads = 0;
+  const explicitRead = explicit.includes(fault);
+  let ingestBody = JSON.stringify({ idempotency_key: key, payload: { order_id: order } });
   try {
     for (const [name, value] of Object.entries(env)) Deno.env.set(name, value);
+    if (fault === "readback-only") Deno.env.delete("CENTRAL_SCAN_INGEST_URL");
     const admin = {
       auth: { getUser: () => Promise.resolve({ data: { user: { id: operator } }, error: null }) },
       rpc: (name: string, args: Record<string, unknown>) => {
@@ -41,11 +51,22 @@ async function runScenario(fault: Fault) {
           assertEquals((args.p_payload as { order_id: string }).order_id, order);
           assertEquals(args.p_operator_id, operator);
           assertEquals(args.p_session_id, session);
-          return Promise.resolve({ data: { status: "ready_to_submit", readback_state: "unverified", duplicate: false }, error: null });
+          return Promise.resolve({ data: { status: "ready_to_submit", readback_state: "unverified", duplicate: fault === "readback-only" || unknownIngest.includes(fault) }, error: null });
+        }
+        if (name === "trace_scan_readback_v1") {
+          reads++;
+          assertEquals(args.p_operator_id, operator);
+          assertEquals(args.p_session_id, session);
+          assertEquals(args.p_idempotency_key, key);
+          if (reads === 2 && fault === "readback-retired") return Promise.resolve({ data: null, error: { code: "42501" } });
+          if (fault === "readback-pending") return Promise.resolve({ data: { status: "retry_pending", readback_state: "unverified" }, error: null });
+          const data = { ...receipt, readback_state: "confirmed" };
+          if (reads === 2 && fault === "readback-changed") data.central_reference = "CS-changed";
+          return Promise.resolve({ data, error: null });
         }
         if (name === "trace_scan_confirm_v1") {
           confirms++;
-          assertEquals(calls, 2);
+          assertEquals(calls, fault === "readback-only" ? 1 : 2);
           assertEquals(args.p_central_reference, receipt.central_reference);
           assertEquals(args.p_idempotency_key, key);
           return Promise.resolve({ data: { ...receipt, readback_state: "confirmed" }, error: null });
@@ -57,44 +78,56 @@ async function runScenario(fault: Fault) {
     const factory = (_url: string, token: string) => token === env.SUPABASE_SERVICE_ROLE_KEY ? admin : scoped;
     globalThis.fetch = async (input, init) => {
       calls++;
-      assertEquals(String(input), calls === 1 ? env.CENTRAL_SCAN_INGEST_URL : env.CENTRAL_SCAN_READBACK_URL);
+      const ingest = calls === 1 && !explicitRead && fault !== "readback-only";
+      assertEquals(String(input), ingest ? env.CENTRAL_SCAN_INGEST_URL : env.CENTRAL_SCAN_READBACK_URL);
       assertEquals(init?.redirect, "error");
       assertEquals(init?.method, "POST");
       const requestBody = String(init?.body);
       const parsed = JSON.parse(requestBody);
       assertEquals(parsed.idempotency_key, key);
-      if (calls === 1) assertEquals(parsed.payload.order_id, order);
-      else assertEquals(parsed.action, "readback");
-      const expectedSignature = await sign(calls === 1 ? requestBody : "POST\n/readback\n" + requestBody);
+      if (ingest) {
+        assertEquals(parsed.payload.order_id, order);
+        ingestBody = requestBody;
+      } else assertEquals(parsed.action, "readback");
+      const expectedSignature = await sign(ingest ? requestBody : "POST\n/readback\n" + requestBody);
       assertEquals(new Headers(init?.headers).get("x-oasis-signature"), expectedSignature);
-      if (calls === 2 && fault === "timeout") throw new DOMException("fixture timeout", "TimeoutError");
-      const response = { ...receipt };
-      if (calls === 2) {
+      if (ingest && fault === "ingest-timeout") throw new DOMException("fixture timeout", "TimeoutError");
+      if (ingest && unknownIngest.includes(fault)) return new Response("duplicate", { status: 409 });
+      if (!ingest && fault === "timeout") throw new DOMException("fixture timeout", "TimeoutError");
+      const response: typeof receipt & { ingest_sha256?: string } = { ...receipt };
+      if (!ingest) {
+        if (unknownIngest.includes(fault) || fault === "readback-only") {
+          const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ingestBody));
+          if (fault !== "missing-ingest-binding") response.ingest_sha256 = fault === "wrong-ingest-binding" ? "0".repeat(64)
+            : Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+        }
         if (fault === "key") response.idempotency_key = "another-key";
         if (fault === "reference") response.central_reference = "CS-other";
         if (fault === "timestamp") response.submitted_at = "2026-12-11T19:00:00.123457Z";
       }
       const raw = JSON.stringify(response);
-      const unsigned = calls === 1 ? fault === "unsigned-ingest" : fault === "missing";
+      const unsigned = ingest ? fault === "unsigned-ingest" : fault === "missing";
       const headers = new Headers();
       if (!unsigned) headers.set("x-central-signature", await sign(raw));
-      return new Response(calls === 2 && fault === "tampered" ? JSON.stringify({ ...response, central_reference: "CS-tampered" }) : raw,
+      return new Response(!ingest && fault === "tampered" ? raw + " " : raw,
         { status: 200, headers });
     };
     const jwt = "fixture." + btoa(JSON.stringify({ sub: operator, session_id: session })) + ".fixture";
     const request = new Request("https://edge.example.invalid/submit-central-scan", {
       method: "POST", headers: { authorization: "Bearer " + jwt },
-      body: JSON.stringify({ idempotency_key: key, payload: { order_id: order.toUpperCase() } }),
+      body: JSON.stringify(explicitRead ? { action: "readback", idempotency_key: key } : { idempotency_key: key, payload: { order_id: order.toUpperCase() } }),
     });
     const response = await handleScanRequest(request, factory as never);
-    assertEquals(claims, 1);
-    assertEquals(response.status, fault === "valid" ? 200 : 503);
+    const success = successes.includes(fault);
+    assertEquals(claims, explicitRead ? 0 : 1);
+    assertEquals(response.status, success ? 200 : fault === "readback-retired" ? 403 : fault === "readback-pending" ? 202 : 503);
     const body = await response.json();
-    assertEquals(body.ok, fault === "valid");
-    assertEquals(confirms, fault === "valid" ? 1 : 0);
-    assertEquals(calls, fault === "unsigned-ingest" ? 1 : 2);
-    if (fault === "valid") assertEquals(body.readback_state, "confirmed");
-    else assertEquals(body.status, "retry_pending");
+    if (fault !== "readback-retired") assertEquals(body.ok, success);
+    assertEquals(confirms, success && !explicitRead ? 1 : 0);
+    assertEquals(calls, fault === "readback-pending" ? 0 : explicitRead || fault === "readback-only" || fault === "unsigned-ingest" ? 1 : 2);
+    if (explicitRead) assertEquals(reads, fault === "readback-pending" ? 1 : 2);
+    if (success) assertEquals(body.readback_state, "confirmed");
+    else if (fault !== "readback-retired") assertEquals(body.status, "retry_pending");
   } finally {
     globalThis.fetch = originalFetch;
     for (const [name, value] of saved) {
@@ -103,6 +136,8 @@ async function runScenario(fault: Fault) {
     }
   }
 }
-for (const fault of ["valid", "missing", "tampered", "key", "reference", "timestamp", "timeout", "unsigned-ingest"] as const) {
+for (const fault of ["valid", "missing", "tampered", "key", "reference", "timestamp", "timeout", "unsigned-ingest",
+  "ingest-timeout", "duplicate-409", "wrong-ingest-binding", "missing-ingest-binding",
+  "readback-valid", "readback-retired", "readback-changed", "readback-pending", "readback-only"] as const) {
   Deno.test("WA-18 signed HTTP-to-confirm boundary: " + fault, () => runScenario(fault));
 }

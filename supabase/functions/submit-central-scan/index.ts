@@ -103,24 +103,46 @@ async function centralReadback(
   assertCentralProof(signed, key);
   return signed;
 }
+class UncertainIngest extends Error {}
+
 async function centralIngest(
-  secret: string, key: string, payload: Obj,
+  secret: string, key: string, raw: string,
 ): Promise<Obj> {
   const target = centralTarget("ingest");
-  const raw = JSON.stringify({ idempotency_key: key, payload });
-  const res = await fetch(target, {
-    redirect: "error",
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-oasis-signature": hex(await hmac(secret, raw)),
-    },
-    body: raw,
-    signal: AbortSignal.timeout(10000),
-  });
+  const signature = hex(await hmac(secret, raw));
+  let res: Response;
+  try {
+    res = await fetch(target, {
+      redirect: "error",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-oasis-signature": signature,
+      },
+      body: raw,
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch { throw new UncertainIngest("CENTRAL_INGEST_OUTCOME_UNKNOWN"); }
+  if (res.status === 409 || res.status >= 500 || res.status === 408) {
+    throw new UncertainIngest("CENTRAL_INGEST_OUTCOME_UNKNOWN");
+  }
   const signed = await verifiedCentralResponse(res, secret);
   assertCentralProof(signed, key);
   return signed;
+}
+
+function assertMatchingReceipt(actual: Obj, expected: Obj, key: string): void {
+  assertCentralProof(expected, key);
+  assertCentralProof(actual, key, expected.central_reference as string, expected.submitted_at as string);
+}
+
+// The fallback is safe only if Central proves the exact original ingest body was committed.
+// A key alone cannot distinguish a conflicting payload with that same identity.
+async function recoverUncertainIngest(secret: string, key: string, raw: string): Promise<Obj> {
+  const proof = await centralReadback(secret, key);
+  const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))));
+  if (proof.ingest_sha256 !== digest) throw new Error("CENTRAL_INGEST_BINDING_MISMATCH");
+  return proof;
 }
 
 export async function handleScanRequest(request: Request, clientFactory = createClient): Promise<Response> {
@@ -191,9 +213,14 @@ export async function handleScanRequest(request: Request, clientFactory = create
     if (!readbackUrl || !secret) return reply(503, { error: "central_readback_unconfigured" });
     try {
       const current = await centralReadback(secret, key);
-      assertCentralProof(current, key, prior.central_reference, prior.submitted_at);
+      assertMatchingReceipt(current, prior, key);
+      // Revalidate ownership/session and receipt after the asynchronous provider call.
+      const { data: latest, error: latestError } = await rpcRead();
+      if (latestError?.code === "42501") return reply(403, { error: "readback_denied" });
+      if (latestError || latest?.readback_state !== "confirmed") throw new Error("LEDGER_READ_UNAVAILABLE");
+      assertMatchingReceipt(latest, prior, key);
       return reply(200, { ok: true, status: "submitted", readback_state: "confirmed",
-        central_reference: prior.central_reference, submitted_at: prior.submitted_at,
+        central_reference: latest.central_reference, submitted_at: latest.submitted_at,
         idempotency_key: key });
     } catch { return reply(503, { ok: false, status: "retry_pending", error: "central_readback_unverified" }); }
   }
@@ -221,24 +248,38 @@ export async function handleScanRequest(request: Request, clientFactory = create
   }
 
   try {
-    let initial: Obj;
+    let independent: Obj;
     if (claimed.status === "submitted" && claimed.readback_state === "confirmed") {
       const { data: prior, error } = await rpcRead();
-      if (error || !prior) throw new Error("LEDGER_READ_UNAVAILABLE");
-      initial = { status: "submitted", idempotency_key: key,
-        central_reference: prior.central_reference, submitted_at: prior.submitted_at };
+      if (error || prior?.readback_state !== "confirmed") throw new Error("LEDGER_READ_UNAVAILABLE");
+      independent = await centralReadback(secret, key);
+      assertMatchingReceipt(independent, prior, key);
     } else {
-      if (!ingestUrl) return reply(503, { error: "central_transport_unconfigured", status: "retry_pending", idempotency_key: key });
-      initial = await centralIngest(secret, key, payload);
+      // Serialize the canonical payload once. The provider persists the digest of
+      // these exact bytes, independently of any later retry request.
+      const raw = JSON.stringify({ idempotency_key: key, payload });
+      if (!ingestUrl && claimed.duplicate !== true) {
+        return reply(503, { error: "central_transport_unconfigured", status: "retry_pending", idempotency_key: key });
+      }
+      let initial: Obj | undefined;
+      if (ingestUrl) {
+        try { initial = await centralIngest(secret, key, raw); }
+        catch (error) { if (!(error instanceof UncertainIngest)) throw error; }
+      }
+      if (initial) {
+        independent = await centralReadback(secret, key);
+        assertMatchingReceipt(independent, initial, key);
+      } else {
+        independent = await recoverUncertainIngest(secret, key, raw);
+      }
     }
-    const independent = await centralReadback(secret, key);
-    assertCentralProof(independent, key, initial.central_reference as string, initial.submitted_at as string);
     const { data: committed, error: confirmError } = await admin.rpc("trace_scan_confirm_v1", {
       p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
       p_central_reference: independent.central_reference,
       p_central_submitted_at: independent.submitted_at,
     });
     if (confirmError || committed?.readback_state !== "confirmed") throw new Error("LEDGER_CONFIRM_FAILED");
+    assertMatchingReceipt(committed, independent, key);
     return reply(200, { ok: true, duplicate: claimed.duplicate === true, status: "submitted",
       readback_state: "confirmed", idempotency_key: key, central_reference: committed.central_reference,
       submitted_at: committed.submitted_at });
