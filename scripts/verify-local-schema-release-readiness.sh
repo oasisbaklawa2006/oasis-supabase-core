@@ -119,6 +119,12 @@ fi
 
 echo 'LOCAL_SCHEMA_RELEASE_READINESS: dispatch finalization two-session race passed.'
 
+if ! DB_URL="$local_db_url" bash scripts/test-oa-fin-pay-002-credit-expiry-two-session.sh; then
+  fail 'OA-FIN-PAY-002 credit expiry two-session gate race failed'
+fi
+
+echo 'LOCAL_SCHEMA_RELEASE_READINESS: OA-FIN-PAY-002 credit expiry two-session gate race passed.'
+
 if ! DB_URL="$local_db_url" bash scripts/test-catalogue-source-staging-two-session-race.sh; then
   fail 'catalogue source staging two-session race harness failed'
 fi

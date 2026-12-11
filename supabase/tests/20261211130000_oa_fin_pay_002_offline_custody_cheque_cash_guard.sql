@@ -89,6 +89,8 @@ DECLARE
   first_cash uuid := 'e6130000-0000-4000-8000-000000000050';
   second_cash uuid := 'e6130000-0000-4000-8000-000000000051';
   unknown_cash uuid := 'e6130000-0000-4000-8000-000000000052';
+  backdated_cash uuid := 'e6130000-0000-4000-8000-000000000053';
+  future_cash uuid := 'e6130000-0000-4000-8000-000000000054';
   result jsonb;
 BEGIN
   SET LOCAL session_replication_role = replica;
@@ -99,15 +101,18 @@ BEGIN
     VALUES(o,c,'OA-CASH-FIXTURE','MANUAL','oa-cash-fixture','confirmed');
   INSERT INTO public.offline_collection_declarations(id,company_id,order_id,pi_id,commercial_version_id,mode,
     amount_minor,currency,evidence_reference,declared_reference,declared_occurred_at,declared_details,declared_by,request_key)
-  SELECT x,c,o,pi,cv,'branch_cash',11000000,'INR',c::text||'/'||x::text,'fixture-cash',statement_timestamp(),
+  SELECT x,c,o,pi,cv,'branch_cash',11000000,'INR',c::text||'/'||x::text,'fixture-cash',
+    CASE WHEN x=backdated_cash THEN statement_timestamp()-interval '1 day' WHEN x=future_cash THEN statement_timestamp()+interval '1 day' ELSE statement_timestamp() END,
     '{"branch":"fixture","depositor_reference":"fixture"}'::jsonb,d,'cash-fixture-'||x::text
-  FROM unnest(ARRAY[first_cash,second_cash,unknown_cash]) AS u(x);
+  FROM unnest(ARRAY[first_cash,second_cash,unknown_cash,backdated_cash,future_cash]) AS u(x);
   INSERT INTO public.cash_collection_ledger(declaration_id,company_id,order_id,payer_identity_key,event_determination,
     collected_on,amount_minor,state)
   VALUES(first_cash,c,o,'payer-first','no_event',(statement_timestamp() AT TIME ZONE 'Asia/Kolkata')::date,11000000,'received');
   INSERT INTO storage.objects(bucket_id,name,owner_id)
   VALUES('offline-collection-proofs',c::text||'/'||second_cash::text,d::text),
-        ('offline-collection-proofs',c::text||'/'||unknown_cash::text,d::text);
+        ('offline-collection-proofs',c::text||'/'||unknown_cash::text,d::text),
+        ('offline-collection-proofs',c::text||'/'||backdated_cash::text,d::text),
+        ('offline-collection-proofs',c::text||'/'||future_cash::text,d::text);
   SET LOCAL session_replication_role = default;
   PERFORM set_config('request.jwt.claims',json_build_object('sub',a::text,'role','authenticated','aal','aal2')::text,true);
   result:=public.review_offline_cash_v1(unknown_cash,'verify','fixture unknown','verified evidence','cash-unknown-event-key','payer-third',NULL,false,'CASH-UNKNOWN-001');
@@ -118,14 +123,22 @@ BEGIN
   IF result->>'state'<>'cash_exception' OR result->>'blocked'<>'true' THEN
     RAISE EXCEPTION 'second payer not blocked: %',result;
   END IF;
-  IF EXISTS(SELECT 1 FROM public.cash_collection_ledger WHERE declaration_id IN (second_cash,unknown_cash))
+  result:=public.review_offline_cash_v1(backdated_cash,'verify','fixture prior day','verified evidence','cash-prior-date-key','payer-first',NULL,true,'CASH-PRIOR-001');
+  IF result->>'state'<>'cash_exception' OR result->>'hold_reason'<>'OFFLINE_COLLECTION_DATE_VERIFICATION_REQUIRED' THEN
+    RAISE EXCEPTION 'backdated cash not blocked: %',result;
+  END IF;
+  result:=public.review_offline_cash_v1(future_cash,'verify','fixture future day','verified evidence','cash-future-date-key','payer-first',NULL,true,'CASH-FUTURE-001');
+  IF result->>'state'<>'cash_exception' OR result->>'hold_reason'<>'OFFLINE_COLLECTION_DATE_VERIFICATION_REQUIRED' THEN
+    RAISE EXCEPTION 'future cash not blocked: %',result;
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.cash_collection_ledger WHERE declaration_id IN (second_cash,unknown_cash,backdated_cash,future_cash))
     OR EXISTS(SELECT 1 FROM public.finance_receipts WHERE company_id=c)
-    OR (SELECT count(*) FROM public.offline_collection_events WHERE declaration_id IN(second_cash,unknown_cash) AND action='cash_blocked')<>2 THEN
+    OR (SELECT count(*) FROM public.offline_collection_events WHERE declaration_id IN(second_cash,unknown_cash,backdated_cash,future_cash) AND action='cash_blocked')<>4 THEN
     RAISE EXCEPTION 'blocked cash changed ledger or lacks audit';
   END IF;
 END;
 $test$;
-$cash$,'actual cash review blocks unknown event and second payer exceeding transaction cap without posting');
+$cash$,'actual cash review blocks unknown event, cross-payer cap breach and backdated/future declarations without posting');
 
 SELECT lives_ok($recover$
 DO $test$

@@ -76,6 +76,9 @@ SELECT ok(pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,t
 SELECT ok(pg_get_functiondef('public.assert_gate_financial_funding_v1(uuid,uuid)'::regprocedure) LIKE '%v_cutoff:=clock_timestamp()%' AND pg_get_functiondef('public.assert_gate_financial_funding_v1(uuid,uuid)'::regprocedure) LIKE '%credit_exposure_for_invoice_v1(v_fi.id,v_cutoff)%','locked gate uses a fresh credit cutoff');
 SELECT ok(pg_get_functiondef('public.credit_exposure_for_invoice_v1(uuid,timestamptz)'::regprocedure) LIKE '%cr.expires_at > p_cutoff%' AND pg_get_functiondef('public.credit_exposure_for_invoice_v1(uuid,timestamptz)'::regprocedure) LIKE '%credit_exposure_company_v1(v_fi.company_id, p_cutoff)%' AND pg_get_functiondef('public.credit_exposure_company_v1(uuid,timestamptz)'::regprocedure) LIKE '%cr.expires_at > p_cutoff%','invoice coverage and company headroom share the same cutoff');
 SELECT ok(pg_get_functiondef('public.release_b2b_dispatch_carton_at_gate_v1(uuid,uuid)'::regprocedure) LIKE '%v_eway.valid_until<=clock_timestamp()%','eway evidence expiry is checked after the eligibility wait');
+-- The actual overlapping-session physical release regression also runs in
+-- scripts/test-oa-fin-pay-002-credit-expiry-two-session.sh via the canonical
+-- local schema release readiness harness.
 -- Same-statement behavioral regression: the outer statement begins with valid
 -- company credit, then reaches eligibility evaluation just after expiry.
 -- This deterministic pre-lock variant exercises the real reservation RPC.

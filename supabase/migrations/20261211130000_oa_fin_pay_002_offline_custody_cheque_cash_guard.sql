@@ -512,7 +512,7 @@ AS $$
 DECLARE
   v_actor uuid := auth.uid(); v_role text; v_d public.offline_collection_declarations%ROWTYPE; v_w public.offline_collection_workflow%ROWTYPE;
   v_replay jsonb; v_payer text := lower(btrim(p_payer_identity_key)); v_event text := nullif(lower(btrim(p_event_ref)), '');
-  v_day date; v_daily bigint; v_txn bigint; v_evt bigint; v_receipt jsonb; v_receipt_id uuid;
+  v_day date; v_review_at timestamptz; v_daily bigint; v_txn bigint; v_evt bigint; v_receipt jsonb; v_receipt_id uuid;
   v_deposit text := nullif(btrim(p_bank_deposit_reference), ''); v_bank_ref text;
   v_event_complete boolean;
 BEGIN
@@ -597,7 +597,21 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('cash-transaction:' || v_d.order_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('cash-payer:' || v_payer, 0));
   IF v_event IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('cash-event:' || v_event, 0)); END IF;
-  v_day := (v_d.declared_occurred_at AT TIME ZONE 'Asia/Kolkata')::date;
+  -- Conservative activation policy: Finance verifies the dated bank slip or
+  -- cashbook/handover evidence in this approval. Never let a buyer backdate
+  -- the statutory payer/day bucket. Historical and future-dated declarations
+  -- require governed exception handling, not re-dating or normal posting.
+  v_review_at := clock_timestamp();
+  v_day := (v_review_at AT TIME ZONE 'Asia/Kolkata')::date;
+  IF (v_d.declared_occurred_at AT TIME ZONE 'Asia/Kolkata')::date IS DISTINCT FROM v_day
+     OR v_d.declared_occurred_at > v_review_at THEN
+    PERFORM public.offline_collection_move_v1(p_declaration_id, 'cash_exception', 'cash_blocked',
+      v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event,
+      p_outcome=>jsonb_build_object('blocked',true,'hold_reason','OFFLINE_COLLECTION_DATE_VERIFICATION_REQUIRED',
+        'cash_reference_key',lower(v_deposit),'declared_occurred_at',v_d.declared_occurred_at,'reviewed_on',v_day));
+    RETURN jsonb_build_object('declaration_id',p_declaration_id,'state','cash_exception',
+      'blocked',true,'hold_reason','OFFLINE_COLLECTION_DATE_VERIFICATION_REQUIRED','already_applied',false);
+  END IF;
   SELECT coalesce(sum(amount_minor), 0) INTO v_daily FROM public.cash_collection_ledger
    WHERE payer_identity_key = v_payer AND collected_on = v_day AND state IN ('reserved','received');
   SELECT coalesce(sum(amount_minor), 0) INTO v_txn FROM public.cash_collection_ledger
@@ -617,7 +631,7 @@ BEGIN
   v_receipt_id := (v_receipt ->> 'receipt_id')::uuid;
   UPDATE public.cash_collection_ledger SET state = 'received' WHERE declaration_id = v_d.id;
   PERFORM public.offline_collection_move_v1(p_declaration_id, 'posted', 'post_cash', v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event, v_receipt_id,
-    p_outcome=>jsonb_build_object('receipt_id',v_receipt_id,'cash_reference_key',lower(v_deposit)));
+    p_outcome=>jsonb_build_object('receipt_id',v_receipt_id,'cash_reference_key',lower(v_deposit),'verified_collected_on',v_day));
   RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'posted', 'receipt_id', v_receipt_id, 'already_applied', false);
 END;
 $$;
