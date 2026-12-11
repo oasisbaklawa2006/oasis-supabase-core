@@ -1,7 +1,7 @@
 -- Contract for migration 20261211110000_oa_fin_pay_002_receipt_allocation_authority.sql.
 -- Receipt allocation and zero-auto-refund wallet variance posting. Disposable, rolled-back fixtures only.
 BEGIN;
-SELECT plan(40);
+SELECT plan(43);
 
 SELECT has_table('public','finance_receipts','original bank receipts recognised once');
 SELECT has_table('public','finance_receipt_allocations','receipt to invoice allocation lines');
@@ -53,5 +53,8 @@ SELECT ok(position('lock_finance_dispatch_eligibility_company_v1' in pg_get_func
 SELECT ok(pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%ARRAY[lower(nullif(btrim(v_payment.reference_no)%' AND pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%FOREACH v_bank_key IN ARRAY%','both submitted and verified bank identities checked in sorted lock order');
 SELECT ok(pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%IF v_company_id IS NOT NULL THEN%' AND pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%assert_order_payment_binding_v1%','historical companyless payments retain governed binding verification');
 SELECT ok(pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%split_part(k, ''#'', 1)%' AND pg_get_functiondef('public.post_finance_receipt_v1(uuid,text,bigint,date,text,text,uuid[],text)'::regprocedure) LIKE '%split_part(v_key, ''#'', 1)%','receipt and verifier serialize on the same original bank identity');
+SELECT has_index('public','order_payments','order_payments_reference_identity_idx','normalized submitted reference indexed');
+SELECT has_index('public','order_payments','order_payments_verified_reference_identity_idx','normalized verified reference indexed');
+SELECT has_index('public','finance_receipts','finance_receipts_bank_identity_idx','normalized receipt identity indexed');
 SELECT * FROM finish();
 ROLLBACK;

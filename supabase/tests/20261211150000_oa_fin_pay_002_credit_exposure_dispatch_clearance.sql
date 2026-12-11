@@ -90,6 +90,7 @@ DECLARE
   v_dpl uuid := 'e5000000-0000-4000-8000-000000000070';
   v_invoice uuid := 'e5000000-0000-4000-8000-000000000080';
   v_expires timestamptz;
+  v_grant uuid := 'e5000000-0000-4000-8000-000000000090';
 BEGIN
   SET LOCAL session_replication_role = replica;
   INSERT INTO auth.users(id,email) VALUES(v_actor,'oa-fin-expiry@test.invalid');
@@ -126,8 +127,27 @@ BEGIN
   IF EXISTS(SELECT 1 FROM public.credit_exposure_reservations WHERE final_invoice_id=v_invoice) THEN
     RAISE EXCEPTION 'expired credit wrote a reservation';
   END IF;
+  -- Enable only inside this rolled-back pgTAP fixture, then exercise the
+  -- physical gate's real funding assertion with both eligibility locks held.
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.finance_clearance_events(id,order_id,company_id,proforma_invoice_id,commercial_version_id,clearance_type,decision,
+    commercial_value,required_advance,verified_payment_amount,wallet_applied_amount,approved_credit_amount,covered_amount,reason,evidence_reference,
+    actor_id,actor_role,source_channel,source_reference,correlation_id,idempotency_key,facts_snapshot,created_at)
+  VALUES(v_grant,v_order,v_company,v_pi,v_version,'DISPATCH','GRANTED',118,0,0,0,118,118,'fixture','fixture',
+    v_actor,'FINANCE_HEAD','FINANCE',v_invoice::text,'oa-fin-expiry-grant','oa-fin-expiry-grant-key','{}',statement_timestamp());
+  SET LOCAL session_replication_role = default;
+  UPDATE public.finance_credit_exposure_rollout SET enabled=true WHERE singleton;
+  PERFORM public.lock_finance_dispatch_eligibility_v1(v_order);
+  PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_company);
+  BEGIN
+    PERFORM public.assert_gate_financial_funding_v1(v_order,v_grant);
+    RAISE EXCEPTION 'expired credit passed locked gate assertion';
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    IF SQLERRM<>'FINANCE_DISPATCH_CURRENT_CREDIT_INSUFFICIENT' THEN RAISE; END IF;
+  END;
+  UPDATE public.finance_credit_exposure_rollout SET enabled=false WHERE singleton;
 END;
 $test$;
-$expiry$,'reservation refuses expired company approval despite valid statement-start facts');
+$expiry$,'reservation and locked gate funding reject expired company approval despite valid statement-start facts');
 SELECT * FROM finish();
 ROLLBACK;

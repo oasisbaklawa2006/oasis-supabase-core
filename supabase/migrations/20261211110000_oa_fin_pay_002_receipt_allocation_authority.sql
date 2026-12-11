@@ -45,6 +45,16 @@ REVOKE ALL ON TABLE public.finance_receipts FROM PUBLIC, anon, authenticated, se
 CREATE TRIGGER finance_receipts_immutable BEFORE UPDATE OR DELETE ON public.finance_receipts
   FOR EACH ROW EXECUTE FUNCTION public.prevent_finance_receipt_rewrite_v1();
 
+-- Match the cross-company original-bank-identity duplicate predicates.
+CREATE INDEX order_payments_reference_identity_idx
+  ON public.order_payments (split_part(lower(btrim(reference_no)), '#', 1))
+  WHERE coalesce(status, '') <> 'rejected';
+CREATE INDEX order_payments_verified_reference_identity_idx
+  ON public.order_payments (split_part(lower(btrim(verified_reference)), '#', 1))
+  WHERE coalesce(status, '') <> 'rejected';
+CREATE INDEX finance_receipts_bank_identity_idx
+  ON public.finance_receipts (split_part(bank_reference_key, '#', 1));
+
 -- Replacement funding is immutable and does not create another allocation or wallet credit.
 CREATE TABLE public.finance_receipt_recoveries (
   receipt_id uuid PRIMARY KEY REFERENCES public.finance_receipts(id),

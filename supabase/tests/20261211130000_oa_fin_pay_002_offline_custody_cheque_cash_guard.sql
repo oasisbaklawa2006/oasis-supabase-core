@@ -1,8 +1,8 @@
 -- Contract for migration 20261211130000_oa_fin_pay_002_offline_custody_cheque_cash_guard.sql.
--- Offline custody, cheque realization / dishonour reversal and the atomic cash guardrail. No fixtures: the
--- declaration tables need full commercial fixtures, so behaviour is certified by structure, privileges and definitions.
+-- Offline custody, cheque realization / dishonour reversal and the atomic cash guardrail.
+-- Contract checks plus disposable behavioral fixtures; all writes roll back.
 BEGIN;
-SELECT plan(61);
+SELECT plan(63);
 
 SELECT has_table('public','finance_receipt_reversals','receipt reversals');
 SELECT has_table('public','finance_receipt_reversal_lines','per-invoice reversal lines');
@@ -75,5 +75,164 @@ SELECT ok(pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigin
 SELECT ok(pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%finance_receipt_recoveries%' AND pg_get_functiondef('public.post_finance_receipt_v1(uuid,text,bigint,date,text,text,uuid[],text)'::regprocedure) LIKE '%finance_receipt_recoveries%','recovery identity cannot be posted again across rails');
 SELECT ok(pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) NOT LIKE '%record_wallet_entry_v1%' AND pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) NOT LIKE '%post_finance_receipt_v1%' AND pg_get_functiondef('public.reconcile_dishonour_hold_v1(uuid,text,bigint,date,text,text,text)'::regprocedure) LIKE '%dishonour_reconciled%','recovery event without duplicate allocation or credit');
 SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%OFFLINE_COLLECTION_ALREADY_RECONCILED%','old dishonour cannot reopen reconciled hold');
+-- The test owner seeds historical fixtures using replica mode, just as the
+-- dispatch-ready authority tests do; all real RPCs run with triggers restored.
+SELECT lives_ok($cash$
+DO $test$
+DECLARE
+  a uuid := 'e6130000-0000-4000-8000-000000000001';
+  d uuid := 'e6130000-0000-4000-8000-000000000002';
+  c uuid := 'e6130000-0000-4000-8000-000000000010';
+  o uuid := 'e6130000-0000-4000-8000-000000000020';
+  pi uuid := 'e6130000-0000-4000-8000-000000000030';
+  cv uuid := 'e6130000-0000-4000-8000-000000000040';
+  first_cash uuid := 'e6130000-0000-4000-8000-000000000050';
+  second_cash uuid := 'e6130000-0000-4000-8000-000000000051';
+  unknown_cash uuid := 'e6130000-0000-4000-8000-000000000052';
+  result jsonb;
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO auth.users(id,email) VALUES(a,'oa-cash-review@test.invalid'),(d,'oa-cash-declarer@test.invalid');
+  INSERT INTO public.users(id,role,name,is_active) VALUES(a,'FINANCE_HEAD','Cash reviewer',true);
+  INSERT INTO public.companies(id,business_name,status) VALUES(c,'OA cash fixture','active');
+  INSERT INTO public.orders(id,company_id,order_number,order_origin,tracking_token,status)
+    VALUES(o,c,'OA-CASH-FIXTURE','MANUAL','oa-cash-fixture','confirmed');
+  INSERT INTO public.offline_collection_declarations(id,company_id,order_id,pi_id,commercial_version_id,mode,
+    amount_minor,currency,evidence_reference,declared_reference,declared_occurred_at,declared_details,declared_by,request_key)
+  SELECT x,c,o,pi,cv,'branch_cash',11000000,'INR',c::text||'/'||x::text,'fixture-cash',statement_timestamp(),
+    '{"branch":"fixture","depositor_reference":"fixture"}'::jsonb,d,'cash-fixture-'||x::text
+  FROM unnest(ARRAY[first_cash,second_cash,unknown_cash]) AS u(x);
+  INSERT INTO public.cash_collection_ledger(declaration_id,company_id,order_id,payer_identity_key,event_determination,
+    collected_on,amount_minor,state)
+  VALUES(first_cash,c,o,'payer-first','no_event',(statement_timestamp() AT TIME ZONE 'Asia/Kolkata')::date,11000000,'received');
+  INSERT INTO storage.objects(bucket_id,name,owner_id)
+  VALUES('offline-collection-proofs',c::text||'/'||second_cash::text,d::text),
+        ('offline-collection-proofs',c::text||'/'||unknown_cash::text,d::text);
+  SET LOCAL session_replication_role = default;
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',a::text,'role','authenticated','aal','aal2')::text,true);
+  result:=public.review_offline_cash_v1(unknown_cash,'verify','fixture unknown','verified evidence','cash-unknown-event-key','payer-third',NULL,false,'CASH-UNKNOWN-001');
+  IF result->>'state'<>'cash_exception' OR result->>'hold_reason'<>'OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED' THEN
+    RAISE EXCEPTION 'unknown event not blocked: %',result;
+  END IF;
+  result:=public.review_offline_cash_v1(second_cash,'verify','fixture cap','verified evidence','cash-cross-payer-key','payer-second',NULL,true,'CASH-SECOND-001');
+  IF result->>'state'<>'cash_exception' OR result->>'blocked'<>'true' THEN
+    RAISE EXCEPTION 'second payer not blocked: %',result;
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.cash_collection_ledger WHERE declaration_id IN (second_cash,unknown_cash))
+    OR EXISTS(SELECT 1 FROM public.finance_receipts WHERE company_id=c)
+    OR (SELECT count(*) FROM public.offline_collection_events WHERE declaration_id IN(second_cash,unknown_cash) AND action='cash_blocked')<>2 THEN
+    RAISE EXCEPTION 'blocked cash changed ledger or lacks audit';
+  END IF;
+END;
+$test$;
+$cash$,'actual cash review blocks unknown event and second payer exceeding transaction cap without posting');
+
+SELECT lives_ok($recover$
+DO $test$
+DECLARE
+  poster uuid := 'e6140000-0000-4000-8000-000000000001';
+  reviewer uuid := 'e6140000-0000-4000-8000-000000000002';
+  c uuid := 'e6140000-0000-4000-8000-000000000010';
+  o uuid := 'e6140000-0000-4000-8000-000000000020';
+  pi uuid := 'e6140000-0000-4000-8000-000000000030';
+  cv uuid := 'e6140000-0000-4000-8000-000000000040';
+  d uuid := 'e6140000-0000-4000-8000-000000000050';
+  r uuid := 'e6140000-0000-4000-8000-000000000060';
+  fi uuid := 'e6140000-0000-4000-8000-000000000070';
+  pay uuid := 'e6140000-0000-4000-8000-000000000080';
+  wallet uuid := 'e6140000-0000-4000-8000-000000000090';
+  old_grant uuid := 'e6140000-0000-4000-8000-0000000000a0';
+  new_grant uuid := 'e6140000-0000-4000-8000-0000000000a1';
+  result jsonb;
+BEGIN
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO auth.users(id,email) VALUES(poster,'oa-hold-poster@test.invalid'),(reviewer,'oa-hold-reviewer@test.invalid');
+  INSERT INTO public.users(id,role,name,is_active) VALUES(poster,'FINANCE_HEAD','Hold poster',true),(reviewer,'FINANCE_HEAD','Recovery reviewer',true);
+  INSERT INTO public.companies(id,business_name,status) VALUES(c,'OA recovery fixture','active');
+  INSERT INTO public.orders(id,company_id,order_number,order_origin,tracking_token,status)
+    VALUES(o,c,'OA-RECOVERY-FIXTURE','MANUAL','oa-recovery-fixture','confirmed');
+  INSERT INTO public.offline_collection_declarations(id,company_id,order_id,pi_id,commercial_version_id,mode,
+    amount_minor,currency,evidence_reference,declared_reference,declared_occurred_at,declared_details,declared_by,request_key)
+  VALUES(d,c,o,pi,cv,'cheque_dd',10000,'INR','fixture/cheque','fixture-cheque',statement_timestamp(),'{}',poster,'recovery-declaration-key');
+  INSERT INTO public.finance_receipts(id,company_id,bank_reference,bank_reference_key,amount_minor,received_on,
+    proof_evidence_reference,verification_evidence_reference,applied_minor,wallet_credit_minor,request_key,posted_by)
+  VALUES(r,c,'ORIGINAL-CHEQUE-001','original-cheque-001',10000,current_date,'fixture','fixture',10000,0,'recovery-receipt-key',poster);
+  INSERT INTO public.finance_receipt_allocations(receipt_id,line_no,order_id,proforma_invoice_id,payment_id,allocated_minor,basis)
+    VALUES(r,1,o,pi,pay,10000,'selected');
+  INSERT INTO public.final_invoice_variance_credits(final_invoice_id,company_id,proforma_invoice_id,amount_minor,wallet_entry_id,request_key,credited_by)
+    VALUES(fi,c,pi,1000,wallet,'recovery-variance-key',poster);
+  INSERT INTO public.offline_collection_workflow(declaration_id,company_id,state,receipt_id) VALUES(d,c,'realized',r);
+  INSERT INTO public.finance_clearance_events(id,order_id,company_id,proforma_invoice_id,commercial_version_id,clearance_type,decision,
+    commercial_value,required_advance,verified_payment_amount,wallet_applied_amount,approved_credit_amount,covered_amount,reason,evidence_reference,
+    actor_id,actor_role,source_channel,source_reference,correlation_id,idempotency_key,facts_snapshot,created_at)
+  VALUES(old_grant,o,c,pi,cv,'DISPATCH','GRANTED',100,0,100,0,0,100,'fixture','fixture',poster,'FINANCE_HEAD','FINANCE',fi::text,
+    'oa-recovery-old','oa-recovery-old-key','{}',statement_timestamp()-interval '1 minute');
+  SET LOCAL session_replication_role = default;
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',poster::text,'role','authenticated','aal','aal2')::text,true);
+  result:=public.dishonour_offline_cheque_v1(d,'fixture dishonour','bank return','recovery-hold-event-key');
+  IF result->>'hold_reason'<>'VARIANCE_ALREADY_CREDITED' OR result->>'state'<>'dishonour_hold' THEN RAISE EXCEPTION 'expected held variance: %',result; END IF;
+  BEGIN
+    PERFORM public.reconcile_dishonour_hold_v1(d,'REPLACEMENT-001',10000,current_date,'replacement','bank evidence','recovery-replace-key');
+    RAISE EXCEPTION 'self recovery accepted';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM<>'OFFLINE_COLLECTION_INDEPENDENT_REVIEW_REQUIRED' THEN RAISE; END IF;
+  END;
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',reviewer::text,'role','authenticated','aal','aal1')::text,true);
+  BEGIN
+    PERFORM public.reconcile_dishonour_hold_v1(d,'REPLACEMENT-001',10000,current_date,'replacement','bank evidence','recovery-replace-key');
+    RAISE EXCEPTION 'AAL1 recovery accepted';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM<>'CREDIT_AAL2_REQUIRED' THEN RAISE; END IF;
+  END;
+  PERFORM set_config('request.jwt.claims',json_build_object('sub',reviewer::text,'role','authenticated','aal','aal2')::text,true);
+  BEGIN
+    PERFORM public.reconcile_dishonour_hold_v1(d,'REPLACEMENT-001',9999,current_date,'replacement','bank evidence','recovery-replace-key');
+    RAISE EXCEPTION 'partial recovery accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    IF SQLERRM<>'OFFLINE_COLLECTION_FULL_REPLACEMENT_REQUIRED' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.reconcile_dishonour_hold_v1(d,'ORIGINAL-CHEQUE-001#1',10000,current_date,'replacement','bank evidence','recovery-replace-key');
+    RAISE EXCEPTION 'duplicate recovery accepted';
+  EXCEPTION WHEN unique_violation THEN
+    IF SQLERRM<>'FINANCE_RECEIPT_DUPLICATE_REFERENCE' THEN RAISE; END IF;
+  END;
+  result:=public.reconcile_dishonour_hold_v1(d,'REPLACEMENT-001',10000,current_date,'replacement','bank evidence','recovery-replace-key');
+  IF result->>'reconciled'<>'true' OR result->>'state'<>'dishonoured' THEN RAISE EXCEPTION 'recovery failed: %',result; END IF;
+  result:=public.reconcile_dishonour_hold_v1(d,'REPLACEMENT-001',10000,current_date,'replacement','bank evidence','recovery-replace-key');
+  IF result->>'already_applied'<>'true' THEN RAISE EXCEPTION 'exact retry did not replay'; END IF;
+  BEGIN
+    PERFORM public.reconcile_dishonour_hold_v1(d,'REPLACEMENT-002',10000,current_date,'replacement','bank evidence','recovery-replace-key');
+    RAISE EXCEPTION 'changed recovery replay accepted';
+  EXCEPTION WHEN unique_violation THEN
+    IF SQLERRM<>'OFFLINE_COLLECTION_IDEMPOTENCY_CONFLICT' THEN RAISE; END IF;
+  END;
+  IF (SELECT count(*) FROM public.finance_receipt_recoveries WHERE receipt_id=r AND amount_minor=10000)<>1
+     OR (SELECT count(*) FROM public.finance_receipt_allocations WHERE receipt_id=r)<>1
+     OR (SELECT count(*) FROM public.finance_receipts WHERE company_id=c)<>1
+     OR (SELECT amount_minor FROM public.final_invoice_variance_credits WHERE final_invoice_id=fi) IS DISTINCT FROM 1000::bigint
+     OR EXISTS(SELECT 1 FROM public.finance_receipt_reversals WHERE receipt_id=r)
+     OR NOT EXISTS(SELECT 1 FROM public.finance_dispatch_cheque_invalidations WHERE clearance_event_id=old_grant)
+     OR (SELECT state FROM public.offline_collection_workflow WHERE declaration_id=d) IS DISTINCT FROM 'dishonoured' THEN
+    RAISE EXCEPTION 'recovery changed original accounting or grant';
+  END IF;
+  -- A new grant may be evaluated, but the invalidated grant stays invalid.
+  BEGIN
+    PERFORM public.assert_gate_financial_funding_v1(o,old_grant);
+    RAISE EXCEPTION 'invalidated grant revived';
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    IF SQLERRM<>'FINANCE_DISPATCH_CHEQUE_CLEARANCE_INVALIDATED' THEN RAISE; END IF;
+  END;
+  SET LOCAL session_replication_role = replica;
+  INSERT INTO public.finance_clearance_events(id,order_id,company_id,proforma_invoice_id,commercial_version_id,clearance_type,decision,
+    commercial_value,required_advance,verified_payment_amount,wallet_applied_amount,approved_credit_amount,covered_amount,reason,evidence_reference,
+    actor_id,actor_role,source_channel,source_reference,correlation_id,idempotency_key,facts_snapshot,created_at)
+  VALUES(new_grant,o,c,pi,cv,'DISPATCH','GRANTED',100,0,100,0,0,100,'fixture','fixture',reviewer,'FINANCE_HEAD','FINANCE',fi::text,
+    'oa-recovery-new','oa-recovery-new-key','{}',statement_timestamp());
+  SET LOCAL session_replication_role = default;
+  PERFORM public.assert_gate_financial_funding_v1(o,new_grant);
+END;
+$test$;
+$recover$,'actual variance hold recovery requires independent AAL2 exact new funds, replays safely, preserves immutable accounting and rejects old grant');
 SELECT * FROM finish();
 ROLLBACK;
