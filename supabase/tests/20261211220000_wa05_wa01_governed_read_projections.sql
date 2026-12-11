@@ -1,3 +1,4 @@
+-- Contract for migration 20261211220000_wa05_wa01_governed_read_projections.sql.
 -- WA-05/WA-01: read-only scope, privilege and behavioral contracts. Disposable replay only.
 BEGIN;
 SELECT plan(39);
