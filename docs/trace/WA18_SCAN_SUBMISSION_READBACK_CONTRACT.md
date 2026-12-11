@@ -9,7 +9,7 @@ Supabase Edge JWT verification is required. The Edge handler verifies the bearer
 - POST `submit-central-scan`: `{ "idempotency_key": "barcode_app|dispatch_gate|CTN-SO-2026-0001|<order-uuid>", "scan_history_id": "<owned-history-uuid>|null", "payload": { "source_app": "barcode_app", "scan_type": "dispatch_gate", "verification_type": "gate_check", "entity_type": "order", "order_id": "<order-uuid>", "order_number": "SO-2026-0001", "barcode_value": "CTN-SO-2026-0001", "expected_barcode": "CTN-SO-2026-0001", "verification_status": "verified", "scan_source": "barcode_app_gate_scan", "contract_version": "1.0" } }`.
 - POST `submit-central-scan` readback: `{ "action": "readback", "idempotency_key": "<same key>" }`. This is **not** a direct table read: Core first enforces operator/session ownership and independently re-queries Central before returning a confirmed receipt.
 
-Successful responses include `ok: true`, `status: "submitted"`, `readback_state: "confirmed"`, the **exact echoed** `idempotency_key`, a genuine `central_reference` and ISO `submitted_at`. Failed ingest/readback or unknown provider status returns a non-success result and preserves a retryable key. `duplicate: true` never bypasses readback verification.
+Successful responses include `ok: true`, `status: "submitted"`, `readback_state: "confirmed"`, the **exact echoed** `idempotency_key`, a genuine `central_reference` and ISO `submitted_at`. Receipts must be nonempty, non-synthetic and contain no leading/trailing whitespace. Timestamp proof uses timezone-qualified ISO instants with up to six fractional digits, compared at microsecond precision; Core returns the persisted receipt and timestamp after independently verifying Central. Failed ingest/readback or unknown provider status returns a non-success result and preserves a retryable key. `duplicate: true` never bypasses readback verification.
 
 ## Core-to-Central (requires independently implemented Central provider)
 
@@ -24,10 +24,10 @@ The Edge gateway requires secret-only runtime environment variables `CENTRAL_SCA
 
 ## Database constraints
 
-- The ledger has a global unique idempotency key. Claim is serialized under an advisory transaction lock; duplicate key replay by another operator/session or with a changed payload is refused.
-- The persisted `created_by` and `operator_session_id` are checked at claim, confirmation and readback. A provided scan-history ID must already belong to the authenticated operator.
+- The ledger has a global unique idempotency key. Claim is serialized under an advisory transaction lock; duplicate key replay by another operator, an active different session, or with a changed payload is refused. An identical submit from the same verified operator may atomically rebind to a new active Auth session only when the previous session is absent or expired; the narrowly scoped service-only recovery predicate checks both sessions. Old-session reads/confirms fail after rebind. Historical rows without a session cannot be recovered automatically.
+- The persisted `created_by` and `operator_session_id` are checked at claim, confirmation and readback. The pipe `|` is reserved exclusively as a key separator, never permitted inside the barcode. Explicit null contract versions are rejected. A provided scan-history ID must already belong to the authenticated operator.
 - `status='submitted'` requires a non-synthetic receipt, `submitted_at`, `readback_state='confirmed'` and `readback_confirmed_at`. The new constraints use `NOT VALID` so historical rows are not silently rewritten; forward changes are constrained.
-- RLS stays enabled, with `anon` and `authenticated` ledger privileges revoked. The service role has only `SELECT, INSERT, UPDATE`, and only that role may execute the three RPCs.
+- RLS stays enabled, with `anon` and `authenticated` ledger privileges revoked. The service role has only `SELECT, INSERT, UPDATE`, and only that role may execute the three ledger RPCs and the narrowly scoped session recovery predicate.
 
 ## Certification / deployment boundaries
 
