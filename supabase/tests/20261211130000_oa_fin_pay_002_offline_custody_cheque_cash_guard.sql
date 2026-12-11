@@ -2,7 +2,7 @@
 -- Offline custody, cheque realization / dishonour reversal and the atomic cash guardrail. No fixtures: the
 -- declaration tables need full commercial fixtures, so behaviour is certified by structure, privileges and definitions.
 BEGIN;
-SELECT plan(40);
+SELECT plan(43);
 
 SELECT has_table('public','finance_receipt_reversals','receipt reversals');
 SELECT has_table('public','finance_receipt_reversal_lines','per-invoice reversal lines');
@@ -54,5 +54,8 @@ SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,
 SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%lock_finance_dispatch_eligibility_company_v1%','a reversal serialises with dispatch clearance');
 SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) NOT LIKE '%wallet_withdrawal_requests%' AND pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%get_wallet_balance_v1%','the dishonour hold follows the funds, not an unrelated withdrawal');
 SELECT ok(pg_get_functiondef('public.post_finance_receipt_v1(uuid,text,bigint,date,text,text,uuid[],text)'::regprocedure) LIKE '%verified_reference%' AND pg_get_functiondef('public.post_finance_receipt_v1(uuid,text,bigint,date,text,text,uuid[],text)'::regprocedure) NOT LIKE '%p_idempotency_key || '':R''%','receipts dedupe on the verified bank reference and namespace payment keys by receipt');
+SELECT ok(position('lock_finance_dispatch_eligibility_company_v1' in pg_get_functiondef('public.realize_offline_cheque_v1(uuid,text,date,text,text)'::regprocedure)) BETWEEN 1 AND position('wallet-company:' in pg_get_functiondef('public.realize_offline_cheque_v1(uuid,text,date,text,text)'::regprocedure)) AND position('wallet-company:' in pg_get_functiondef('public.realize_offline_cheque_v1(uuid,text,date,text,text)'::regprocedure)) < position('offline-collection:' in pg_get_functiondef('public.realize_offline_cheque_v1(uuid,text,date,text,text)'::regprocedure)),'cheque realization and dishonour share company-wallet-offline lock order');
+SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%''hold_reason'', ''OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED''%' AND position('OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED' in pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure)) < position('INSERT INTO public.cash_collection_ledger' in pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure)),'unknown event is routed to exception before ledger posting');
+SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%e.action=''dishonour_hold''%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%e.action = ''cash_blocked''%','exception event retries replay the actual recorded action');
 SELECT * FROM finish();
 ROLLBACK;
