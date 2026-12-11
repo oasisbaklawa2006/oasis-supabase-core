@@ -5,6 +5,7 @@
  */
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.10";
+import { instantMicros, isCanonicalReceipt } from "./proof.ts";
 
 type Obj = Record<string, unknown>;
 const cors = {
@@ -17,11 +18,6 @@ const reply = (status: number, body: Obj) =>
   new Response(JSON.stringify(body), { status, headers: cors });
 const validUuid = (x: unknown): x is string =>
   typeof x === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
-const validReceipt = (x: unknown): x is string =>
-  typeof x === "string" && x.trim().length > 0 && x.length <= 255 &&
-  !/^(?:dry[\s_-]*run|mock|fake|synthetic|test[\s_-]*receipt|preview|central-\d+)(?:[\s_-]|$)/i.test(x.trim());
-const validTime = (x: unknown): x is string =>
-  typeof x === "string" && Number.isFinite(Date.parse(x));
 function claims(token: string): Obj | null {
   try {
     const part = token.split(".")[1];
@@ -51,8 +47,12 @@ async function verifyHmac(secret: string, raw: string, signature: Uint8Array): P
 }
 
 // Only administrator-configured, explicitly allowed HTTPS origins may receive signed requests.
-function centralTarget(url: string): URL {
-  const target = new URL(url);
+function centralTarget(operation: "ingest" | "readback"): URL {
+  const configured = operation === "ingest"
+    ? Deno.env.get("CENTRAL_SCAN_INGEST_URL")
+    : Deno.env.get("CENTRAL_SCAN_READBACK_URL");
+  if (!configured) throw new Error("CENTRAL_ENDPOINT_NOT_CONFIGURED");
+  const target = new URL(configured);
   const allowed = Deno.env.get("CENTRAL_SCAN_ALLOWED_ORIGIN");
   if (!allowed || target.protocol !== "https:" || target.origin !== allowed ||
       target.username || target.password || target.hash || target.search) {
@@ -74,16 +74,16 @@ async function verifiedCentralResponse(response: Response, secret: string): Prom
 }
 function assertCentralProof(value: Obj, key: string, ref?: string, submittedAt?: string): void {
   if (value.status !== "submitted" || value.idempotency_key !== key ||
-      !validReceipt(value.central_reference) || !validTime(value.submitted_at) ||
+      !isCanonicalReceipt(value.central_reference) || instantMicros(value.submitted_at) === null ||
       (ref !== undefined && value.central_reference !== ref) ||
-      (submittedAt !== undefined && value.submitted_at !== submittedAt)) {
+      (submittedAt !== undefined && instantMicros(value.submitted_at) !== instantMicros(submittedAt))) {
     throw new Error("CENTRAL_READBACK_MISMATCH");
   }
 }
 async function centralReadback(
-  url: string, secret: string, key: string,
+  secret: string, key: string,
 ): Promise<Obj> {
-  const target = centralTarget(url);
+  const target = centralTarget("readback");
   // Keep request-derived data entirely outside the HTTP destination.
   // The readback operation is read-only despite using POST for its envelope.
   const raw = JSON.stringify({ action: "readback", idempotency_key: key });
@@ -104,9 +104,9 @@ async function centralReadback(
   return signed;
 }
 async function centralIngest(
-  url: string, secret: string, key: string, payload: Obj,
+  secret: string, key: string, payload: Obj,
 ): Promise<Obj> {
-  const target = centralTarget(url);
+  const target = centralTarget("ingest");
   const raw = JSON.stringify({ idempotency_key: key, payload });
   const res = await fetch(target, {
     redirect: "error",
@@ -158,7 +158,8 @@ serve(async (request) => {
   const securityAllowed = !rolesError && Array.isArray(assignedRoles) &&
     assignedRoles.some((value: unknown) =>
       typeof value === "string" && ["SECURITY", "GATE_SECURITY"].includes(value.toUpperCase()));
-  if (roleError || (mayDispatch !== true && !securityAllowed)) {
+  if (!(!roleError && mayDispatch === true) && !securityAllowed) {
+    if (roleError || rolesError) return reply(503, { error: "role_lookup_unavailable" });
     return reply(403, { error: "forbidden" });
   }
 
@@ -182,15 +183,17 @@ serve(async (request) => {
 
   if (body.action === "readback") {
     const { data: prior, error } = await rpcRead();
-    if (error) return reply(error.code === "42501" ? 403 : 503, { error: "readback_denied" });
+    if (error) return error.code === "42501"
+      ? reply(403, { error: "readback_denied" })
+      : reply(503, { error: "ledger_read_unavailable", status: "retry_pending", idempotency_key: key });
     if (prior?.status !== "submitted" || prior?.readback_state !== "confirmed")
       return reply(202, { ok: false, status: prior?.status, readback_state: "unverified", idempotency_key: key });
     if (!readbackUrl || !secret) return reply(503, { error: "central_readback_unconfigured" });
     try {
-      const current = await centralReadback(readbackUrl, secret, key);
+      const current = await centralReadback(secret, key);
       assertCentralProof(current, key, prior.central_reference, prior.submitted_at);
       return reply(200, { ok: true, status: "submitted", readback_state: "confirmed",
-        central_reference: current.central_reference, submitted_at: current.submitted_at,
+        central_reference: prior.central_reference, submitted_at: prior.submitted_at,
         idempotency_key: key });
     } catch { return reply(503, { ok: false, status: "retry_pending", error: "central_readback_unverified" }); }
   }
@@ -209,9 +212,9 @@ serve(async (request) => {
   if (claimError) {
     const code = claimError.code;
     return reply(code === "42501" ? 403 : code === "23505" ? 409 : code === "22023" ? 400 : 503,
-      { error: code === "42501" ? "forbidden" : code === "23505" ? "idempotency_conflict" : "invalid_request" });
+      { error: code === "42501" ? "forbidden" : code === "23505" ? "idempotency_conflict" : code === "22023" ? "invalid_request" : "ledger_claim_unavailable" });
   }
-  if (!ingestUrl || !readbackUrl || !secret) {
+  if (!readbackUrl || !secret) {
     return reply(503, { error: "central_transport_unconfigured", status: "retry_pending", idempotency_key: key });
   }
 
@@ -223,9 +226,10 @@ serve(async (request) => {
       initial = { status: "submitted", idempotency_key: key,
         central_reference: prior.central_reference, submitted_at: prior.submitted_at };
     } else {
-      initial = await centralIngest(ingestUrl, secret, key, body.payload as Obj);
+      if (!ingestUrl) return reply(503, { error: "central_transport_unconfigured", status: "retry_pending", idempotency_key: key });
+      initial = await centralIngest(secret, key, body.payload as Obj);
     }
-    const independent = await centralReadback(readbackUrl, secret, key);
+    const independent = await centralReadback(secret, key);
     assertCentralProof(independent, key, initial.central_reference as string, initial.submitted_at as string);
     const { data: committed, error: confirmError } = await admin.rpc("trace_scan_confirm_v1", {
       p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
