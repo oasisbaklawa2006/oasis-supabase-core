@@ -311,6 +311,7 @@ CREATE TABLE public.offline_collection_events (
   event_key text NOT NULL CHECK (event_key ~ '^[A-Za-z0-9._-]{16,128}$'),
   action text NOT NULL CHECK (action IN ('custody_confirm','post_cash','cash_blocked','reject','deposit','realize','dishonour','dishonour_hold')),
   state_after text NOT NULL,
+  outcome jsonb NOT NULL DEFAULT '{}'::jsonb CHECK(jsonb_typeof(outcome)='object'),
   actor_id uuid NOT NULL REFERENCES auth.users(id),
   reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 512),
   evidence_reference text NOT NULL CHECK (length(btrim(evidence_reference)) BETWEEN 1 AND 256),
@@ -430,7 +431,7 @@ BEGIN
     RAISE EXCEPTION 'OFFLINE_COLLECTION_IDEMPOTENCY_CONFLICT' USING ERRCODE = '23505';
   END IF;
   SELECT state INTO v_state FROM public.offline_collection_workflow WHERE declaration_id = p_declaration_id;
-  RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', v_state, 'event_state', v_prior.state_after, 'already_applied', true);
+  RETURN v_prior.outcome || jsonb_build_object('declaration_id', p_declaration_id, 'state', v_state, 'event_state', v_prior.state_after, 'already_applied', true);
 END;
 $$;
 REVOKE ALL ON FUNCTION public.offline_collection_replay_v1(uuid,text,text,uuid,text,text) FROM PUBLIC, anon, authenticated, service_role;
@@ -438,7 +439,8 @@ REVOKE ALL ON FUNCTION public.offline_collection_replay_v1(uuid,text,text,uuid,t
 -- Move the workflow and append the event in one step. Internal; the trigger enforces the transition table.
 CREATE FUNCTION public.offline_collection_move_v1(
   p_declaration_id uuid, p_to text, p_action text, p_actor uuid, p_reason text, p_evidence text, p_event_key text,
-  p_collector uuid DEFAULT NULL, p_payer text DEFAULT NULL, p_event_ref text DEFAULT NULL, p_receipt uuid DEFAULT NULL)
+  p_collector uuid DEFAULT NULL, p_payer text DEFAULT NULL, p_event_ref text DEFAULT NULL, p_receipt uuid DEFAULT NULL,
+  p_outcome jsonb DEFAULT '{}'::jsonb)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public
 AS $$
 BEGIN
@@ -447,11 +449,11 @@ BEGIN
          payer_identity_key = coalesce(p_payer, payer_identity_key), event_ref = coalesce(p_event_ref, event_ref),
          receipt_id = coalesce(p_receipt, receipt_id), updated_at = statement_timestamp()
    WHERE declaration_id = p_declaration_id;
-  INSERT INTO public.offline_collection_events(declaration_id, event_key, action, state_after, actor_id, reason, evidence_reference)
-  VALUES (p_declaration_id, p_event_key, p_action, p_to, p_actor, btrim(p_reason), btrim(p_evidence));
+  INSERT INTO public.offline_collection_events(declaration_id, event_key, action, state_after, actor_id, reason, evidence_reference,outcome)
+  VALUES (p_declaration_id, p_event_key, p_action, p_to, p_actor, btrim(p_reason), btrim(p_evidence),p_outcome);
 END;
 $$;
-REVOKE ALL ON FUNCTION public.offline_collection_move_v1(uuid,text,text,uuid,text,text,text,uuid,text,text,uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.offline_collection_move_v1(uuid,text,text,uuid,text,text,text,uuid,text,text,uuid,jsonb) FROM PUBLIC, anon, authenticated, service_role;
 
 -- The collecting staff member confirms their OWN custody of cash or an instrument handed to them. The collector is
 -- the authenticated caller, never a supplied identity, so it cannot be spoofed by the buyer or by another staff user.
@@ -497,6 +499,7 @@ DECLARE
   v_replay jsonb; v_payer text := lower(btrim(p_payer_identity_key)); v_event text := nullif(lower(btrim(p_event_ref)), '');
   v_day date; v_daily bigint; v_txn bigint; v_evt bigint; v_receipt jsonb; v_receipt_id uuid;
   v_deposit text := nullif(btrim(p_bank_deposit_reference), ''); v_bank_ref text;
+  v_event_complete boolean;
 BEGIN
   v_role := public.assert_credit_actor_v1(v_actor, 'SHORT_TERM');
   IF v_actor IS NULL OR v_role IS NULL OR v_role NOT IN ('FINANCE_HEAD','ADMIN','SUPER_ADMIN','OWNER') THEN
@@ -550,9 +553,11 @@ BEGIN
   -- Unknown/contradictory event determination must be recorded as an exception,
   -- not posted or treated as zero event exposure. Finance must resolve evidence
   -- through the governed exception queue before any new declaration is posted.
-  IF (v_event IS NOT NULL) = coalesce(p_no_event_confirmed, false) THEN
+  v_event_complete := (v_event IS NOT NULL) <> coalesce(p_no_event_confirmed, false);
+  IF NOT v_event_complete THEN
     PERFORM public.offline_collection_move_v1(p_declaration_id, 'cash_exception', 'cash_blocked',
-      v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event);
+      v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event,
+      p_outcome=>jsonb_build_object('blocked',true,'hold_reason','OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED'));
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'cash_exception',
       'blocked', true, 'hold_reason', 'OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED', 'already_applied', false);
   END IF;
@@ -567,9 +572,10 @@ BEGIN
    WHERE payer_identity_key = v_payer AND order_id = v_d.order_id AND state IN ('reserved','received');
   SELECT CASE WHEN v_event IS NULL THEN 0 ELSE coalesce((SELECT sum(amount_minor) FROM public.cash_collection_ledger
           WHERE event_ref = v_event AND state IN ('reserved','received')), 0) END INTO v_evt;
-  IF NOT public.cash_aggregate_eligible_minor_v1(v_d.amount_minor, v_daily, v_txn, v_evt, true) THEN
+  IF NOT public.cash_aggregate_eligible_minor_v1(v_d.amount_minor, v_daily, v_txn, v_evt, v_event_complete) THEN
     -- A breach is recorded in the exception queue, not concealed and not accepted.
-    PERFORM public.offline_collection_move_v1(p_declaration_id, 'cash_exception', 'cash_blocked', v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event);
+    PERFORM public.offline_collection_move_v1(p_declaration_id, 'cash_exception', 'cash_blocked', v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event,
+      p_outcome=>jsonb_build_object('blocked',true));
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'cash_exception', 'blocked', true, 'already_applied', false);
   END IF;
   INSERT INTO public.cash_collection_ledger(declaration_id, company_id, order_id, payer_identity_key, event_ref, event_determination, collected_on, amount_minor)
@@ -578,7 +584,8 @@ BEGIN
     'declaration:' || v_d.id::text, btrim(p_evidence_reference), ARRAY[v_d.pi_id], 'offline-cash-' || v_d.id::text);
   v_receipt_id := (v_receipt ->> 'receipt_id')::uuid;
   UPDATE public.cash_collection_ledger SET state = 'received' WHERE declaration_id = v_d.id;
-  PERFORM public.offline_collection_move_v1(p_declaration_id, 'posted', 'post_cash', v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event, v_receipt_id);
+  PERFORM public.offline_collection_move_v1(p_declaration_id, 'posted', 'post_cash', v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event, v_receipt_id,
+    p_outcome=>jsonb_build_object('receipt_id',v_receipt_id));
   RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'posted', 'receipt_id', v_receipt_id, 'already_applied', false);
 END;
 $$;
@@ -647,7 +654,8 @@ BEGIN
   v_receipt := public.post_finance_receipt_v1(v_d.company_id, btrim(p_bank_reference), v_d.amount_minor, p_cleared_on,
     'declaration:' || v_d.id::text, btrim(p_clearing_evidence_reference), ARRAY[v_d.pi_id], 'offline-cheque-' || v_d.id::text);
   v_receipt_id := (v_receipt ->> 'receipt_id')::uuid;
-  PERFORM public.offline_collection_move_v1(p_declaration_id, 'realized', 'realize', v_actor, 'Cheque or demand draft realized', p_clearing_evidence_reference, p_event_key, NULL, NULL, NULL, v_receipt_id);
+  PERFORM public.offline_collection_move_v1(p_declaration_id, 'realized', 'realize', v_actor, 'Cheque or demand draft realized', p_clearing_evidence_reference, p_event_key, NULL, NULL, NULL, v_receipt_id,
+    p_outcome=>jsonb_build_object('receipt_id',v_receipt_id));
   RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'realized', 'receipt_id', v_receipt_id, 'already_applied', false);
 END;
 $$;
@@ -689,7 +697,8 @@ BEGIN
   IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
   IF v_w.state NOT IN ('deposited','realized','dishonour_hold') THEN RAISE EXCEPTION 'OFFLINE_COLLECTION_TRANSITION_DENIED' USING ERRCODE = '55000'; END IF;
   IF v_w.state = 'deposited' THEN
-    PERFORM public.offline_collection_move_v1(p_declaration_id, 'dishonoured', 'dishonour', v_actor, p_reason, p_evidence_reference, p_event_key);
+    PERFORM public.offline_collection_move_v1(p_declaration_id, 'dishonoured', 'dishonour', v_actor, p_reason, p_evidence_reference, p_event_key,
+      p_outcome=>jsonb_build_object('reversed',false));
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'dishonoured', 'reversed', false, 'already_applied', false);
   END IF;
   SELECT * INTO v_receipt FROM public.finance_receipts WHERE id = v_w.receipt_id FOR UPDATE;
@@ -705,7 +714,8 @@ BEGIN
     v_hold := 'WALLET_FUNDS_COMMITTED';
   END IF;
   IF v_hold IS NOT NULL THEN
-    PERFORM public.offline_collection_move_v1(p_declaration_id, 'dishonour_hold', 'dishonour_hold', v_actor, p_reason, p_evidence_reference, p_event_key);
+    PERFORM public.offline_collection_move_v1(p_declaration_id, 'dishonour_hold', 'dishonour_hold', v_actor, p_reason, p_evidence_reference, p_event_key,
+      p_outcome=>jsonb_build_object('reversed',false,'hold_reason',v_hold));
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'dishonour_hold', 'reversed', false, 'hold_reason', v_hold, 'already_applied', false);
   END IF;
   IF v_receipt.wallet_credit_minor > 0 THEN
@@ -721,7 +731,8 @@ BEGIN
   INSERT INTO public.finance_receipt_reversal_lines(receipt_id, line_no, proforma_invoice_id, amount_minor)
   SELECT a.receipt_id, a.line_no, a.proforma_invoice_id, a.allocated_minor
     FROM public.finance_receipt_allocations a WHERE a.receipt_id = v_receipt.id;
-  PERFORM public.offline_collection_move_v1(p_declaration_id, 'dishonoured', 'dishonour', v_actor, p_reason, p_evidence_reference, p_event_key);
+  PERFORM public.offline_collection_move_v1(p_declaration_id, 'dishonoured', 'dishonour', v_actor, p_reason, p_evidence_reference, p_event_key,
+    p_outcome=>jsonb_build_object('reversed',true,'reversed_applied_minor',v_receipt.applied_minor,'reversed_wallet_minor',v_receipt.wallet_credit_minor));
   RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'dishonoured', 'reversed', true,
     'reversed_applied_minor', v_receipt.applied_minor, 'reversed_wallet_minor', v_receipt.wallet_credit_minor, 'already_applied', false);
 END;
