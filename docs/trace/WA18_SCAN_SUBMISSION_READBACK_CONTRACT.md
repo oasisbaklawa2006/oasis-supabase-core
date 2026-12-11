@@ -13,7 +13,7 @@ Successful responses include `ok: true`, `status: "submitted"`, `readback_state:
 
 ## Core-to-Central (requires independently implemented Central provider)
 
-The Edge gateway requires secret-only runtime environment variables `CENTRAL_SCAN_INGEST_URL`, `CENTRAL_SCAN_READBACK_URL` and `CENTRAL_SCAN_SHARED_SECRET`. They must **not** be committed, exposed in browser environments or silently provisioned into QA/Production. Both URLs must be HTTPS.
+The Edge gateway requires secret-only runtime environment variables `CENTRAL_SCAN_INGEST_URL`, `CENTRAL_SCAN_READBACK_URL` and `CENTRAL_SCAN_SHARED_SECRET`. They must **not** be committed, exposed in browser environments or silently provisioned into QA/Production. Both URLs must be HTTPS and match the exact administrator-configured `CENTRAL_SCAN_ALLOWED_ORIGIN` (scheme, hostname and port). Credentials, fragments, pre-existing query parameters and HTTP redirects are rejected. The origin must be provisioned only through the separately authorized release gate.
 
 1. POST to ingest URL: raw JSON `{ "idempotency_key": "...", "payload": { ... } }`, signed by `x-oasis-signature` = lowercase hex HMAC-SHA256 over **exact raw request body**.
 2. Central must commit the scan in its own authoritative ledger, and respond with **raw JSON** containing `status: "submitted"`, `idempotency_key`, `central_reference` and `submitted_at`. `x-central-signature` must be lowercase hex HMAC-SHA256 of **exact raw response body** using the shared secret.
