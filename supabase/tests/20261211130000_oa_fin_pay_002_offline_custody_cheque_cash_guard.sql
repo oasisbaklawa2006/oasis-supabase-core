@@ -2,7 +2,7 @@
 -- Offline custody, cheque realization / dishonour reversal and the atomic cash guardrail. No fixtures: the
 -- declaration tables need full commercial fixtures, so behaviour is certified by structure, privileges and definitions.
 BEGIN;
-SELECT plan(52);
+SELECT plan(53);
 
 SELECT has_table('public','finance_receipt_reversals','receipt reversals');
 SELECT has_table('public','finance_receipt_reversal_lines','per-invoice reversal lines');
@@ -66,5 +66,6 @@ SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,
 SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%OFFLINE_COLLECTION_HANDOVER_REFERENCE_REQUIRED%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%v_bank_ref := v_deposit%','in-hand cash uses verified handover identity rather than declaration UUID');
 SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%cash-transaction:%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%WHERE order_id = v_d.order_id AND state IN%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) NOT LIKE '%WHERE payer_identity_key = v_payer AND order_id%','transaction cap includes every payer under the transaction lock');
 SELECT ok(NOT public.cash_aggregate_eligible_minor_v1(11000000,0,11000000,0,true) AND NOT public.cash_aggregate_eligible_minor_v1(11000000,0,0,0,false),'two payer transaction breach and incomplete event fail closed');
+SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%(v_replay->>''cash_reference_key'') IS DISTINCT FROM lower(v_deposit)%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%''cash_reference_key'',lower(v_deposit)%','cash replay rejects changed verified handover or deposit identity');
 SELECT * FROM finish();
 ROLLBACK;

@@ -30,7 +30,7 @@ DECLARE
 BEGIN
   v_role := public.assert_credit_actor_v1(v_actor, 'SHORT_TERM');
   IF v_actor IS NULL OR v_role IS NULL THEN RAISE EXCEPTION 'FINANCE_RECEIPT_ACTOR_REQUIRED' USING ERRCODE = '42501'; END IF;
-  IF p_company_id IS NULL OR v_ref IS NULL OR length(v_ref) NOT BETWEEN 6 AND 64 OR starts_with(v_key, 'oa-alloc-')
+  IF p_company_id IS NULL OR v_ref IS NULL OR length(v_ref) NOT BETWEEN 6 AND 64 OR starts_with(v_key, 'oa-alloc-') OR split_part(v_key, '#', 1) = ''
      OR p_amount_minor IS NULL OR p_amount_minor NOT BETWEEN 1 AND 9007199254740991
      OR p_received_on IS NULL OR p_received_on > current_date + 1
      OR v_proof IS NULL OR length(v_proof) NOT BETWEEN 1 AND 200 OR v_ver IS NULL OR length(v_ver) NOT BETWEEN 1 AND 240
@@ -46,7 +46,7 @@ BEGIN
   PERFORM public.lock_finance_dispatch_eligibility_company_v1(p_company_id);
   -- Same lock the wallet authority takes, so receipts and wallet movements serialise per company.
   PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:' || p_company_id::text, 0));
-  PERFORM pg_advisory_xact_lock(hashtextextended('finance-receipt-reference:' || v_key, 0));
+  PERFORM pg_advisory_xact_lock(hashtextextended('finance-receipt-reference:' || split_part(v_key, '#', 1), 0));
   SELECT * INTO v_existing FROM public.finance_receipts WHERE company_id = p_company_id AND request_key = p_idempotency_key;
   IF FOUND THEN
     IF v_existing.posted_by IS DISTINCT FROM v_actor OR v_existing.bank_reference_key IS DISTINCT FROM v_key
@@ -60,11 +60,11 @@ BEGIN
   END IF;
   -- Each original bank receipt is recognised once, across every rail that carries a bank reference, whether the
   -- payment recorded it as its proof reference or as its Finance-verified bank reference.
-  IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE r.bank_reference_key = v_key)
+  IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE split_part(r.bank_reference_key, '#', 1) = split_part(v_key, '#', 1))
      OR EXISTS (SELECT 1 FROM public.order_payments p
                  WHERE coalesce(p.status, '') <> 'rejected'
-                   AND (lower(btrim(p.reference_no)) = v_key OR starts_with(lower(btrim(p.reference_no)), v_key || '#')
-                        OR lower(btrim(p.verified_reference)) = v_key OR starts_with(lower(btrim(p.verified_reference)), v_key || '#'))) THEN
+                   AND (split_part(lower(btrim(p.reference_no)), '#', 1) = split_part(v_key, '#', 1)
+                        OR split_part(lower(btrim(p.verified_reference)), '#', 1) = split_part(v_key, '#', 1))) THEN
     RAISE EXCEPTION 'FINANCE_RECEIPT_DUPLICATE_REFERENCE' USING ERRCODE = '23505';
   END IF;
   -- Customer-selected invoices first, then oldest first; ties break on id. Rows are locked in that same order.
@@ -540,7 +540,12 @@ BEGIN
       WHERE e.declaration_id = p_declaration_id AND e.event_key = p_event_key AND e.action = 'cash_blocked')
       THEN 'cash_blocked' WHEN p_action = 'verify' THEN 'post_cash' ELSE 'reject' END,
     v_actor, p_reason, p_evidence_reference);
-  IF v_replay IS NOT NULL THEN RETURN v_replay; END IF;
+  IF v_replay IS NOT NULL THEN
+    IF p_action = 'verify' AND (v_replay->>'cash_reference_key') IS DISTINCT FROM lower(v_deposit) THEN
+      RAISE EXCEPTION 'OFFLINE_COLLECTION_IDEMPOTENCY_CONFLICT' USING ERRCODE = '23505';
+    END IF;
+    RETURN v_replay - 'cash_reference_key';
+  END IF;
   -- Review is independent of both the declarer and the collecting staff member.
   IF v_d.declared_by = v_actor OR v_w.collected_by_staff_id = v_actor THEN
     RAISE EXCEPTION 'OFFLINE_COLLECTION_INDEPENDENT_REVIEW_REQUIRED' USING ERRCODE = '42501';
@@ -566,7 +571,7 @@ BEGIN
   IF NOT v_event_complete THEN
     PERFORM public.offline_collection_move_v1(p_declaration_id, 'cash_exception', 'cash_blocked',
       v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event,
-      p_outcome=>jsonb_build_object('blocked',true,'hold_reason','OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED'));
+      p_outcome=>jsonb_build_object('blocked',true,'hold_reason','OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED','cash_reference_key',lower(v_deposit)));
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'cash_exception',
       'blocked', true, 'hold_reason', 'OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED', 'already_applied', false);
   END IF;
@@ -601,7 +606,7 @@ BEGIN
   IF NOT public.cash_aggregate_eligible_minor_v1(v_d.amount_minor, v_daily, v_txn, v_evt, v_event_complete) THEN
     -- A breach is recorded in the exception queue, not concealed and not accepted.
     PERFORM public.offline_collection_move_v1(p_declaration_id, 'cash_exception', 'cash_blocked', v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event,
-      p_outcome=>jsonb_build_object('blocked',true));
+      p_outcome=>jsonb_build_object('blocked',true,'cash_reference_key',lower(v_deposit)));
     RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'cash_exception', 'blocked', true, 'already_applied', false);
   END IF;
   INSERT INTO public.cash_collection_ledger(declaration_id, company_id, order_id, payer_identity_key, event_ref, event_determination, collected_on, amount_minor)
@@ -611,7 +616,7 @@ BEGIN
   v_receipt_id := (v_receipt ->> 'receipt_id')::uuid;
   UPDATE public.cash_collection_ledger SET state = 'received' WHERE declaration_id = v_d.id;
   PERFORM public.offline_collection_move_v1(p_declaration_id, 'posted', 'post_cash', v_actor, p_reason, p_evidence_reference, p_event_key, NULL, v_payer, v_event, v_receipt_id,
-    p_outcome=>jsonb_build_object('receipt_id',v_receipt_id));
+    p_outcome=>jsonb_build_object('receipt_id',v_receipt_id,'cash_reference_key',lower(v_deposit)));
   RETURN jsonb_build_object('declaration_id', p_declaration_id, 'state', 'posted', 'receipt_id', v_receipt_id, 'already_applied', false);
 END;
 $$;
