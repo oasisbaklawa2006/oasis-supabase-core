@@ -76,7 +76,8 @@ async function runScenario(fault: Fault) {
       }
       const raw = JSON.stringify(response);
       const unsigned = calls === 1 ? fault === "unsigned-ingest" : fault === "missing";
-      const headers = unsigned ? {} : { "x-central-signature": await sign(raw) };
+      const headers = new Headers();
+      if (!unsigned) headers.set("x-central-signature", await sign(raw));
       return new Response(calls === 2 && fault === "tampered" ? JSON.stringify({ ...response, central_reference: "CS-tampered" }) : raw,
         { status: 200, headers });
     };

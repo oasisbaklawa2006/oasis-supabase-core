@@ -43,7 +43,7 @@ function unhex(s: string): Uint8Array | null {
 async function verifyHmac(secret: string, raw: string, signature: Uint8Array): Promise<boolean> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
     { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-  return crypto.subtle.verify("HMAC", key, signature, new TextEncoder().encode(raw));
+  return crypto.subtle.verify("HMAC", key, new Uint8Array(signature), new TextEncoder().encode(raw));
 }
 
 // Only administrator-configured, explicitly allowed HTTPS origins may receive signed requests.
@@ -250,4 +250,4 @@ export async function handleScanRequest(request: Request, clientFactory = create
   }
 }
 
-if (import.meta.main) serve(handleScanRequest);
+if (import.meta.main) serve(request => handleScanRequest(request));
