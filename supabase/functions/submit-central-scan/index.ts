@@ -30,12 +30,6 @@ function claims(token: string): Obj | null {
     return JSON.parse(atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, "="))) as Obj;
   } catch { return null; }
 }
-function constEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
-}
 async function hmac(secret: string, input: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey(
     "raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
@@ -47,12 +41,29 @@ function hex(a: Uint8Array): string {
 }
 function unhex(s: string): Uint8Array | null {
   if (!/^[a-f0-9]{64}$/i.test(s)) return null;
-  return new Uint8Array(s.match(/../g)!.map(v => parseInt(v, 16)));
+  const pairs = s.match(/../g);
+  return pairs ? Uint8Array.from(pairs, v => parseInt(v, 16)) : null;
+}
+async function verifyHmac(secret: string, raw: string, signature: Uint8Array): Promise<boolean> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  return crypto.subtle.verify("HMAC", key, signature, new TextEncoder().encode(raw));
+}
+
+// Only administrator-configured, explicitly allowed HTTPS origins may receive signed requests.
+function centralTarget(url: string): URL {
+  const target = new URL(url);
+  const allowed = Deno.env.get("CENTRAL_SCAN_ALLOWED_ORIGIN");
+  if (!allowed || target.protocol !== "https:" || target.origin !== allowed ||
+      target.username || target.password || target.hash || target.search) {
+    throw new Error("CENTRAL_ENDPOINT_NOT_ALLOWED");
+  }
+  return target;
 }
 async function verifiedCentralResponse(response: Response, secret: string): Promise<Obj> {
   const raw = await response.text();
   const sig = unhex(response.headers.get("x-central-signature") || "");
-  if (!response.ok || !sig || !constEqual(sig, await hmac(secret, raw))) {
+  if (!response.ok || !sig || !(await verifyHmac(secret, raw, sig))) {
     throw new Error("CENTRAL_SIGNED_RESPONSE_UNAVAILABLE");
   }
   const value: unknown = JSON.parse(raw);
@@ -72,11 +83,11 @@ function assertCentralProof(value: Obj, key: string, ref?: string, submittedAt?:
 async function centralReadback(
   url: string, secret: string, key: string,
 ): Promise<Obj> {
-  const target = new URL(url);
-  if (target.protocol !== "https:") throw new Error("CENTRAL_HTTPS_REQUIRED");
+  const target = centralTarget(url);
   target.searchParams.set("idempotency_key", key);
   const methodPath = "GET\n" + target.pathname + target.search;
-  const res = await fetch(target.toString(), {
+  const res = await fetch(target, {
+    redirect: "error",
     method: "GET",
     headers: {
       "x-oasis-signature": hex(await hmac(secret, methodPath)),
@@ -91,10 +102,10 @@ async function centralReadback(
 async function centralIngest(
   url: string, secret: string, key: string, payload: Obj,
 ): Promise<Obj> {
-  const target = new URL(url);
-  if (target.protocol !== "https:") throw new Error("CENTRAL_HTTPS_REQUIRED");
+  const target = centralTarget(url);
   const raw = JSON.stringify({ idempotency_key: key, payload });
-  const res = await fetch(target.toString(), {
+  const res = await fetch(target, {
+    redirect: "error",
     method: "POST",
     headers: {
       "Content-Type": "application/json",
