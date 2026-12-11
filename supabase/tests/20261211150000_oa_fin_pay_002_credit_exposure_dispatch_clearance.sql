@@ -2,7 +2,7 @@
 -- Due dates, atomic credit exposure reservation, dispatch clearance gate and the repayment review separation.
 -- Structure, privileges and definitions only: the invoice and clearance tables need full commercial fixtures.
 BEGIN;
-SELECT plan(40);
+SELECT plan(52);
 
 SELECT has_table('public','finance_credit_exposure_rollout','credit gate rollout switch');
 SELECT has_table('public','final_invoice_due_dates','authoritative invoice due dates');
@@ -52,5 +52,17 @@ SELECT ok(pg_get_functiondef('public.reserve_credit_exposure_v1(uuid,text,text,t
 SELECT ok(pg_get_functiondef('public.decide_finance_dispatch_clearance_v1(uuid,text,text,text,text,text,uuid)'::regprocedure) LIKE '%Released by dispatch clearance%','a grant that uses no credit releases the obsolete reservation');
 SELECT ok(pg_get_functiondef('public.decide_finance_dispatch_clearance_v1(uuid,text,text,text,text,text,uuid)'::regprocedure) LIKE '%variance_moved_from_wallet%' AND pg_get_functiondef('public.decide_finance_dispatch_clearance_v1(uuid,text,text,text,text,text,uuid)'::regprocedure) LIKE '%reversed_receipts%','the replay fingerprint stays compatible with decisions stored before the upgrade');
 SELECT ok(pg_get_functiondef('public.set_final_invoice_due_date_v1(uuid,date,text,integer,text,text,text)'::regprocedure) LIKE '%EXTENSION_INDEPENDENT_APPROVER_REQUIRED%','a later due date needs a different approver than the date it replaces');
+SELECT has_table('public','final_invoice_credit_term_proposals','version-bound credit term proposals');
+SELECT has_table('public','final_invoice_credit_term_approvals','independent sanction approvals');
+SELECT has_column('public','final_invoice_due_dates','sanction_id','each due-date version binds its sanction');
+SELECT ok(NOT has_function_privilege('authenticated','public.propose_final_invoice_credit_term_v1(uuid,integer,text,text,text)','EXECUTE') AND NOT has_function_privilege('service_role','public.approve_final_invoice_credit_term_v1(uuid,text,text)','EXECUTE'),'term writers stay held');
+SELECT ok(pg_get_functiondef('public.approve_final_invoice_credit_term_v1(uuid,text,text)'::regprocedure) LIKE '%assert_credit_actor_v1%' AND pg_get_functiondef('public.approve_final_invoice_credit_term_v1(uuid,text,text)'::regprocedure) LIKE '%CREDIT_TERM_INDEPENDENT_APPROVER_REQUIRED%','sanction needs independent AAL2 approval');
+SELECT ok(pg_get_functiondef('public.set_final_invoice_due_date_v1(uuid,date,text,integer,text,text,text)'::regprocedure) LIKE '%FINAL_INVOICE_DUE_DATE_SANCTION_REQUIRED%' AND pg_get_functiondef('public.set_final_invoice_due_date_v1(uuid,date,text,integer,text,text,text)'::regprocedure) LIKE '%v_fi.invoice_date+v_sanction.credit_days%','even initial due date requires exact sanctioned term');
+SELECT is(public.credit_coverage_expiry_internal_v1(100,ARRAY[50,50]::numeric[],ARRAY[NULL,'2027-01-01T00:00:00Z'::timestamptz]),'2027-01-01T00:00:00Z'::timestamptz,'mixed approvals expire when needed finite credit expires');
+SELECT is(public.credit_coverage_expiry_internal_v1(50,ARRAY[50,50]::numeric[],ARRAY[NULL,'2027-01-01T00:00:00Z'::timestamptz]),NULL::timestamptz,'indefinite credit alone covers the reservation');
+SELECT is(public.credit_coverage_expiry_internal_v1(100,ARRAY[50,50,50]::numeric[],ARRAY['2027-01-01T00:00:00Z'::timestamptz,'2027-02-01T00:00:00Z'::timestamptz,'2027-03-01T00:00:00Z'::timestamptz]),'2027-02-01T00:00:00Z'::timestamptz,'only the needed approvals determine expiry');
+SELECT throws_ok($SELECT public.credit_coverage_expiry_internal_v1(101,ARRAY[100]::numeric[],ARRAY[NULL]::timestamptz[])$,'22023','CREDIT_COVERAGE_EXPIRY_INPUT_INVALID','insufficient approved amounts denied');
+SELECT ok(NOT has_function_privilege('authenticated','public.credit_coverage_expiry_internal_v1(bigint,numeric[],timestamptz[])','EXECUTE'),'expiry calculator is internal');
+SELECT ok(pg_get_functiondef('public.credit_exposure_company_v1(uuid)'::regprocedure) LIKE '%NOT public.credit_invoice_counts_as_utilized_v1(x.order_id)%','utilized receivable not double counted as reservation');
 SELECT * FROM finish();
 ROLLBACK;
