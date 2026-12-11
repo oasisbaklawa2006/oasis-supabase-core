@@ -46,7 +46,7 @@ select throws_ok($$update public.ols_central_scan_submissions
                    set status = 'submitted', submitted_at = now(), central_reference = '   '
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'space-only receipt rejected');
 select lives_ok($$update public.ols_central_scan_submissions
-                 set status = 'submitted', central_reference = 'test-receipt', submitted_at = now()
+                 set status = 'submitted', central_reference = 'CS-existing-pgtap-verified', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now()
                  where idempotency_key = 'trace-ledger-pgtap'$$, 'service can acknowledge a submission');
 reset role;
 select * from finish();
