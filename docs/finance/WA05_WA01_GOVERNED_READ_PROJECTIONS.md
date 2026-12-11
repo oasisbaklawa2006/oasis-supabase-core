@@ -12,4 +12,4 @@ Base: 7115f56632d952655f946f2a035b12d2aaff31a2. Additive migration only; no live
 
 ## Validation
 
-37 pgTAP assertions include role/privilege checks, real disposable fixture readback, cross-company filter and actor isolation, AAL1 denial, stale/approved/current distinctions, pagination, unchanged mutation grants and default-off credit rollout. Test fixtures use transaction rollback and do not use any linked environment. Local CLI/DB unavailable; required clean database replay and pgTAP in hosted PR CI. No merge until independently reviewed.
+39 pgTAP assertions include role/privilege checks, real disposable fixture readback, cross-company filter and actor isolation, AAL1 and active non-Finance denial, stale/approved/current distinctions, pagination, unchanged mutation grants and default-off credit rollout. Test fixtures use transaction rollback and do not use any linked environment. Local CLI/DB unavailable; required clean database replay and pgTAP in hosted PR CI. No merge until independently reviewed.

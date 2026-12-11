@@ -1,6 +1,6 @@
 -- WA-05/WA-01: read-only scope, privilege and behavioral contracts. Disposable replay only.
 BEGIN;
-SELECT plan(37);
+SELECT plan(39);
 SELECT ok(has_function_privilege('authenticated','public.list_final_invoice_credit_terms_v1(uuid,uuid,uuid,uuid,integer)','EXECUTE') AND NOT has_function_privilege('anon','public.list_final_invoice_credit_terms_v1(uuid,uuid,uuid,uuid,integer)','EXECUTE') AND NOT has_function_privilege('service_role','public.list_final_invoice_credit_terms_v1(uuid,uuid,uuid,uuid,integer)','EXECUTE'), 'public.list_final_invoice_credit_terms_v1(uuid,uuid,uuid,uuid,integer): only authenticated execution');
 SELECT ok((SELECT prosecdef AND provolatile='s' AND proconfig IS NOT NULL FROM pg_proc WHERE oid='public.list_final_invoice_credit_terms_v1(uuid,uuid,uuid,uuid,integer)'::regprocedure), 'public.list_final_invoice_credit_terms_v1(uuid,uuid,uuid,uuid,integer): stable guarded definer');
 SELECT ok(has_function_privilege('authenticated','public.list_my_ops_triage_items_v1(uuid,integer)','EXECUTE') AND NOT has_function_privilege('anon','public.list_my_ops_triage_items_v1(uuid,integer)','EXECUTE') AND NOT has_function_privilege('service_role','public.list_my_ops_triage_items_v1(uuid,integer)','EXECUTE'), 'public.list_my_ops_triage_items_v1(uuid,integer): only authenticated execution');
@@ -38,6 +38,8 @@ INSERT INTO public.ops_triage_items(id,source_key,owner_id,hard_stop,resolved_at
  ('fa050000-0000-4000-8000-000000000051','wa01-fixture-hard-stop','fa050000-0000-4000-8000-000000000001',true,NULL),
  ('fa050000-0000-4000-8000-000000000052','wa01-fixture-resolved','fa050000-0000-4000-8000-000000000001',false,now()),
  ('fa050000-0000-4000-8000-000000000053','wa01-fixture-other-owner','fa050000-0000-4000-8000-000000000002',false,NULL);
+INSERT INTO auth.users(id,email) VALUES ('fa050000-0000-4000-8000-000000000006','wa05-dispatch@test.invalid');
+INSERT INTO public.users(id,role,name,is_active) VALUES ('fa050000-0000-4000-8000-000000000006','DISPATCH_MANAGER','WA05 non-finance',true);
 SET LOCAL session_replication_role = default;
 RESET ROLE;
 SELECT set_config('request.jwt.claims', json_build_object('sub', 'fa050000-0000-4000-8000-000000000001', 'role', 'authenticated', 'aal', 'aal2')::text, true);
@@ -99,6 +101,11 @@ SET LOCAL ROLE authenticated;
 SELECT throws_ok('SELECT * FROM public.list_final_invoice_credit_terms_v1(''fa050000-0000-4000-8000-000000000010'')', '42501', 'CREDIT_TERM_READ_FORBIDDEN', 'missing JWT subject denied');
 SELECT throws_ok('SELECT * FROM public.list_my_ops_triage_items_v1()', '42501', 'TRIAGE_FORBIDDEN', 'missing triage actor denied');
 
+RESET ROLE;
+SELECT set_config('request.jwt.claims', json_build_object('sub', 'fa050000-0000-4000-8000-000000000006', 'role', 'authenticated', 'aal', 'aal2')::text, true);
+SET LOCAL ROLE authenticated;
+SELECT throws_ok('SELECT * FROM public.list_final_invoice_credit_terms_v1(''fa050000-0000-4000-8000-000000000010'')','42501',NULL,'active non-Finance staff cannot read sensitive credit terms');
+SELECT is((SELECT count(*) FROM public.list_my_ops_triage_items_v1()),0::bigint,'active non-Finance staff may read only their own empty triage queue');
 RESET ROLE;
 SELECT * FROM finish();
 ROLLBACK;
