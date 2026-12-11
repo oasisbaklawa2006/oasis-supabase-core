@@ -1,7 +1,7 @@
 -- Contract for migration 20261211110000_oa_fin_pay_002_receipt_allocation_authority.sql.
 -- Receipt allocation and zero-auto-refund wallet variance posting. Disposable, rolled-back fixtures only.
 BEGIN;
-SELECT plan(34);
+SELECT plan(36);
 
 SELECT has_table('public','finance_receipts','original bank receipts recognised once');
 SELECT has_table('public','finance_receipt_allocations','receipt to invoice allocation lines');
@@ -47,5 +47,7 @@ SELECT is((public.invoice_cash_coverage_net_v1(100,0,20), public.invoice_wallet_
 SELECT is((public.invoice_cash_coverage_net_v1(0,0,20), public.invoice_wallet_coverage_net_v1(0,0,20,100)), (0::numeric, 80::numeric),'wallet-funded surplus is subtracted from wallet, so INR 100 against INR 80 covers INR 80');
 SELECT is((public.invoice_cash_coverage_net_v1(50,0,20), public.invoice_wallet_coverage_net_v1(50,0,20,50)), (30::numeric, 50::numeric),'mixed funding subtracts the credit once, from cash first');
 SELECT is((public.invoice_cash_coverage_net_v1(100,100,0), public.invoice_wallet_coverage_net_v1(100,100,0,0)), (0::numeric, 0::numeric),'a fully reversed receipt leaves no coverage');
+SELECT ok(pg_get_functiondef('public.post_finance_receipt_v1(uuid,text,bigint,date,text,text,uuid[],text)'::regprocedure) LIKE '%v_allocation_ref%' AND pg_get_functiondef('public.post_finance_receipt_v1(uuid,text,bigint,date,text,text,uuid[],text)'::regprocedure) LIKE '%verified_reference%','allocation identity independent from original verified bank reference');
+SELECT ok(pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%finance-receipt-reference:%' AND pg_get_functiondef('public.verify_order_payment_v1(uuid,numeric,text,text,text,text,text,uuid)'::regprocedure) LIKE '%finance_receipts r WHERE r.bank_reference_key = v_bank_key%','legacy verification shares the receipt identity lock and rejects already recognized funds');
 SELECT * FROM finish();
 ROLLBACK;
