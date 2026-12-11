@@ -2,7 +2,7 @@
 -- Offline custody, cheque realization / dishonour reversal and the atomic cash guardrail. No fixtures: the
 -- declaration tables need full commercial fixtures, so behaviour is certified by structure, privileges and definitions.
 BEGIN;
-SELECT plan(43);
+SELECT plan(46);
 
 SELECT has_table('public','finance_receipt_reversals','receipt reversals');
 SELECT has_table('public','finance_receipt_reversal_lines','per-invoice reversal lines');
@@ -23,7 +23,7 @@ SELECT ok(NOT has_function_privilege('service_role','public.dishonour_offline_ch
 SELECT ok(has_function_privilege('authenticated','public.list_offline_collection_workflow_v1(uuid)','EXECUTE'),'Finance workflow read granted subject to actor authorization');
 SELECT ok(NOT has_function_privilege('anon','public.list_offline_collection_workflow_v1(uuid)','EXECUTE'),'workflow list not public');
 SELECT ok(NOT has_function_privilege('authenticated','public.offline_collection_proof_owned_v1(uuid,uuid,text)','EXECUTE'),'proof ownership check is internal');
-SELECT ok(NOT has_function_privilege('authenticated','public.offline_collection_move_v1(uuid,text,text,uuid,text,text,text,uuid,text,text,uuid)','EXECUTE'),'workflow mover is internal');
+SELECT ok(NOT has_function_privilege('authenticated','public.offline_collection_move_v1(uuid,text,text,uuid,text,text,text,uuid,text,text,uuid,jsonb)','EXECUTE'),'workflow mover is internal');
 
 -- Collector custody is the authenticated caller, never a supplied identity.
 SELECT ok(pg_get_function_arguments('public.confirm_offline_custody_v1(uuid,text,text,text)'::regprocedure) NOT ILIKE '%collect%','no caller-supplied collector identity');
@@ -57,5 +57,8 @@ SELECT ok(pg_get_functiondef('public.post_finance_receipt_v1(uuid,text,bigint,da
 SELECT ok(position('lock_finance_dispatch_eligibility_company_v1' in pg_get_functiondef('public.realize_offline_cheque_v1(uuid,text,date,text,text)'::regprocedure)) BETWEEN 1 AND position('wallet-company:' in pg_get_functiondef('public.realize_offline_cheque_v1(uuid,text,date,text,text)'::regprocedure)) AND position('wallet-company:' in pg_get_functiondef('public.realize_offline_cheque_v1(uuid,text,date,text,text)'::regprocedure)) < position('offline-collection:' in pg_get_functiondef('public.realize_offline_cheque_v1(uuid,text,date,text,text)'::regprocedure)),'cheque realization and dishonour share company-wallet-offline lock order');
 SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%''hold_reason'', ''OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED''%' AND position('OFFLINE_COLLECTION_EVENT_DETERMINATION_REQUIRED' in pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure)) < position('INSERT INTO public.cash_collection_ledger' in pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure)),'unknown event is routed to exception before ledger posting');
 SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%e.action=''dishonour_hold''%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%e.action = ''cash_blocked''%','exception event retries replay the actual recorded action');
+SELECT has_column('public','offline_collection_events','outcome','immutable event result retains evidence and outcome for replay');
+SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%v_evt, v_event_complete)%','statutory completeness is explicit, not an unconditional true');
+SELECT ok(pg_get_functiondef('public.offline_collection_replay_v1(uuid,text,text,uuid,text,text)'::regprocedure) LIKE '%v_prior.outcome || jsonb_build_object%' AND pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%p_outcome=>jsonb_build_object(''reversed'',false,''hold_reason'',v_hold)%','exception retry retains the original blocked/hold facts');
 SELECT * FROM finish();
 ROLLBACK;
