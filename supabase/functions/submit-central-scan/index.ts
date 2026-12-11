@@ -136,7 +136,16 @@ serve(async (request) => {
   const { data: mayDispatch, error: roleError } = await scoped.rpc("trace_role_allowed_v1", {
     p_action: "dispatch",
   });
-  if (roleError || mayDispatch !== true) return reply(403, { error: "forbidden" });
+  // Security operators have an explicit role outside the Trace dispatch action.
+  // Read authoritative DB-backed roles under the verified caller JWT; never
+  // accept user_metadata, request-body roles or unverified claim strings.
+  const { data: assignedRoles, error: rolesError } = await scoped.rpc("get_current_user_roles");
+  const securityAllowed = !rolesError && Array.isArray(assignedRoles) &&
+    assignedRoles.some((value: unknown) =>
+      typeof value === "string" && ["SECURITY", "GATE_SECURITY"].includes(value.toUpperCase()));
+  if (roleError || (mayDispatch !== true && !securityAllowed)) {
+    return reply(403, { error: "forbidden" });
+  }
 
   let body: Obj;
   try {
