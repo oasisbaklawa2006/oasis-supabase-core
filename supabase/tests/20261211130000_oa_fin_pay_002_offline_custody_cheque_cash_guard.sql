@@ -2,7 +2,7 @@
 -- Offline custody, cheque realization / dishonour reversal and the atomic cash guardrail. No fixtures: the
 -- declaration tables need full commercial fixtures, so behaviour is certified by structure, privileges and definitions.
 BEGIN;
-SELECT plan(46);
+SELECT plan(52);
 
 SELECT has_table('public','finance_receipt_reversals','receipt reversals');
 SELECT has_table('public','finance_receipt_reversal_lines','per-invoice reversal lines');
@@ -60,5 +60,11 @@ SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,
 SELECT has_column('public','offline_collection_events','outcome','immutable event result retains evidence and outcome for replay');
 SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%v_evt, v_event_complete)%','statutory completeness is explicit, not an unconditional true');
 SELECT ok(pg_get_functiondef('public.offline_collection_replay_v1(uuid,text,text,uuid,text,text)'::regprocedure) LIKE '%v_prior.outcome || jsonb_build_object%' AND pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%p_outcome=>jsonb_build_object(''reversed'',false,''hold_reason'',v_hold)%','exception retry retains the original blocked/hold facts');
+SELECT has_table('public','finance_dispatch_cheque_invalidations','cheque failure invalidates affected grants');
+SELECT ok(NOT has_table_privilege('authenticated','public.finance_dispatch_cheque_invalidations','INSERT') AND NOT has_table_privilege('service_role','public.finance_dispatch_cheque_invalidations','INSERT'),'invalidation records internal only');
+SELECT ok(pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure) LIKE '%INSERT INTO public.finance_dispatch_cheque_invalidations%' AND position('INSERT INTO public.finance_dispatch_cheque_invalidations' in pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure)) < position('IF v_hold IS NOT NULL' in pg_get_functiondef('public.dishonour_offline_cheque_v1(uuid,text,text,text)'::regprocedure)),'both held and completed dishonours invalidate existing grants');
+SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%OFFLINE_COLLECTION_HANDOVER_REFERENCE_REQUIRED%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%v_bank_ref := v_deposit%','in-hand cash uses verified handover identity rather than declaration UUID');
+SELECT ok(pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%cash-transaction:%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) LIKE '%WHERE order_id = v_d.order_id AND state IN%' AND pg_get_functiondef('public.review_offline_cash_v1(uuid,text,text,text,text,text,text,boolean,text)'::regprocedure) NOT LIKE '%WHERE payer_identity_key = v_payer AND order_id%','transaction cap includes every payer under the transaction lock');
+SELECT ok(NOT public.cash_aggregate_eligible_minor_v1(11000000,0,11000000,0,true) AND NOT public.cash_aggregate_eligible_minor_v1(11000000,0,0,0,false),'two payer transaction breach and incomplete event fail closed');
 SELECT * FROM finish();
 ROLLBACK;
