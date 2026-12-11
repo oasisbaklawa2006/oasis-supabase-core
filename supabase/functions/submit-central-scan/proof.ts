@@ -1,9 +1,37 @@
 /** Canonical WA-18 proof fields. PostgreSQL timestamptz retains microseconds. */
+function isAsciiDigits(value: string): boolean {
+  return value.length > 0 && Array.from(value).every(char => char >= "0" && char <= "9");
+}
+
+function validSeconds(value: string): boolean {
+  return value.length === 19 && value.charAt(4) === "-" &&
+    value.charAt(7) === "-" && value.charAt(10) === "T" &&
+    value.charAt(13) === ":" && value.charAt(16) === ":" &&
+    isAsciiDigits(value.slice(0, 4) + value.slice(5, 7) + value.slice(8, 10) +
+      value.slice(11, 13) + value.slice(14, 16) + value.slice(17, 19));
+}
+
+function validOffset(value: string): boolean {
+  if (value === "Z") return true;
+  return value.length === 6 && (value.startsWith("+") || value.startsWith("-")) &&
+    value.charAt(3) === ":" && isAsciiDigits(value.slice(1, 3)) &&
+    isAsciiDigits(value.slice(4, 6)) && Number(value.slice(1, 3)) <= 23 &&
+    Number(value.slice(4, 6)) <= 59;
+}
+
 export function instantMicros(value: unknown): bigint | null {
-  if (typeof value !== "string") return null;
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
-  if (!match) return null;
-  const [, seconds, fraction = "", offset] = match;
+  // Bound untrusted input before parsing; ISO seconds + optional six digits + offset.
+  if (typeof value !== "string" || value.length < 20 || value.length > 32) return null;
+  const seconds = value.slice(0, 19);
+  if (!validSeconds(seconds)) return null;
+  const offsetLength = value.endsWith("Z") ? 1 : 6;
+  const offset = value.slice(-offsetLength);
+  if (!validOffset(offset)) return null;
+  const suffix = value.slice(19, -offsetLength);
+  const fraction = suffix.slice(1);
+  if (suffix && (!suffix.startsWith(".") || fraction.length > 6 || !isAsciiDigits(fraction))) {
+    return null;
+  }
   const local = Date.parse(seconds + "Z");
   const epoch = Date.parse(seconds + offset);
   if (!Number.isFinite(local) || !Number.isFinite(epoch) ||
