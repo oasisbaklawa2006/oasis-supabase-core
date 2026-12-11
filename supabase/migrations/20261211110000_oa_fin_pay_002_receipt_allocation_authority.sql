@@ -213,12 +213,13 @@ DECLARE
   v_receipt_id uuid := gen_random_uuid(); v_existing public.finance_receipts%ROWTYPE;
   v_remaining bigint := p_amount_minor; v_open bigint; v_apply bigint; v_applied bigint := 0; v_line integer := 0;
   v_found_selected integer := 0; v_is_selected boolean; v_type text; v_pay uuid; v_wallet_entry uuid;
+  v_allocation_ref text;
   v_corr text := 'finance-receipt:' || v_receipt_id::text; v_pi record;
   v_lines jsonb[] := '{}';
 BEGIN
   v_role := public.assert_credit_actor_v1(v_actor, 'SHORT_TERM');
   IF v_actor IS NULL OR v_role IS NULL THEN RAISE EXCEPTION 'FINANCE_RECEIPT_ACTOR_REQUIRED' USING ERRCODE = '42501'; END IF;
-  IF p_company_id IS NULL OR v_ref IS NULL OR length(v_ref) NOT BETWEEN 6 AND 64
+  IF p_company_id IS NULL OR v_ref IS NULL OR length(v_ref) NOT BETWEEN 6 AND 64 OR starts_with(v_key, 'oa-alloc-')
      OR p_amount_minor IS NULL OR p_amount_minor NOT BETWEEN 1 AND 9007199254740991
      OR p_received_on IS NULL OR p_received_on > current_date + 1
      OR v_proof IS NULL OR length(v_proof) NOT BETWEEN 1 AND 200 OR v_ver IS NULL OR length(v_ver) NOT BETWEEN 1 AND 240
@@ -230,6 +231,8 @@ BEGIN
   SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_selected_sorted FROM unnest(v_selected) x;
   PERFORM 1 FROM public.companies WHERE id = p_company_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'FINANCE_RECEIPT_COMPANY_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  -- Company eligibility precedes wallet and receipt identity locks.
+  PERFORM public.lock_finance_dispatch_eligibility_company_v1(p_company_id);
   -- Same lock the wallet authority takes, so receipts and wallet movements serialise per company.
   PERFORM pg_advisory_xact_lock(hashtextextended('wallet-company:' || p_company_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('finance-receipt-reference:' || v_key, 0));
@@ -271,12 +274,15 @@ BEGIN
     v_type := CASE WHEN EXISTS (SELECT 1 FROM public.order_payments p WHERE p.proforma_invoice_id = v_pi.pi_id AND p.status = 'verified')
                      OR EXISTS (SELECT 1 FROM public.final_invoices f WHERE f.proforma_invoice_id = v_pi.pi_id AND f.status = 'ISSUED')
                    THEN 'balance' ELSE 'advance' END;
+    -- The original bank identity is held by finance_receipts. Individual canonical
+    -- payments carry a separate, server-generated allocation identity, not a suffixed UTR.
+    v_allocation_ref := 'OA-ALLOC-' || v_receipt_id::text || '-' || v_line::text;
     -- Existing authorities do the recording and verification, with their own locks, evidence rules and AAL2 checks.
     SELECT r.payment_id INTO v_pay FROM public.record_order_payment_proof_v1(
       v_pi.order_id, v_pi.pi_id, v_pi.commercial_version_id, v_type, v_apply::numeric / 100, 'INR', 'BANK_TRANSFER',
-      v_ref || '#' || v_line::text, NULL, v_proof || '#' || v_line::text, 'BANK_RECEIPT', v_receipt_id::text,
+      v_allocation_ref, NULL, v_proof || '#' || v_line::text, 'BANK_RECEIPT', v_receipt_id::text,
       v_corr, v_receipt_id::text || ':R' || v_line::text) r;
-    PERFORM public.verify_order_payment_v1(v_pay, v_apply::numeric / 100, v_ref || '#' || v_line::text, v_ver,
+    PERFORM public.verify_order_payment_v1(v_pay, v_apply::numeric / 100, v_allocation_ref, v_ver,
       'Finance-posted verified bank receipt', v_corr, v_receipt_id::text || ':V' || v_line::text);
     v_lines := v_lines || jsonb_build_object('line_no', v_line, 'order_id', v_pi.order_id, 'pi_id', v_pi.pi_id,
       'payment_id', v_pay, 'allocated_minor', v_apply, 'basis', CASE WHEN v_is_selected THEN 'selected' ELSE 'fifo' END);
@@ -373,3 +379,125 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.list_finance_receipts_v1(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.list_finance_receipts_v1(uuid) TO authenticated;
+
+-- Existing governed verification participates in the same bank-identity lock.
+CREATE OR REPLACE FUNCTION public.verify_order_payment_v1(
+  p_payment_id uuid,
+  p_verified_amount numeric,
+  p_verified_reference text,
+  p_verification_evidence_reference text,
+  p_reason text,
+  p_correlation_id text,
+  p_idempotency_key text,
+  p_actor_id uuid DEFAULT auth.uid()
+) RETURNS TABLE(payment_id uuid, status text, already_verified boolean)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, auth
+AS $$
+DECLARE
+  v_actor uuid := coalesce(p_actor_id, auth.uid());
+  v_payment public.order_payments%rowtype;
+  v_existing public.order_payment_authority_idempotency%rowtype;
+  v_fingerprint text;
+  v_verified_ref text;
+  v_bank_key text;
+  v_scope uuid;
+  v_response jsonb;
+BEGIN
+  IF auth.uid() IS NULL OR v_actor IS DISTINCT FROM auth.uid()
+     OR NOT public.is_internal_staff(v_actor) THEN
+    RAISE EXCEPTION 'ORDER_PAYMENT_FINANCE_ACTOR_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  PERFORM public.assert_order_transition_role('finance_review');
+  IF NOT public.has_step_up_auth() THEN
+    RAISE EXCEPTION 'ORDER_PAYMENT_AAL2_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  IF p_payment_id IS NULL OR p_verified_amount IS NULL OR p_verified_amount <= 0
+     OR nullif(btrim(p_verification_evidence_reference), '') IS NULL
+     OR nullif(btrim(p_correlation_id), '') IS NULL
+     OR nullif(btrim(p_idempotency_key), '') IS NULL THEN
+    RAISE EXCEPTION 'ORDER_PAYMENT_VERIFICATION_EVIDENCE_REQUIRED' USING ERRCODE = 'P0001';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('order-payment-verify:' || p_payment_id::text, 0));
+  SELECT * INTO v_payment FROM public.order_payments WHERE id = p_payment_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ORDER_PAYMENT_NOT_FOUND' USING ERRCODE = 'P0001'; END IF;
+  PERFORM public.assert_order_payment_binding_v1(v_payment.order_id, v_payment.proforma_invoice_id, v_payment.commercial_version_id);
+  v_fingerprint := encode(extensions.digest(
+    jsonb_build_object('operation', 'VERIFY', 'payment_id', p_payment_id,
+      'verified_amount', p_verified_amount, 'verified_reference', p_verified_reference,
+      'verification_evidence_reference', p_verification_evidence_reference,
+      'reason', p_reason, 'correlation_id', p_correlation_id)::text,
+    'sha256'), 'hex');
+  SELECT * INTO v_existing FROM public.order_payment_authority_idempotency
+   WHERE idempotency_key = btrim(p_idempotency_key) FOR UPDATE;
+  IF FOUND THEN
+    IF v_existing.actor_id IS DISTINCT FROM v_actor THEN
+      RAISE EXCEPTION 'ORDER_PAYMENT_IDEMPOTENCY_ACTOR_CONFLICT' USING ERRCODE = '42501';
+    END IF;
+    IF v_existing.request_fingerprint IS DISTINCT FROM v_fingerprint THEN
+      RAISE EXCEPTION 'ORDER_PAYMENT_IDEMPOTENCY_KEY_CONFLICT' USING ERRCODE = '23505';
+    END IF;
+    RETURN QUERY SELECT v_existing.payment_id, (v_existing.response ->> 'status')::text, true;
+    RETURN;
+  END IF;
+  IF v_payment.status <> 'uploaded' THEN
+    RAISE EXCEPTION 'ORDER_PAYMENT_NOT_PENDING_VERIFICATION' USING ERRCODE = '55000';
+  END IF;
+  v_verified_ref := nullif(btrim(p_verified_reference), '');
+  -- Share the original bank-identity lock with receipt posting. This prevents a
+  -- legacy verification from recognizing the same money after a receipt is
+  -- posted (or racing the receipt's duplicate check). Allocation references
+  -- generated by post_finance_receipt_v1 are separate from the original UTR.
+  v_bank_key := lower(coalesce(v_verified_ref, nullif(btrim(v_payment.reference_no), '')));
+  IF v_bank_key IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('finance-receipt-reference:' || v_bank_key, 0));
+    IF EXISTS (SELECT 1 FROM public.finance_receipts r WHERE r.bank_reference_key = v_bank_key) THEN
+      RAISE EXCEPTION 'FINANCE_RECEIPT_DUPLICATE_REFERENCE' USING ERRCODE = '23505';
+    END IF;
+  END IF;
+  IF v_verified_ref IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('order-payment-verified-reference:' || lower(v_verified_ref), 0));
+    IF EXISTS (
+      SELECT 1 FROM public.order_payments p
+       WHERE p.id <> p_payment_id AND p.status = 'verified'
+         AND lower(btrim(coalesce(p.verified_reference, p.reference_no))) = lower(v_verified_ref)
+    ) THEN
+      RAISE EXCEPTION 'ORDER_PAYMENT_VERIFIED_REFERENCE_CONFLICT' USING ERRCODE = '23505';
+    END IF;
+  END IF;
+  INSERT INTO public.order_payment_authority_scopes(
+    backend_pid, transaction_id, operation, payment_id, actor_id
+  ) VALUES (pg_backend_pid(), txid_current(), 'VERIFY', p_payment_id, v_actor)
+  RETURNING scope_id INTO v_scope;
+  UPDATE public.order_payments SET
+    status = 'verified', verified_amount = round(p_verified_amount, 2),
+    verified_reference = v_verified_ref,
+    verification_evidence_reference = btrim(p_verification_evidence_reference),
+    verified_by = v_actor, verified_at = statement_timestamp(),
+    rejection_reason = null, rejected_by = null, rejected_at = null
+   WHERE id = p_payment_id;
+  INSERT INTO public.order_payment_authority_audit(
+    payment_id, order_id, proforma_invoice_id, commercial_version_id, action,
+    prior_status, new_status, submitted_amount, verified_amount, currency,
+    actor_id, actor_role, reason, source_channel, source_reference,
+    correlation_id, idempotency_key, metadata
+  ) VALUES (
+    p_payment_id, v_payment.order_id, v_payment.proforma_invoice_id,
+    v_payment.commercial_version_id, 'VERIFIED', 'uploaded', 'verified',
+    v_payment.amount, round(p_verified_amount, 2), v_payment.currency, v_actor,
+    coalesce(upper(public.get_user_role(v_actor)), 'UNKNOWN'), nullif(btrim(p_reason), ''),
+    v_payment.source_channel, v_payment.source_reference, btrim(p_correlation_id),
+    btrim(p_idempotency_key), jsonb_build_object('verified_reference', p_verified_reference,
+      'payment_release_mutated', false)
+  );
+  v_response := jsonb_build_object('payment_id', p_payment_id, 'status', 'verified',
+    'verified_amount', round(p_verified_amount, 2));
+  INSERT INTO public.order_payment_authority_idempotency(
+    idempotency_key, operation, payment_id, request_fingerprint, actor_id, response
+  ) VALUES (btrim(p_idempotency_key), 'VERIFY', p_payment_id, v_fingerprint, v_actor, v_response);
+  DELETE FROM public.order_payment_authority_scopes WHERE scope_id = v_scope;
+  RETURN QUERY SELECT p_payment_id, 'verified'::text, false;
+END;
+$$;
+
