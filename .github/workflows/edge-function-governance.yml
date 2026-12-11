@@ -125,6 +125,9 @@ jobs:
       - name: Validate registry and configuration reconciliation
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/check-edge-registry-config-reconciliation.sh
+      - name: Test WA-18 signed scan confirmation boundary (offline)
+        if: needs.path-scope.outputs.edge_static == 'true'
+        run: deno test --allow-env supabase/functions/submit-central-scan/proof.test.ts supabase/functions/submit-central-scan/index.test.ts
       - name: Typecheck QA Buyer payment Edge entrypoint
         if: needs.path-scope.outputs.edge_static == 'true'
         run: deno check supabase/functions/payment-provider-create-session/index.ts supabase/functions/_shared/qaBuyerPayment.test.ts

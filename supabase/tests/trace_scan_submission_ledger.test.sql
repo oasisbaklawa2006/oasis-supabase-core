@@ -19,31 +19,31 @@ select throws_ok($$insert into public.ols_central_scan_submissions (idempotency_
 select throws_ok($$update public.ols_central_scan_submissions set status = 'unknown'
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'invalid state rejected');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = 'DRY-RUN-1'
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now(), central_reference = 'DRY-RUN-1'
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'dry-run cannot acknowledge');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted'
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now()
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'missing receipt cannot acknowledge');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = null
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now(), central_reference = null
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'null receipt with timestamp rejected');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = E'\t\n\r\f' || chr(11)
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now(), central_reference = E'\t\n\r\f' || chr(11)
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'control-whitespace-only receipt rejected');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = chr(160)
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now(), central_reference = chr(160)
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'nonbreaking-space receipt rejected');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = 'dry run 1'
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now(), central_reference = 'dry run 1'
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'space-separated dry-run rejected');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = E'\tDRY_run-1'
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now(), central_reference = E'\tDRY_run-1'
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'underscore dry-run rejected');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = chr(160) || 'dry-run-2'
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now(), central_reference = chr(160) || 'dry-run-2'
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'nonbreaking-space-prefixed dry-run rejected');
 select throws_ok($$update public.ols_central_scan_submissions
-                   set status = 'submitted', submitted_at = now(), central_reference = '   '
+                   set status = 'submitted', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now(), central_reference = '   '
                    where idempotency_key = 'trace-ledger-pgtap'$$, '23514', null, 'space-only receipt rejected');
 select lives_ok($$update public.ols_central_scan_submissions
                  set status = 'submitted', central_reference = 'CS-existing-pgtap-verified', submitted_at = now(), readback_state = 'confirmed', readback_confirmed_at = now()

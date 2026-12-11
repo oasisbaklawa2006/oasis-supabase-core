@@ -69,6 +69,7 @@ DECLARE
   v_barcode text := upper(btrim(coalesce(p_payload->>'barcode_value','')));
   v_scan_type text := p_payload->>'scan_type';
   v_expected text;
+  v_order_id text := lower(btrim(p_payload->>'order_id'));
   v_existing public.ols_central_scan_submissions%ROWTYPE;
   v_history_owner uuid;
 BEGIN
@@ -98,11 +99,13 @@ BEGIN
      ))
   THEN RAISE EXCEPTION 'INVALID_VERIFIED_SCAN_ENVELOPE' USING ERRCODE = '22023'; END IF;
 
-  IF p_payload ? 'order_id' AND p_payload->>'order_id' <> ''
-     AND p_payload->>'order_id' !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  IF p_payload ? 'order_id' AND (v_order_id IS NULL OR v_order_id = '' OR v_order_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
   THEN RAISE EXCEPTION 'INVALID_CENTRAL_ORDER_ID' USING ERRCODE = '22023'; END IF;
+  IF v_order_id IS NOT NULL THEN
+    p_payload := jsonb_set(p_payload, '{order_id}', to_jsonb(v_order_id));
+  END IF;
   v_expected := 'barcode_app|' || v_scan_type || '|' || v_barcode ||
-      CASE WHEN coalesce(p_payload->>'order_id','') <> '' THEN '|' || (p_payload->>'order_id') ELSE '' END;
+      CASE WHEN v_order_id IS NOT NULL THEN '|' || v_order_id ELSE '' END;
   IF v_key <> v_expected THEN
     RAISE EXCEPTION 'IDEMPOTENCY_KEY_MISMATCH' USING ERRCODE = '22023';
   END IF;

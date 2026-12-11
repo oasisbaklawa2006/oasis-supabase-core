@@ -2,11 +2,12 @@ import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { instantMicros, isCanonicalReceipt } from "./proof.ts";
 
 Deno.test("equivalent timestamp encodings preserve the same microsecond instant", () => {
-  const original = instantMicros("2026-12-11T19:00:00.123456Z");
+  const original = BigInt(Date.UTC(2026, 11, 11, 19, 0, 0)) * 1000n + 123456n;
+  assertEquals(instantMicros("2026-12-11T19:00:00.123456Z"), original);
   assertEquals(original, instantMicros("2026-12-11T19:00:00.123456+00:00"));
   assertEquals(original, instantMicros("2026-12-12T00:30:00.123456+05:30"));
   assertEquals(instantMicros("2026-12-11T19:00:00Z"), instantMicros("2026-12-11T19:00:00.000000+00:00"));
-  assertEquals(instantMicros("2026-12-11T19:00:00.123457Z"), original === null ? null : original + 1n);
+  assertEquals(instantMicros("2026-12-11T19:00:00.123457Z"), original + 1n);
 });
 
 Deno.test("rejects malformed, timezone-free, invalid calendar and overprecision timestamps", () => {

@@ -123,7 +123,7 @@ async function centralIngest(
   return signed;
 }
 
-serve(async (request) => {
+export async function handleScanRequest(request: Request, clientFactory = createClient): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { headers: cors });
   if (request.method !== "POST") return reply(405, { error: "method_not_allowed" });
   const jwt = request.headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
@@ -134,7 +134,7 @@ serve(async (request) => {
   const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!endpoint || !anon || !service) return reply(503, { error: "backend_unconfigured" });
 
-  const admin = createClient(endpoint, service, { auth: { persistSession: false } });
+  const admin = clientFactory(endpoint, service, { auth: { persistSession: false } });
   const { data: auth, error: authError } = await admin.auth.getUser(jwt);
   if (authError || !auth.user) return reply(401, { error: "unauthenticated" });
   // Claims are decoded only AFTER Auth verifies the bearer. Do not trust
@@ -144,7 +144,7 @@ serve(async (request) => {
     return reply(401, { error: "invalid_session" });
   }
   const actor = auth.user.id, sessionId = verifiedClaims.session_id;
-  const scoped = createClient(endpoint, anon, {
+  const scoped = clientFactory(endpoint, anon, {
     auth: { persistSession: false },
     global: { headers: { Authorization: "Bearer " + jwt } },
   });
@@ -201,13 +201,15 @@ serve(async (request) => {
   if (!body.payload || typeof body.payload !== "object" || Array.isArray(body.payload)) {
     return reply(400, { error: "invalid_request" });
   }
+  const payload = { ...body.payload as Obj };
+  if (typeof payload.order_id === "string") payload.order_id = payload.order_id.trim().toLowerCase();
   const historyId = body.scan_history_id === null || body.scan_history_id === undefined
     ? null : body.scan_history_id;
   if (historyId !== null && !validUuid(historyId)) return reply(400, { error: "invalid_request" });
 
   const { data: claimed, error: claimError } = await admin.rpc("trace_scan_claim_v1", {
     p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
-    p_payload: body.payload, p_scan_history_id: historyId,
+    p_payload: payload, p_scan_history_id: historyId,
   });
   if (claimError) {
     const code = claimError.code;
@@ -227,7 +229,7 @@ serve(async (request) => {
         central_reference: prior.central_reference, submitted_at: prior.submitted_at };
     } else {
       if (!ingestUrl) return reply(503, { error: "central_transport_unconfigured", status: "retry_pending", idempotency_key: key });
-      initial = await centralIngest(secret, key, body.payload as Obj);
+      initial = await centralIngest(secret, key, payload);
     }
     const independent = await centralReadback(secret, key);
     assertCentralProof(independent, key, initial.central_reference as string, initial.submitted_at as string);
@@ -246,4 +248,6 @@ serve(async (request) => {
     return reply(503, { ok: false, status: "retry_pending", idempotency_key: key,
       error: "central_confirmation_unavailable" });
   }
-});
+}
+
+if (import.meta.main) serve(handleScanRequest);
