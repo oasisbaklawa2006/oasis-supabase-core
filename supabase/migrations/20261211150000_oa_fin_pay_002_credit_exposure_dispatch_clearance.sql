@@ -803,6 +803,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,publi
 DECLARE v_carton public.b2b_dispatch_cartons%rowtype; v_cons public.b2b_dispatch_consignments%rowtype; v_order public.orders%rowtype;
   v_scan public.operational_scan_records%rowtype; v_invoice public.final_invoices%rowtype; v_dpl public.finance_dpl_receipts%rowtype;
   v_eway public.eway_bill_evidence%rowtype; v_clearance uuid; v_blockers jsonb:='[]'::jsonb;
+  v_locked_order_id uuid; v_locked_company_id uuid;
 BEGIN
   PERFORM public.assert_order_transition_role('gate_release');
   -- Revoked Gate staff must not release a carton, including idempotent release requests.
@@ -815,15 +816,26 @@ BEGIN
   IF NOT FOUND THEN RETURN jsonb_build_object('ok',false,'blockers',jsonb_build_array(jsonb_build_object('code','carton_not_found'))); END IF;
   SELECT * INTO v_cons FROM public.b2b_dispatch_consignments WHERE id=v_carton.consignment_id;
   SELECT * INTO v_order FROM public.orders WHERE id=v_cons.order_id;
-  IF NOT FOUND OR v_order.company_id IS NULL THEN RAISE EXCEPTION 'B2B_GATE_ORDER_SCOPE_REQUIRED' USING ERRCODE='55000'; END IF;
-  PERFORM public.lock_finance_dispatch_eligibility_v1(v_order.id);
-  PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_order.company_id);
+  IF NOT FOUND THEN RAISE EXCEPTION 'B2B_GATE_ORDER_SCOPE_REQUIRED' USING ERRCODE='55000'; END IF;
+  v_locked_order_id:=v_order.id; v_locked_company_id:=v_order.company_id;
+  PERFORM public.lock_finance_dispatch_eligibility_v1(v_locked_order_id);
+  IF v_locked_company_id IS NOT NULL THEN
+    PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_locked_company_id);
+  END IF;
   SELECT * INTO v_carton FROM public.b2b_dispatch_cartons WHERE id=p_carton_id FOR UPDATE;
   IF FOUND AND v_carton.consignment_id IS DISTINCT FROM v_cons.id THEN RAISE EXCEPTION 'B2B_GATE_ORDER_SCOPE_CHANGED' USING ERRCODE='40001'; END IF;
   IF NOT FOUND THEN RETURN jsonb_build_object('ok',false,'blockers',jsonb_build_array(jsonb_build_object('code','carton_not_found'))); END IF;
   SELECT * INTO v_cons FROM public.b2b_dispatch_consignments WHERE id=v_carton.consignment_id;
   SELECT * INTO v_order FROM public.orders WHERE id=v_cons.order_id;
+  IF NOT FOUND OR v_order.id IS DISTINCT FROM v_locked_order_id OR v_order.company_id IS DISTINCT FROM v_locked_company_id THEN
+    RAISE EXCEPTION 'B2B_GATE_ORDER_SCOPE_CHANGED' USING ERRCODE='40001';
+  END IF;
   IF v_carton.status='handed_over' THEN RETURN jsonb_build_object('ok',true,'carton_id',p_carton_id,'already_released',true); END IF;
+  -- Preserve the canonical denial response and evidence diagnostics even for
+  -- historical unbound orders, but never allow a fresh handover without scope.
+  IF v_locked_company_id IS NULL THEN
+    v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','finance_company_scope_required'));
+  END IF;
 
   IF v_carton.status NOT IN('ready_to_load','loaded') THEN
     v_blockers:=v_blockers||jsonb_build_array(jsonb_build_object('code','carton_not_ready_for_gate','status',v_carton.status));
