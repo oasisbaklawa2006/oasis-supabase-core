@@ -61,7 +61,7 @@ SELECT ok(pg_get_functiondef('public.set_final_invoice_due_date_v1(uuid,date,tex
 SELECT is(public.credit_coverage_expiry_internal_v1(100,ARRAY[50,50]::numeric[],ARRAY[NULL,'2027-01-01T00:00:00Z'::timestamptz]),'2027-01-01T00:00:00Z'::timestamptz,'mixed approvals expire when needed finite credit expires');
 SELECT is(public.credit_coverage_expiry_internal_v1(50,ARRAY[50,50]::numeric[],ARRAY[NULL,'2027-01-01T00:00:00Z'::timestamptz]),NULL::timestamptz,'indefinite credit alone covers the reservation');
 SELECT is(public.credit_coverage_expiry_internal_v1(100,ARRAY[50,50,50]::numeric[],ARRAY['2027-01-01T00:00:00Z'::timestamptz,'2027-02-01T00:00:00Z'::timestamptz,'2027-03-01T00:00:00Z'::timestamptz]),'2027-02-01T00:00:00Z'::timestamptz,'only the needed approvals determine expiry');
-SELECT throws_ok($SELECT public.credit_coverage_expiry_internal_v1(101,ARRAY[100]::numeric[],ARRAY[NULL]::timestamptz[])$,'22023','CREDIT_COVERAGE_EXPIRY_INPUT_INVALID','insufficient approved amounts denied');
+SELECT throws_ok($$SELECT public.credit_coverage_expiry_internal_v1(101,ARRAY[100]::numeric[],ARRAY[NULL]::timestamptz[])$$,'22023','CREDIT_COVERAGE_EXPIRY_INPUT_INVALID','insufficient approved amounts denied');
 SELECT ok(NOT has_function_privilege('authenticated','public.credit_coverage_expiry_internal_v1(bigint,numeric[],timestamptz[])','EXECUTE'),'expiry calculator is internal');
 SELECT ok(pg_get_functiondef('public.credit_exposure_company_v1(uuid)'::regprocedure) LIKE '%NOT public.credit_invoice_counts_as_utilized_v1(x.order_id)%','utilized receivable not double counted as reservation');
 SELECT * FROM finish();
