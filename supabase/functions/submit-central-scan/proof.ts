@@ -44,3 +44,15 @@ export function isCanonicalReceipt(value: unknown): value is string {
     Array.from(value).length <= 255 && value === value.trim() &&
     !/^(?:dry[\s_-]*run|(?:mock|fake|synthetic|test[\s_-]*receipt|preview|central-\d+)(?:[\s_-]|$))/i.test(value);
 }
+
+/** Deterministic JSON bytes for equal JSON objects, including reordered nested fields.
+ * Arrays retain their order. This is a versioned local encoding, not RFC 8785.
+ */
+export function canonicalIngestBody(key: string, payload: Record<string, unknown>): string {
+  return JSON.stringify({ idempotency_key: key, payload }, (_name: string, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    const fields = Object.entries(value);
+    fields.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+    return Object.fromEntries(fields);
+  });
+}

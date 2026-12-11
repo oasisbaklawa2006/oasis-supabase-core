@@ -1,5 +1,5 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { instantMicros, isCanonicalReceipt } from "./proof.ts";
+import { canonicalIngestBody, instantMicros, isCanonicalReceipt } from "./proof.ts";
 
 Deno.test("equivalent timestamp encodings preserve the same microsecond instant", () => {
   const original = BigInt(Date.UTC(2026, 11, 11, 19, 0, 0)) * 1000n + 123456n;
@@ -40,4 +40,11 @@ Deno.test("bounded ISO parsing rejects adversarial and noncanonical timestamp in
   assertEquals(instantMicros("1969-12-31T23:59:59.999999Z"), -1n);
   assertEquals(instantMicros("2026-12-11T13:30:00.1-05:30"),
     instantMicros("2026-12-11T19:00:00.100000Z"));
+});
+
+Deno.test("canonical ingest bytes are stable for reordered JSON object fields", () => {
+  const first = canonicalIngestBody("key", { z: 1, a: { y: true, x: [2, 1] } });
+  const replay = canonicalIngestBody("key", { a: { x: [2, 1], y: true }, z: 1 });
+  assertEquals(first, '{"idempotency_key":"key","payload":{"a":{"x":[2,1],"y":true},"z":1}}');
+  assertEquals(replay, first);
 });

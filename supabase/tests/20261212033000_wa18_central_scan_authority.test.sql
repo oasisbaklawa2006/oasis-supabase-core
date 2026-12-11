@@ -1,7 +1,8 @@
 -- Contract test for 20261212033000_wa18_central_scan_authority.sql
 -- WA-18 server-only security and reconciliation contract tests.
 BEGIN;
-SELECT plan(71);
+SELECT plan(72);
+SELECT has_index('public','ols_central_scan_submissions','ols_central_scan_submissions_casefold_idx','legacy alias lookup is indexed');
 SELECT ok(to_regprocedure('public.trace_scan_claim_v1(uuid,uuid,text,jsonb,uuid)') IS NOT NULL,'trace_scan_claim_v1 exists');
 SELECT ok(to_regprocedure('public.trace_scan_confirm_v1(uuid,uuid,text,text,timestamp with time zone)') IS NOT NULL,'trace_scan_confirm_v1 exists');
 SELECT ok(to_regprocedure('public.trace_scan_readback_v1(uuid,uuid,text)') IS NOT NULL,'trace_scan_readback_v1 exists');

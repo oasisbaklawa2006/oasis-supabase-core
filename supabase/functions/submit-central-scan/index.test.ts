@@ -25,11 +25,12 @@ async function sign(raw: string): Promise<string> {
 }
 type Fault = "valid" | "missing" | "tampered" | "key" | "reference" | "timestamp" | "timeout" | "unsigned-ingest"
   | "ingest-timeout" | "duplicate-409" | "wrong-ingest-binding" | "missing-ingest-binding"
+  | "ingest-body-error" | "body-error-wrong-binding" | "ingest-invalid-json" | "ingest-invalid-utf8" | "ingest-oversized" | "claim-key-mismatch"
   | "readback-valid" | "readback-retired" | "readback-changed" | "readback-pending" | "readback-only";
 
-const successes: Fault[] = ["valid", "ingest-timeout", "duplicate-409", "readback-valid", "readback-only"];
+const successes: Fault[] = ["valid", "ingest-timeout", "duplicate-409", "readback-valid", "readback-only", "ingest-body-error"];
 const explicit: Fault[] = ["readback-valid", "readback-retired", "readback-changed", "readback-pending"];
-const unknownIngest: Fault[] = ["ingest-timeout", "duplicate-409", "wrong-ingest-binding", "missing-ingest-binding"];
+const unknownIngest: Fault[] = ["ingest-timeout", "duplicate-409", "wrong-ingest-binding", "missing-ingest-binding", "ingest-body-error", "body-error-wrong-binding"];
 async function runScenario(fault: Fault) {
   const saved = new Map(Object.keys(env).map(name => [name, Deno.env.get(name)]));
   const originalFetch = globalThis.fetch;
@@ -51,7 +52,7 @@ async function runScenario(fault: Fault) {
           assertEquals((args.p_payload as { order_id: string }).order_id, order);
           assertEquals(args.p_operator_id, operator);
           assertEquals(args.p_session_id, session);
-          return Promise.resolve({ data: { status: "ready_to_submit", readback_state: "unverified", duplicate: fault === "readback-only" || unknownIngest.includes(fault) }, error: null });
+          return Promise.resolve({ data: { status: "ready_to_submit", readback_state: "unverified", idempotency_key: fault === "claim-key-mismatch" ? "wrong-key" : key, duplicate: fault === "readback-only" || unknownIngest.includes(fault) }, error: null });
         }
         if (name === "trace_scan_readback_v1") {
           reads++;
@@ -92,13 +93,28 @@ async function runScenario(fault: Fault) {
       const expectedSignature = await sign(ingest ? requestBody : "POST\n/readback\n" + requestBody);
       assertEquals(new Headers(init?.headers).get("x-oasis-signature"), expectedSignature);
       if (ingest && fault === "ingest-timeout") throw new DOMException("fixture timeout", "TimeoutError");
+      if (ingest && (fault === "ingest-body-error" || fault === "body-error-wrong-binding")) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) { controller.enqueue(new TextEncoder().encode("{")); },
+          pull(controller) { controller.error(new Error("fixture response interrupted after headers")); },
+        });
+        return new Response(stream, { status: 200 });
+      }
       if (ingest && unknownIngest.includes(fault)) return new Response("duplicate", { status: 409 });
+      if (ingest && fault === "ingest-invalid-json") {
+        const malformed = "not-json";
+        return new Response(malformed, { headers: { "x-central-signature": await sign(malformed) } });
+      }
+      if (ingest && fault === "ingest-invalid-utf8") {
+        return new Response(new Uint8Array([0xff]), { headers: { "x-central-signature": await sign("\uFFFD") } });
+      }
+      if (ingest && fault === "ingest-oversized") return new Response("x".repeat(65537));
       if (!ingest && fault === "timeout") throw new DOMException("fixture timeout", "TimeoutError");
       const response: typeof receipt & { ingest_sha256?: string } = { ...receipt };
       if (!ingest) {
         if (unknownIngest.includes(fault) || fault === "readback-only") {
           const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ingestBody));
-          if (fault !== "missing-ingest-binding") response.ingest_sha256 = fault === "wrong-ingest-binding" ? "0".repeat(64)
+          if (fault !== "missing-ingest-binding") response.ingest_sha256 = fault === "wrong-ingest-binding" || fault === "body-error-wrong-binding" ? "0".repeat(64)
             : Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
         }
         if (fault === "key") response.idempotency_key = "another-key";
@@ -122,12 +138,14 @@ async function runScenario(fault: Fault) {
     assertEquals(claims, explicitRead ? 0 : 1);
     assertEquals(response.status, success ? 200 : fault === "readback-retired" ? 403 : fault === "readback-pending" ? 202 : 503);
     const body = await response.json();
-    if (fault !== "readback-retired") assertEquals(body.ok, success);
+    if (fault !== "readback-retired" && fault !== "claim-key-mismatch") assertEquals(body.ok, success);
     assertEquals(confirms, success && !explicitRead ? 1 : 0);
-    assertEquals(calls, fault === "readback-pending" ? 0 : explicitRead || fault === "readback-only" || fault === "unsigned-ingest" ? 1 : 2);
+    const noProvider = fault === "readback-pending" || fault === "claim-key-mismatch";
+    const singleProvider = explicitRead || ["readback-only", "unsigned-ingest", "ingest-invalid-json", "ingest-invalid-utf8", "ingest-oversized"].includes(fault);
+    assertEquals(calls, noProvider ? 0 : singleProvider ? 1 : 2);
     if (explicitRead) assertEquals(reads, fault === "readback-pending" ? 1 : 2);
     if (success) assertEquals(body.readback_state, "confirmed");
-    else if (fault !== "readback-retired") assertEquals(body.status, "retry_pending");
+    else if (fault !== "readback-retired" && fault !== "claim-key-mismatch") assertEquals(body.status, "retry_pending");
   } finally {
     globalThis.fetch = originalFetch;
     for (const [name, value] of saved) {
@@ -138,6 +156,7 @@ async function runScenario(fault: Fault) {
 }
 for (const fault of ["valid", "missing", "tampered", "key", "reference", "timestamp", "timeout", "unsigned-ingest",
   "ingest-timeout", "duplicate-409", "wrong-ingest-binding", "missing-ingest-binding",
-  "readback-valid", "readback-retired", "readback-changed", "readback-pending", "readback-only"] as const) {
+  "readback-valid", "readback-retired", "readback-changed", "readback-pending", "readback-only",
+  "ingest-body-error", "body-error-wrong-binding", "ingest-invalid-json", "ingest-invalid-utf8", "ingest-oversized", "claim-key-mismatch"] as const) {
   Deno.test("WA-18 signed HTTP-to-confirm boundary: " + fault, () => runScenario(fault));
 }

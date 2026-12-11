@@ -42,6 +42,10 @@ ALTER TABLE public.ols_central_scan_submissions
     )
   ) NOT VALID;
 
+-- Legacy alias detection must not scan the entire ledger on every claim.
+CREATE INDEX IF NOT EXISTS ols_central_scan_submissions_casefold_idx
+  ON public.ols_central_scan_submissions (lower(idempotency_key COLLATE "C"));
+
 -- Keep ledger role grants deliberately narrow.
 ALTER TABLE public.ols_central_scan_submissions ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.ols_central_scan_submissions FROM PUBLIC, anon, authenticated;
