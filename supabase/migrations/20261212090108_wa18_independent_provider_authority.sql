@@ -18,8 +18,8 @@ CREATE UNIQUE INDEX wa18_provider_receipt_links_casefold_v1
 -- Nonunique: preserved historical aliases must not prevent forward replay.
 CREATE INDEX wa18_provider_operational_key_casefold_v1
   ON public.operational_scan_records (lower(idempotency_key COLLATE "C"));
-CREATE INDEX wa18_provider_claim_key_casefold_v1
-  ON public.ols_central_scan_submissions (lower(idempotency_key COLLATE "C"));
+-- Claim-key lookup reuses ols_central_scan_submissions_casefold_idx (20261212033000);
+-- a second identical index would add write cost without improving lookups.
 ALTER TABLE public.wa18_provider_receipt_links ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.wa18_provider_receipt_links FROM PUBLIC,anon,authenticated,service_role;
 

@@ -162,7 +162,7 @@ INSERT INTO public.ols_scan_history(id,scan_value,scan_context,user_id,result,me
  pg_temp.wa18_actor(a),'green',jsonb_build_object('central_idempotency_key',pg_temp.wa18_key(n,t),'central_payload',pg_temp.wa18_payload(n,t))
  FROM (VALUES (2,'carton',5),(4,'carton',6),(5,'carton',7),(7,'carton',6),(6,'dispatch_gate',1),(8,'dispatch_gate',8)) s(n,t,a);
 SELECT ok(EXISTS(SELECT 1 FROM pg_index WHERE indexrelid='public.wa18_provider_operational_key_casefold_v1'::regclass AND NOT indisunique AND indisvalid),'normalized evidence lookup index preserves aliases');
-SELECT ok(EXISTS(SELECT 1 FROM pg_index WHERE indexrelid='public.wa18_provider_claim_key_casefold_v1'::regclass AND NOT indisunique AND indisvalid),'normalized claim lookup index preserves aliases');
+SELECT ok(EXISTS(SELECT 1 FROM pg_index WHERE indexrelid='public.ols_central_scan_submissions_casefold_idx'::regclass AND NOT indisunique AND indisvalid),'normalized claim lookup index preserves aliases');
 SET LOCAL ROLE service_role;
 SELECT is(pg_temp.wa18_claim(2,'carton',5)->>'ingest_allowed','true','profile-only Dispatch claim eligible');
 SELECT is(pg_temp.wa18_provider_commit(2,'carton')->>'kind','committed','profile-only Dispatch provider allowed');

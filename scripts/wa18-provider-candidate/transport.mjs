@@ -60,7 +60,8 @@ async function boundedBody(request) {
       if (done) break;
       total += value.byteLength;
       if (total > MAX_BODY) {
-        await reader.cancel().catch(() => undefined);
+        // Do not await cancellation: a stalled cancel must not block the 413 response.
+        reader.cancel().catch(() => undefined);
         return null;
       }
       chunks.push(Buffer.from(value));
