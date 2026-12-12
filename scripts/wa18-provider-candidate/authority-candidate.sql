@@ -213,7 +213,7 @@ BEGIN
     RAISE EXCEPTION 'WA18_PROVIDER_COMMITTED_EVIDENCE_UNREADABLE' USING ERRCODE='55000';
   END IF;
   RETURN v_receipt;
-END $;
+END $$;
 ALTER FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text,text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text,text) TO service_role;
