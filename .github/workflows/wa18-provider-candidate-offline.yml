@@ -79,3 +79,25 @@ jobs:
           test "$(fixture_query 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(7)')" = 1
           test "$(fixture_query 'SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key=fixture.key(7)')" = 1
           echo WA18_PROVIDER_FIXTURE_CONCURRENT_REPLAY_PASS
+          # A concurrent legacy alias must not race ahead of the provider's
+          # immutable receipt. Wait for the holder's confirmed lock state.
+          fixture_query 'BEGIN; SET LOCAL ROLE service_role; SELECT fixture.commit(8); SELECT pg_sleep(5); COMMIT;' > "$RUNNER_TEMP/wa18-holder" &
+          holder=$!
+          holder_ready=false
+          for attempt in $(seq 1 30); do
+            if test "$(fixture_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND wait_event='PgSleep' AND query LIKE '%fixture.commit(8)%')")" = t; then
+              holder_ready=true
+              break
+            fi
+            sleep 0.1
+          done
+          test "$holder_ready" = true
+          if fixture_query "SET ROLE service_role; INSERT INTO public.operational_scan_records(id,entity_type,order_id,idempotency_key,scan_source) VALUES(gen_random_uuid(),'order',fixture.order_id(8),upper(fixture.key(8)),'legacy');" > "$RUNNER_TEMP/wa18-legacy" 2>&1; then
+            echo "Concurrent legacy alias was incorrectly accepted" >&2
+            exit 1
+          fi
+          wait "$holder"
+          grep -Fq 'WA18_PROVIDER_KEY_ALREADY_COMMITTED' "$RUNNER_TEMP/wa18-legacy"
+          test "$(fixture_query 'SELECT count(*) FROM public.operational_scan_records WHERE lower(idempotency_key)=lower(fixture.key(8))')" = 1
+          test "$(fixture_query 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(8)')" = 1
+          echo WA18_PROVIDER_FIXTURE_LEGACY_COLLISION_PASS
