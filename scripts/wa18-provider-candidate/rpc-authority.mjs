@@ -20,14 +20,14 @@ export function createWa18RpcAuthority(client) {
     async commit({ key, payload, ingestDigest, rawBody }) {
       if (typeof rawBody !== "string" || typeof ingestDigest !== "string") return unavailable();
       try {
-        return outcome(await client.rpc("wa18_provider_commit_candidate", {
+        return outcome(await client.rpc("wa18_provider_commit_v1", {
           p_key: key, p_payload: payload, p_ingest_sha256: ingestDigest, p_raw: rawBody,
         }));
       } catch { return unavailable(); }
     },
     async readback(key) {
       try {
-        return outcome(await client.rpc("wa18_provider_readback_candidate", { p_key: key }));
+        return outcome(await client.rpc("wa18_provider_readback_v1", { p_key: key }));
       } catch { return unavailable(); }
     },
   };
