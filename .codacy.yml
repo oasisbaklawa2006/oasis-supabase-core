@@ -69,6 +69,9 @@ engines:
     # Exclude this exact file only from the incompatible dialect analyzer.
     exclude_paths:
       - 'scripts/genie-qa/forward_preservation.sql'
+      # WA-18 read-only PostgreSQL guard: T-SQL SET QUOTED_IDENTIFIER is inapplicable.
+      # Keep the SQL predicates and protected psql checks unchanged.
+      - 'scripts/genie-qa/wa18_held_db_guard.sql'
   eslint-8:
     # security-node detect-unhandled-async-errors is a verified false positive on this
     # worker: all async transport uses handleAsync (Promise.resolve + .catch tuple) or
