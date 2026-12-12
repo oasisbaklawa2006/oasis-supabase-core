@@ -77,7 +77,7 @@ GRANT EXECUTE ON FUNCTION public.wa18_provider_readback_candidate(text) TO servi
 -- This prototype uses short, conservative SHARE locks on role membership tables
 -- to exclude role-priority phantoms. Contention/lock-order review is mandatory
 -- before promotion. Other authority rows are locked individually.
-CREATE FUNCTION public.wa18_provider_commit_candidate(p_key text,p_payload jsonb,p_ingest_sha256 text)
+CREATE FUNCTION public.wa18_provider_commit_candidate(p_key text,p_payload jsonb,p_ingest_sha256 text,p_raw text)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
   c public.ols_central_scan_submissions%ROWTYPE;
@@ -97,7 +97,10 @@ BEGIN
   IF p_key IS NULL OR length(p_key) NOT BETWEEN 8 AND 512
      OR p_ingest_sha256 IS NULL OR length(p_ingest_sha256)<>64
      OR p_ingest_sha256 !~ '^[0-9a-f]{64}$'
-     OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object' THEN
+     OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
+     OR p_raw IS NULL OR octet_length(p_raw)>65536
+     OR encode(extensions.digest(convert_to(p_raw,'UTF8'),'sha256'),'hex') IS DISTINCT FROM p_ingest_sha256
+     OR p_raw::jsonb IS DISTINCT FROM jsonb_build_object('idempotency_key',p_key,'payload',p_payload) THEN
     RAISE EXCEPTION 'WA18_PROVIDER_INVALID_ENVELOPE' USING ERRCODE='22023';
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('wa18:'||p_key,0));
@@ -205,9 +208,13 @@ BEGIN
     'scan_history_id',c.scan_history_id,'original_scan_source',p_payload->>'scan_source'));
   INSERT INTO public.wa18_provider_receipt_links(idempotency_key,evidence_id,ingest_sha256)
     VALUES(p_key,v_id,p_ingest_sha256);
-  RETURN public.wa18_provider_readback_candidate(p_key);
-END $$;
-ALTER FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text) TO service_role;
+  v_receipt := public.wa18_provider_readback_candidate(p_key);
+  IF v_receipt->>'kind' IS DISTINCT FROM 'committed' THEN
+    RAISE EXCEPTION 'WA18_PROVIDER_COMMITTED_EVIDENCE_UNREADABLE' USING ERRCODE='55000';
+  END IF;
+  RETURN v_receipt;
+END $;
+ALTER FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text,text) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text,text) TO service_role;
 COMMIT;
