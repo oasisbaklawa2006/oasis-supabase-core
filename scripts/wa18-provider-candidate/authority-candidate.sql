@@ -11,6 +11,8 @@ CREATE TABLE public.wa18_provider_receipt_links (
   evidence_id uuid NOT NULL UNIQUE REFERENCES public.operational_scan_records(id) ON DELETE RESTRICT,
   ingest_sha256 text NOT NULL CHECK (length(ingest_sha256)=64 AND ingest_sha256 ~ '^[0-9a-f]{64}$')
 );
+CREATE UNIQUE INDEX wa18_provider_receipt_links_casefold_candidate
+  ON public.wa18_provider_receipt_links (lower(idempotency_key COLLATE "C"));
 ALTER TABLE public.wa18_provider_receipt_links ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.wa18_provider_receipt_links FROM PUBLIC,anon,authenticated,service_role;
 
@@ -22,7 +24,7 @@ BEGIN
   IF TG_OP = 'INSERT' THEN
     IF (NEW.scan_source = 'WA18_CENTRAL_PROVIDER_V1'
         OR NEW.metadata->>'authority' = 'WA18_CENTRAL_PROVIDER_V1')
-       AND (current_user <> 'postgres'
+       AND (current_user <> 'ob_wa18_provider_writer_candidate'
          OR NEW.scan_source IS DISTINCT FROM 'WA18_CENTRAL_PROVIDER_V1'
          OR NEW.metadata->>'authority' IS DISTINCT FROM 'WA18_CENTRAL_PROVIDER_V1'
          OR NEW.entity_type IS DISTINCT FROM 'order'
@@ -54,6 +56,65 @@ REVOKE ALL ON FUNCTION public.wa18_provider_guard_link_candidate() FROM PUBLIC,a
 CREATE TRIGGER wa18_provider_guard_link_candidate
   BEFORE UPDATE OR DELETE OR TRUNCATE ON public.wa18_provider_receipt_links
   FOR EACH STATEMENT EXECUTE FUNCTION public.wa18_provider_guard_link_candidate();
+
+
+-- Separate NOLOGIN insert-only capability, modeled on the existing B2B writer.
+-- This role is never granted to an API caller.
+CREATE ROLE ob_wa18_provider_writer_candidate NOLOGIN NOINHERIT;
+GRANT USAGE ON SCHEMA public TO ob_wa18_provider_writer_candidate;
+GRANT INSERT ON TABLE public.operational_scan_records TO ob_wa18_provider_writer_candidate;
+CREATE POLICY wa18_provider_writer_candidate_insert
+  ON public.operational_scan_records FOR INSERT TO ob_wa18_provider_writer_candidate
+  WITH CHECK (scan_source='WA18_CENTRAL_PROVIDER_V1'
+    AND metadata->>'authority'='WA18_CENTRAL_PROVIDER_V1'
+    AND entity_type='order' AND entity_id=order_id
+    AND scan_type IN ('dispatch_gate','carton'));
+
+CREATE FUNCTION public.wa18_provider_insert_candidate(
+  p_actor uuid,p_actor_role text,p_key text,p_payload jsonb,p_history uuid,p_order uuid
+) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE v_id uuid := gen_random_uuid();
+BEGIN
+  INSERT INTO public.operational_scan_records(id,scan_type,verification_type,entity_type,entity_id,order_id,
+    barcode_value,expected_barcode,verification_status,scan_source,actor_id,actor_role,correlation_id,idempotency_key,metadata)
+  VALUES(v_id,p_payload->>'scan_type',p_payload->>'verification_type','order',p_order,p_order,
+    p_payload->>'barcode_value',p_payload->>'expected_barcode','verified','WA18_CENTRAL_PROVIDER_V1',
+    p_actor,p_actor_role,'wa18-provider:'||p_key,p_key,jsonb_build_object('authority','WA18_CENTRAL_PROVIDER_V1',
+    'scan_history_id',p_history,'original_scan_source',p_payload->>'scan_source'));
+  RETURN v_id;
+END $$;
+REVOKE ALL ON FUNCTION public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid)
+  FROM PUBLIC,anon,authenticated,service_role;
+GRANT CREATE ON SCHEMA public TO ob_wa18_provider_writer_candidate;
+GRANT ob_wa18_provider_writer_candidate TO postgres WITH SET TRUE, INHERIT FALSE;
+ALTER FUNCTION public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid)
+  OWNER TO ob_wa18_provider_writer_candidate;
+SET ROLE ob_wa18_provider_writer_candidate;
+GRANT EXECUTE ON FUNCTION public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid) TO postgres;
+RESET ROLE;
+REVOKE ob_wa18_provider_writer_candidate FROM postgres;
+REVOKE CREATE ON SCHEMA public FROM ob_wa18_provider_writer_candidate;
+
+-- Serialize only the WA-18 key namespace across provider and legacy inserts.
+-- Legacy records are not rewritten or adopted. Once a provider link exists,
+-- another row with the same case-folded identity cannot be inserted.
+CREATE FUNCTION public.wa18_provider_guard_key_candidate() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+  IF lower(NEW.idempotency_key COLLATE "C") LIKE 'barcode_app|dispatch_gate|%'
+     OR lower(NEW.idempotency_key COLLATE "C") LIKE 'barcode_app|carton|%' THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('wa18-provider-key:'||lower(NEW.idempotency_key COLLATE "C"),0));
+    IF EXISTS (SELECT 1 FROM public.wa18_provider_receipt_links l
+       WHERE lower(l.idempotency_key COLLATE "C")=lower(NEW.idempotency_key COLLATE "C")) THEN
+      RAISE EXCEPTION 'WA18_PROVIDER_KEY_ALREADY_COMMITTED' USING ERRCODE='23505';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+ALTER FUNCTION public.wa18_provider_guard_key_candidate() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.wa18_provider_guard_key_candidate() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER wa18_provider_guard_key_candidate BEFORE INSERT ON public.operational_scan_records
+  FOR EACH ROW EXECUTE FUNCTION public.wa18_provider_guard_key_candidate();
 
 -- Return exclusively from actual persisted evidence, never the transport claim.
 CREATE FUNCTION public.wa18_provider_readback_candidate(p_key text) RETURNS jsonb
@@ -167,6 +228,8 @@ BEGIN
     RAISE EXCEPTION 'WA18_PROVIDER_HISTORY_DENIED' USING ERRCODE='42501';
   END IF;
 
+  -- Serialize with any legacy insert in this case-folded key namespace.
+  PERFORM pg_advisory_xact_lock(hashtextextended('wa18-provider-key:'||lower(p_key COLLATE "C"),0));
   -- Existing committed evidence is not rewritten on retries. A missing link is
   -- never reconstructed from a previously submitted Core claim.
   v_receipt := public.wa18_provider_readback_candidate(p_key);
@@ -199,13 +262,7 @@ BEGIN
     OR (v_type='dispatch_gate' AND o.status<>'cleared_for_dispatch') THEN
     RAISE EXCEPTION 'WA18_PROVIDER_ORDER_NOT_ELIGIBLE' USING ERRCODE='55000';
   END IF;
-  v_id := gen_random_uuid();
-  INSERT INTO public.operational_scan_records(id,scan_type,verification_type,entity_type,entity_id,order_id,
-    barcode_value,expected_barcode,verification_status,scan_source,actor_id,actor_role,correlation_id,idempotency_key,metadata)
-  VALUES(v_id,v_type,p_payload->>'verification_type','order',o.id,o.id,
-    p_payload->>'barcode_value',p_payload->>'expected_barcode','verified','WA18_CENTRAL_PROVIDER_V1',
-    c.created_by,v_role,'wa18-provider:'||p_key,p_key,jsonb_build_object('authority','WA18_CENTRAL_PROVIDER_V1',
-    'scan_history_id',c.scan_history_id,'original_scan_source',p_payload->>'scan_source'));
+  v_id := public.wa18_provider_insert_candidate(c.created_by,v_role,p_key,p_payload,c.scan_history_id,o.id);
   INSERT INTO public.wa18_provider_receipt_links(idempotency_key,evidence_id,ingest_sha256)
     VALUES(p_key,v_id,p_ingest_sha256);
   v_receipt := public.wa18_provider_readback_candidate(p_key);
