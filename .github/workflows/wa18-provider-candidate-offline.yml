@@ -7,6 +7,7 @@ on:
       - 'supabase/tests/20261212090108_wa18_independent_provider_authority.test.sql'
       - 'scripts/tests/wa18-provider-candidate.test.mjs'
       - 'scripts/tests/wa18-provider-*.sql'
+      - 'scripts/tests/wa18-provider-canonical-race.sh'
       - '.github/workflows/wa18-provider-candidate-offline.yml'
 permissions:
   contents: read
@@ -121,3 +122,15 @@ jobs:
           test "$(fixture_query 'SELECT count(*) FROM public.operational_scan_records WHERE lower(idempotency_key)=lower(fixture.key(8))')" = 1
           test "$(fixture_query 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(8)')" = 1
           echo WA18_PROVIDER_FIXTURE_LEGACY_COLLISION_PASS
+  canonical-provider-race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: 2.110.0
+      - name: Real canonical local database concurrent provider acceptance
+        run: bash scripts/tests/wa18-provider-canonical-race.sh
