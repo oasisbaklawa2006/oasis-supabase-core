@@ -109,3 +109,8 @@ verify_jwt = true
 # The provider callback authenticates using the signed Easebuzz response.
 [functions.payment-provider-create-session]
 verify_jwt = false
+
+# WA-18 candidate: authenticated Edge gateway; Core service role only for ledger.
+# No deployment authorized by this config entry.
+[functions.submit-central-scan]
+verify_jwt = true

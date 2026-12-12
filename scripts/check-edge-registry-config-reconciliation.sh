@@ -35,6 +35,7 @@ expected=(
   retail-checkout
   razorpay-webhook
   payment-provider-create-session
+  submit-central-scan
   generate-bi-monthly-ledger
   generate-rescue-ledger
 )
@@ -71,6 +72,11 @@ for fn in retail-checkout razorpay-webhook; do
   grep -A1 -Fx "[functions.${fn}]" "$config" | grep -Fxq 'verify_jwt = false' || { echo "EDGE REGISTRY CONFIG VIOLATION: ${fn} must use its own credential (verify_jwt = false)" >&2; exit 1; }
   [[ -f "supabase/functions/${fn}/index.ts" ]] || { echo "EDGE REGISTRY CONFIG VIOLATION: ${fn} source missing" >&2; exit 1; }
 done
+
+# WA-18: candidate source is JWT-gated and not yet an approved replacement for live v4.
+grep -A1 -Fx '[functions.submit-central-scan]' "$config" | grep -Fxq 'verify_jwt = true' || { echo 'EDGE REGISTRY CONFIG VIOLATION: WA-18 must verify JWT' >&2; exit 1; }
+[[ -f 'supabase/functions/submit-central-scan/index.ts' ]] || { echo 'EDGE REGISTRY CONFIG VIOLATION: WA-18 source missing' >&2; exit 1; }
+grep -Fxq 'submit-central-scan,4,true,authenticated-api,platform-jwt-plus-ownership,missing-canonical-capture,audit-and-capture,pending' "$registry" || { echo 'EDGE REGISTRY CONFIG VIOLATION: WA-18 legacy live source inventory changed prematurely' >&2; exit 1; }
 
 # QA payment candidate: buyer bearer and provider receipt are checked in the handler.
 grep -A1 -Fx '[functions.payment-provider-create-session]' "$config" | grep -Fxq 'verify_jwt = false' || { echo 'EDGE REGISTRY CONFIG VIOLATION: QA payment custom-auth mode mismatch' >&2; exit 1; }
