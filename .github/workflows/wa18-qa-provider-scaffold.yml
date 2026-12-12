@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'services/wa18-qa-provider/**'
+      - 'scripts/wa18-provider-candidate/**'
+      - 'scripts/tests/wa18-provider-candidate.test.mjs'
       - '.github/workflows/wa18-qa-provider-scaffold.yml'
 permissions:
   contents: read
