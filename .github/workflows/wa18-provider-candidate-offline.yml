@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'scripts/wa18-provider-candidate/**'
+      - 'supabase/migrations/20261212090108_wa18_independent_provider_authority.sql'
+      - 'supabase/tests/20261212090108_wa18_independent_provider_authority.test.sql'
       - 'scripts/tests/wa18-provider-candidate.test.mjs'
       - 'scripts/tests/wa18-provider-*.sql'
       - '.github/workflows/wa18-provider-candidate-offline.yml'
@@ -42,7 +44,7 @@ jobs:
             -e POSTGRES_DB=wa18_provider_fixture \
             -e POSTGRES_HOST_AUTH_METHOD=trust \
             --mount "type=bind,src=$PWD/scripts/tests/wa18-provider-fixture.sql,dst=/docker-entrypoint-initdb.d/01-fixture.sql,readonly" \
-            --mount "type=bind,src=$PWD/scripts/wa18-provider-candidate/authority-candidate.sql,dst=/docker-entrypoint-initdb.d/02-authority.sql,readonly" \
+            --mount "type=bind,src=$PWD/supabase/migrations/20261212090108_wa18_independent_provider_authority.sql,dst=/docker-entrypoint-initdb.d/02-authority.sql,readonly" \
             --mount "type=bind,src=$PWD/scripts/tests/wa18-provider-assertions.sql,dst=/docker-entrypoint-initdb.d/03-assertions.sql,readonly" \
             postgres:17
           test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
@@ -119,24 +121,3 @@ jobs:
           test "$(fixture_query 'SELECT count(*) FROM public.operational_scan_records WHERE lower(idempotency_key)=lower(fixture.key(8))')" = 1
           test "$(fixture_query 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(8)')" = 1
           echo WA18_PROVIDER_FIXTURE_LEGACY_COLLISION_PASS
-  migration-scaffold:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          persist-credentials: false
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: 2.110.0
-      - name: Generate canonical migration scaffold locally only
-        run: |
-          set -euo pipefail
-          supabase --version
-          supabase migration new --help
-          test "$(find supabase/migrations -maxdepth 1 -name '*.sql' -printf '%f\n' | LC_ALL=C sort | tail -1 | cut -d_ -f1)" = 20261212050100
-          supabase migration new wa18_independent_provider_authority
-          scaffold="$(find supabase/migrations -maxdepth 1 -name '*_wa18_independent_provider_authority.sql' -printf '%f\n')"
-          [[ "$scaffold" =~ ^[0-9]{14}_wa18_independent_provider_authority\.sql$ ]]
-          [[ "$scaffold" > 20261212050100 ]]
-          echo "WA18_GENERATED_MIGRATION=$scaffold"
