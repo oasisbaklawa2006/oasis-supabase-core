@@ -4,6 +4,7 @@ on:
     paths:
       - 'scripts/wa18-provider-candidate/**'
       - 'scripts/tests/wa18-provider-candidate.test.mjs'
+      - 'scripts/tests/wa18-provider-*.sql'
       - '.github/workflows/wa18-provider-candidate-offline.yml'
 permissions:
   contents: read
@@ -20,3 +21,48 @@ jobs:
           node --version
           node --check scripts/wa18-provider-candidate/transport.mjs
           node --test scripts/tests/wa18-provider-candidate.test.mjs
+  disposable-transaction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      fixture-db:
+        image: postgres:17
+        env:
+          POSTGRES_DB: wa18_provider_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wa18_provider_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Test disposable transaction and concurrent replay (fixture only)
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "55432"
+          PGUSER: postgres
+          PGDATABASE: wa18_provider_fixture
+          PGOPTIONS: "-c statement_timeout=30000 -c lock_timeout=10000"
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f scripts/tests/wa18-provider-fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/wa18-provider-candidate/authority-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 -f scripts/tests/wa18-provider-assertions.sql
+          # Two separate database clients race on the same key; compare actual durable receipt.
+          psql -X -qAt -v ON_ERROR_STOP=1 -c 'BEGIN; SET LOCAL ROLE service_role; SELECT fixture.commit(7); SELECT pg_sleep(1); COMMIT;' > "$RUNNER_TEMP/wa18-a" &
+          first=$!
+          psql -X -qAt -v ON_ERROR_STOP=1 -c 'SET ROLE service_role; SELECT fixture.commit(7);' > "$RUNNER_TEMP/wa18-b" &
+          second=$!
+          wait "$first"
+          wait "$second"
+          grep -m1 '^{' "$RUNNER_TEMP/wa18-a" > "$RUNNER_TEMP/wa18-receipt-a"
+          grep -m1 '^{' "$RUNNER_TEMP/wa18-b" > "$RUNNER_TEMP/wa18-receipt-b"
+          cmp "$RUNNER_TEMP/wa18-receipt-a" "$RUNNER_TEMP/wa18-receipt-b"
+          test "$(psql -X -qAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(7)")" = 1
+          test "$(psql -X -qAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key=fixture.key(7)")" = 1
+          echo WA18_PROVIDER_FIXTURE_CONCURRENT_REPLAY_PASS
