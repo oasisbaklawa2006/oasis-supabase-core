@@ -36,9 +36,8 @@ export async function handleScanRequest(request: Request, clientFactory = create
   if (!jwt) return reply(401, { error: "unauthenticated" });
 
   const endpoint = Deno.env.get("SUPABASE_URL");
-  const anon = Deno.env.get("SUPABASE_ANON_KEY");
   const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!endpoint || !anon || !service) return reply(503, { error: "backend_unconfigured" });
+  if (!endpoint || !service) return reply(503, { error: "backend_unconfigured" });
 
   const admin = clientFactory(endpoint, service, { auth: { persistSession: false } });
   const { data: auth, error: authError } = await admin.auth.getUser(jwt);
@@ -50,24 +49,8 @@ export async function handleScanRequest(request: Request, clientFactory = create
     return reply(401, { error: "invalid_session" });
   }
   const actor = auth.user.id, sessionId = verifiedClaims.session_id;
-  const scoped = clientFactory(endpoint, anon, {
-    auth: { persistSession: false },
-    global: { headers: { Authorization: "Bearer " + jwt } },
-  });
-  const { data: mayDispatch, error: roleError } = await scoped.rpc("trace_role_allowed_v1", {
-    p_action: "dispatch",
-  });
-  // Security operators have an explicit role outside the Trace dispatch action.
-  // Read authoritative DB-backed roles under the verified caller JWT; never
-  // accept user_metadata, request-body roles or unverified claim strings.
-  const { data: assignedRoles, error: rolesError } = await scoped.rpc("get_current_user_roles");
-  const securityAllowed = !rolesError && Array.isArray(assignedRoles) &&
-    assignedRoles.some((value: unknown) =>
-      typeof value === "string" && ["SECURITY", "GATE_SECURITY"].includes(value.toUpperCase()));
-  if (!(!roleError && mayDispatch === true) && !securityAllowed) {
-    if (roleError || rolesError) return reply(503, { error: "role_lookup_unavailable" });
-    return reply(403, { error: "forbidden" });
-  }
+  // Scan-specific active staff authorization is enforced inside every ledger RPC.
+  // Never widen gate_release by treating dispatch membership as Gate authority.
 
   let body: Obj;
   try {
@@ -118,14 +101,14 @@ export async function handleScanRequest(request: Request, clientFactory = create
     ? null : body.scan_history_id;
   if (historyId !== null && !validUuid(historyId)) return reply(400, { error: "invalid_request" });
 
-  const { data: claimed, error: claimError } = await admin.rpc("trace_scan_claim_v1", {
+  const { data: claimed, error: claimError } = await admin.rpc("trace_scan_claim_v2", {
     p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
     p_payload: payload, p_scan_history_id: historyId,
   });
-  if (claimError || !claimed || claimed.idempotency_key !== key) {
+  if (claimError || !claimed || claimed.idempotency_key !== key || typeof claimed.ingest_allowed !== "boolean") {
     const code = claimError?.code;
     return reply(code === "42501" ? 403 : code === "23505" ? 409 : code === "22023" ? 400 : 503,
-      { error: code === "42501" ? "forbidden" : code === "23505" ? "idempotency_conflict" : code === "22023" ? "invalid_request" : "ledger_claim_unavailable" });
+      { error: code === "42501" ? "forbidden" : code === "23505" ? "idempotency_conflict" : code === "22023" ? "invalid_request" : code === "55000" ? "order_not_eligible" : "ledger_claim_unavailable" });
   }
   if (!readbackUrl || !secret) {
     return reply(503, { error: "central_transport_unconfigured", status: "retry_pending", idempotency_key: key });
@@ -142,11 +125,12 @@ export async function handleScanRequest(request: Request, clientFactory = create
       // Serialize the canonical payload once. The provider persists the digest of
       // these exact bytes, independently of any later retry request.
       const raw = canonicalIngestBody(key, payload);
-      if (!ingestUrl && claimed.duplicate !== true) {
-        return reply(503, { error: "central_transport_unconfigured", status: "retry_pending", idempotency_key: key });
+      const canIngest = claimed.ingest_allowed === true && Boolean(ingestUrl);
+      if (!canIngest && claimed.duplicate !== true) {
+        return reply(503, { error: claimed.ingest_allowed === true ? "central_transport_unconfigured" : "order_not_eligible", status: "retry_pending", idempotency_key: key });
       }
       let initial: Obj | undefined;
-      if (ingestUrl) {
+      if (canIngest) {
         try { initial = await centralIngest(secret, key, raw); }
         catch (error) { if (!(error instanceof UncertainIngest)) throw error; }
       }
