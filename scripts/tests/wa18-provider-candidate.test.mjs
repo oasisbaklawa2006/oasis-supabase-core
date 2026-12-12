@@ -171,10 +171,17 @@ test("RPC authority forwards original raw bytes and uses independent readback RP
   ]);
 });
 test("RPC conflicts, authorization and unavailable database errors fail closed", async () => {
-  for (const [code, status] of [["23505",409],["42501",403],["55000",403],["40001",503],["40P01",503]]) {
+  for (const [code, status] of [["23505",409],["42501",403],["55000",403],["XX000",503],["40001",503],["40P01",503]]) {
     const authority = createWa18RpcAuthority({ async rpc() { return { error: { code } }; } });
     const response = await createWa18Provider({ origin, secret, authority })(request(ingestPath, raw));
     assert.equal(response.status, status);
     assert.equal(response.headers.has("x-central-signature"), false);
   }
+});
+
+test("shared SQL wire vector has exact fixed digest", () => {
+  const wire = "{\"idempotency_key\":\"barcode_app|dispatch_gate|CTN-SO-2099-999901|a8200000-0000-4000-8000-000000000001\",\"payload\":{\"barcode_value\":\"CTN-SO-2099-999901\",\"contract_version\":\"1.0\",\"entity_type\":\"order\",\"expected_barcode\":\"CTN-SO-2099-999901\",\"order_id\":\"a8200000-0000-4000-8000-000000000001\",\"order_number\":\"SO-2099-999901\",\"scan_source\":\"barcode_app_gate_scan\",\"scan_type\":\"dispatch_gate\",\"source_app\":\"barcode_app\",\"verification_status\":\"verified\",\"verification_type\":\"gate_check\"}}";
+  const parsed = JSON.parse(wire);
+  assert.equal(encode(parsed.idempotency_key, parsed.payload), wire);
+  assert.equal(digest(wire), "62a43574194f8b478227e5d921a83c517cfc58c5a196b15c9856395e4049bd27");
 });
