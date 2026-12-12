@@ -15,6 +15,11 @@ CREATE TABLE public.wa18_provider_receipt_links (
 );
 CREATE UNIQUE INDEX wa18_provider_receipt_links_casefold_v1
   ON public.wa18_provider_receipt_links (lower(idempotency_key COLLATE "C"));
+-- Nonunique: preserved historical aliases must not prevent forward replay.
+CREATE INDEX wa18_provider_operational_key_casefold_v1
+  ON public.operational_scan_records (lower(idempotency_key COLLATE "C"));
+CREATE INDEX wa18_provider_claim_key_casefold_v1
+  ON public.ols_central_scan_submissions (lower(idempotency_key COLLATE "C"));
 ALTER TABLE public.wa18_provider_receipt_links ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.wa18_provider_receipt_links FROM PUBLIC,anon,authenticated,service_role;
 
@@ -200,10 +205,14 @@ BEGIN
        'scan_type','verification_type','entity_type','barcode_value','expected_barcode','verification_status','scan_source'] <> '{}'::jsonb
      THEN RAISE EXCEPTION 'WA18_PROVIDER_INVALID_ENVELOPE' USING ERRCODE='22023'; END IF;
 
-  -- Lock stable authority inputs before the checks. Role membership inserts or
-  -- priority changes must not interleave with this candidate's eligibility read.
-  LOCK TABLE public.profiles,public.user_role_map,public.roles IN SHARE MODE;
+  -- Match staff provisioning's users-before-membership lock order. Lock the
+  -- actor first, so a provisioning transaction cannot hold the actor while
+  -- waiting for a membership-table lock held by this provider.
   PERFORM 1 FROM public.users WHERE id=c.created_by FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'WA18_PROVIDER_ACTOR_SESSION_DENIED' USING ERRCODE='42501';
+  END IF;
+  LOCK TABLE public.profiles,public.user_role_map,public.roles IN SHARE MODE;
   PERFORM 1 FROM auth.sessions WHERE id=c.operator_session_id AND user_id=c.created_by FOR SHARE;
   IF NOT FOUND OR NOT coalesce(public.trace_scan_session_active_v1(c.created_by,c.operator_session_id),false)
     OR NOT EXISTS (SELECT 1 FROM auth.sessions WHERE id=c.operator_session_id AND user_id=c.created_by
