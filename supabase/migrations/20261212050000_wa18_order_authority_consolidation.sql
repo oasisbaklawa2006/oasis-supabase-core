@@ -44,8 +44,9 @@ GRANT EXECUTE ON FUNCTION public.trace_scan_history_id_v1(text) TO service_role;
 CREATE FUNCTION public.trace_scan_assert_history_v1(
   p_actor uuid,p_key text,p_payload jsonb,p_history_id uuid
 ) RETURNS void LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $$
-DECLARE v_history public.ols_scan_history%ROWTYPE;
-DECLARE v_payload jsonb;
+DECLARE
+  v_history public.ols_scan_history%ROWTYPE;
+  v_payload jsonb;
 BEGIN
   IF current_user <> 'service_role' OR p_history_id IS NULL
      OR p_history_id IS DISTINCT FROM public.trace_scan_history_id_v1(p_key) THEN
@@ -58,8 +59,8 @@ BEGIN
   END IF;
   IF v_history.id IS NULL OR v_history.user_id IS DISTINCT FROM p_actor
      OR v_history.scan_value IS DISTINCT FROM p_payload->>'barcode_value'
-     OR v_history.scan_context IS DISTINCT FROM CASE p_payload->>'scan_type'
-       WHEN 'dispatch_gate' THEN 'gate_ctn_so' ELSE 'carton_identity' END
+     OR v_history.scan_context IS DISTINCT FROM (CASE p_payload->>'scan_type'
+       WHEN 'dispatch_gate' THEN 'gate_ctn_so' ELSE 'carton_identity' END)
      OR v_history.result IS DISTINCT FROM 'green'
      OR v_history.metadata->>'central_idempotency_key' IS DISTINCT FROM p_key
      OR v_payload IS DISTINCT FROM p_payload THEN
@@ -74,8 +75,9 @@ GRANT EXECUTE ON FUNCTION public.trace_scan_assert_history_v1(uuid,text,jsonb,uu
 -- can be reconciled by readback alone if the order has since advanced.
 CREATE FUNCTION public.trace_scan_order_ingest_allowed_v1(p_payload jsonb)
 RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $$
-DECLARE v_number text;
-DECLARE v_status text;
+DECLARE
+  v_number text;
+  v_status text;
 BEGIN
   IF current_user <> 'service_role' OR p_payload->>'order_id' IS NULL THEN
     RAISE EXCEPTION 'SCAN_ORDER_ID_REQUIRED' USING ERRCODE='22023';
