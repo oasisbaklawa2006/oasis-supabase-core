@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { createWa18Provider } from "../wa18-provider-candidate/transport.mjs";
+import { createWa18RpcAuthority } from "../wa18-provider-candidate/rpc-authority.mjs";
 
 const origin = "https://wa18-provider.invalid";
 const secret = "offline-fixture-only-never-provision-123456";
@@ -148,4 +149,32 @@ test("method, origin and unknown path denied; missing adapter cannot instantiate
   assert.throws(() => createWa18Provider({ origin, secret }), /CONFIGURATION_REQUIRED/);
   assert.throws(() => createWa18Provider({ origin: "http://offline.invalid", secret, authority }), /CONFIGURATION_REQUIRED/);
   assert.deepEqual(calls, { commits: 0, reads: 0, effects: 0 });
+});
+
+test("RPC authority forwards original raw bytes and uses independent readback RPC", async () => {
+  const calls = [];
+  const { authority: fixtureAuthority } = fixture();
+  const authority = createWa18RpcAuthority({ async rpc(name, args) {
+    calls.push({ name, args });
+    if (name === "wa18_provider_commit_candidate") {
+      return { data: await fixtureAuthority.commit({ key: args.p_key, ingestDigest: args.p_ingest_sha256 }) };
+    }
+    if (name === "wa18_provider_readback_candidate") return { data: await fixtureAuthority.readback(args.p_key) };
+    throw new Error("unexpected RPC");
+  } });
+  const handle = createWa18Provider({ origin, secret, authority });
+  const first = await verify(await handle(request(ingestPath, raw)));
+  assert.deepEqual(await verify(await handle(request(readPath, read))), first);
+  assert.deepEqual(calls, [
+    { name: "wa18_provider_commit_candidate", args: { p_key: key, p_payload: payload, p_ingest_sha256: digest(raw), p_raw: raw } },
+    { name: "wa18_provider_readback_candidate", args: { p_key: key } },
+  ]);
+});
+test("RPC conflicts, authorization and unavailable database errors fail closed", async () => {
+  for (const [code, status] of [["23505",409],["42501",403],["55000",403],["40001",503],["40P01",503]]) {
+    const authority = createWa18RpcAuthority({ async rpc() { return { error: { code } }; } });
+    const response = await createWa18Provider({ origin, secret, authority })(request(ingestPath, raw));
+    assert.equal(response.status, status);
+    assert.equal(response.headers.has("x-central-signature"), false);
+  }
 });
