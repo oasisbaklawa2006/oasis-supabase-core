@@ -156,18 +156,18 @@ test("RPC authority forwards original raw bytes and uses independent readback RP
   const { authority: fixtureAuthority } = fixture();
   const authority = createWa18RpcAuthority({ async rpc(name, args) {
     calls.push({ name, args });
-    if (name === "wa18_provider_commit_candidate") {
+    if (name === "wa18_provider_commit_v1") {
       return { data: await fixtureAuthority.commit({ key: args.p_key, ingestDigest: args.p_ingest_sha256 }) };
     }
-    if (name === "wa18_provider_readback_candidate") return { data: await fixtureAuthority.readback(args.p_key) };
+    if (name === "wa18_provider_readback_v1") return { data: await fixtureAuthority.readback(args.p_key) };
     throw new Error("unexpected RPC");
   } });
   const handle = createWa18Provider({ origin, secret, authority });
   const first = await verify(await handle(request(ingestPath, raw)));
   assert.deepEqual(await verify(await handle(request(readPath, read))), first);
   assert.deepEqual(calls, [
-    { name: "wa18_provider_commit_candidate", args: { p_key: key, p_payload: payload, p_ingest_sha256: digest(raw), p_raw: raw } },
-    { name: "wa18_provider_readback_candidate", args: { p_key: key } },
+    { name: "wa18_provider_commit_v1", args: { p_key: key, p_payload: payload, p_ingest_sha256: digest(raw), p_raw: raw } },
+    { name: "wa18_provider_readback_v1", args: { p_key: key } },
   ]);
 });
 test("RPC conflicts, authorization and unavailable database errors fail closed", async () => {
