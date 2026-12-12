@@ -59,8 +59,8 @@ async function runScenario(fault: Fault) {
           };
           if (denied[fault]) return Promise.resolve({ data: null, error: { code: denied[fault] } });
           return Promise.resolve({ data: { status: "ready_to_submit", readback_state: "unverified", idempotency_key: fault === "claim-key-mismatch" ? "wrong-key" : key,
-            ingest_allowed: !["ineligible-pending","missing-ingest-authority"].includes(fault),
-            duplicate: fault === "readback-only" || fault === "ineligible-pending" || unknownIngest.includes(fault) }, error: null });
+            ingest_allowed: fault === "missing-ingest-authority" ? undefined : fault !== "ineligible-pending",
+            duplicate: ["readback-only","ineligible-pending","missing-ingest-authority"].includes(fault) || unknownIngest.includes(fault) }, error: null });
         }
         if (name === "trace_scan_readback_v1") {
           reads++;

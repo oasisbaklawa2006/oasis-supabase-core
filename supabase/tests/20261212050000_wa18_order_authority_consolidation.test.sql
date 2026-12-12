@@ -1,6 +1,6 @@
 -- WA-18 consolidated order/Gate authority contract. All data is rolled back.
 BEGIN;
-SELECT plan(34);
+SELECT plan(35);
 
 CREATE FUNCTION pg_temp.wa18_order(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
  SELECT ('a8200000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid
@@ -77,6 +77,7 @@ SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_t
 SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1)||'{"order_number":"SO-2099-999902"}'::jsonb,public.trace_scan_history_id_v1(pg_temp.wa18_key(1)))$q$,'22023',NULL,'authoritative order number mismatch denied');
 SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),replace(pg_temp.wa18_key(1),'CTN-SO-2099-999901','CTN-SO-2099-999902'),pg_temp.wa18_payload(1)||'{"barcode_value":"CTN-SO-2099-999902","expected_barcode":"CTN-SO-2099-999902"}'::jsonb,NULL)$q$,'22023',NULL,'self-consistent but wrong authoritative barcode denied');
 SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),replace(pg_temp.wa18_key(1),pg_temp.wa18_order(1)::text,pg_temp.wa18_order(9)::text),pg_temp.wa18_payload(1)||jsonb_build_object('order_id',pg_temp.wa18_order(9)),NULL)$q$,'22023',NULL,'unknown authoritative order denied');
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1)||'{"actor_role":"ADMIN"}'::jsonb,NULL)$q$,'22023',NULL,'unexpected actor fields cannot enter provider payload');
 SELECT is((SELECT count(*) FROM public.ols_central_scan_submissions WHERE idempotency_key LIKE 'barcode_app|%CTN-SO-2099-99990%'),0::bigint,'all denied claims leave ledger empty');
 SELECT is(pg_temp.wa18_claim(1)->>'ingest_allowed','true','eligible Gate claim may ingest');
 SELECT is(pg_temp.wa18_claim(1,'carton',2)->>'ingest_allowed','true','dispatch-capable membership may submit carton observation');

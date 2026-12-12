@@ -120,6 +120,9 @@ BEGIN
   END IF;
   IF p_operator_id IS NULL OR p_session_id IS NULL OR length(v_key) NOT BETWEEN 8 AND 512
      OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
+     OR p_payload - ARRAY['contract_version','source_app','order_id','order_number',
+       'scan_type','verification_type','entity_type','barcode_value','expected_barcode',
+       'verification_status','scan_source'] <> '{}'::jsonb
      OR coalesce(p_payload->>'source_app','') <> 'barcode_app'
      OR coalesce(p_payload->>'verification_status','') <> 'verified'
      OR coalesce(v_scan_type,'') NOT IN ('dispatch_gate','carton')

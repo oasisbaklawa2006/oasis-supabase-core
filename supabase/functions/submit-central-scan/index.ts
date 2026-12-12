@@ -105,7 +105,7 @@ export async function handleScanRequest(request: Request, clientFactory = create
     p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
     p_payload: payload, p_scan_history_id: historyId,
   });
-  if (claimError || !claimed || claimed.idempotency_key !== key) {
+  if (claimError || !claimed || claimed.idempotency_key !== key || typeof claimed.ingest_allowed !== "boolean") {
     const code = claimError?.code;
     return reply(code === "42501" ? 403 : code === "23505" ? 409 : code === "22023" ? 400 : 503,
       { error: code === "42501" ? "forbidden" : code === "23505" ? "idempotency_conflict" : code === "22023" ? "invalid_request" : code === "55000" ? "order_not_eligible" : "ledger_claim_unavailable" });
