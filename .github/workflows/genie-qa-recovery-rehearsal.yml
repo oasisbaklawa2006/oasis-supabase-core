@@ -115,20 +115,6 @@ jobs:
                 exit 1
               fi
               ;;
-            16614538502)
-              QA_SOURCE_SHA=4892129a4c91cde0c8923a8f596ccde94823490e
-              QA_SOURCE_RUN=48966008164
-              QA_ARTIFACT_DIGEST=0f4087349c3a3d47bef0251bbd6678ee93b58ad26d317d8476840a5791a1d229
-              QA_ARTIFACT_NAME=genie-qa-encrypted-recovery-48966008164-1
-              QA_EXPECTED_ROLE_CENSUS='18|ed8cdb7b21f115022f9a9c3157c6652310ecc3d246359162c1db10d705d0018b|29|32d165ce589d74c9a0029267f8b83fa81f6b10fe9ae5f9643551349dad07f051'
-              approved_baseline=556:20261212050100:0bd3570b4634d927594d04bd5f377fadee24bb427c79d17b24763f2a1bcac478
-              # Permit only the archive-pin change since the reviewed preflight.
-              if ! git diff --quiet --no-ext-diff "$QA_SOURCE_SHA" HEAD -- . \
-                ':(top,exclude).github/workflows/genie-qa-recovery-rehearsal.yml'; then
-                echo "::error::QA_REHEARSAL_PREFLIGHT_SOURCE_DRIFT"
-                exit 1
-              fi
-              ;;
             *)
               echo "::error::QA_REHEARSAL_ARTIFACT_NOT_APPROVED"
               exit 1
