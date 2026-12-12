@@ -44,21 +44,26 @@ CREATE FUNCTION wa18_cert_fixture.commit_scan(n integer) RETURNS jsonb LANGUAGE 
 $$;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA wa18_cert_fixture TO service_role;
 INSERT INTO auth.users(id,aud,role,email)
- SELECT wa18_cert_fixture.actor(n),'authenticated','authenticated','wa18-race-'||n||'@test.invalid' FROM generate_series(1,3) n;
+ SELECT wa18_cert_fixture.actor(n),'authenticated','authenticated','wa18-race-'||n||'@test.invalid' FROM generate_series(1,4) n;
 INSERT INTO public.users(id,role,is_active)
- SELECT wa18_cert_fixture.actor(n),'GATE_SECURITY',true FROM generate_series(1,3) n
+ SELECT wa18_cert_fixture.actor(n),'GATE_SECURITY',true FROM generate_series(1,4) n
  ON CONFLICT(id) DO UPDATE SET role=EXCLUDED.role,is_active=EXCLUDED.is_active;
 INSERT INTO auth.sessions(id,user_id,created_at,updated_at,not_after)
- SELECT wa18_cert_fixture.session_id(n),wa18_cert_fixture.actor(n),now(),now(),now()+interval '1 hour' FROM generate_series(1,3) n;
+ SELECT wa18_cert_fixture.session_id(n),wa18_cert_fixture.actor(n),now(),now(),now()+interval '1 hour' FROM generate_series(1,4) n;
 INSERT INTO public.orders(id,order_number,tracking_token,order_origin,status)
- SELECT wa18_cert_fixture.order_id(n),'SO-2099-99880'||n,'wa18-race-'||n,'SALES','cleared_for_dispatch' FROM generate_series(1,3) n;
+ SELECT wa18_cert_fixture.order_id(n),'SO-2099-99880'||n,'wa18-race-'||n,'SALES','cleared_for_dispatch' FROM generate_series(1,4) n;
 INSERT INTO public.ols_scan_history(id,scan_value,scan_context,user_id,result,metadata)
  SELECT public.trace_scan_history_id_v1(wa18_cert_fixture.key(n)),wa18_cert_fixture.payload(n)->>'barcode_value','gate_ctn_so',
  wa18_cert_fixture.actor(n),'green',jsonb_build_object('central_idempotency_key',wa18_cert_fixture.key(n),'central_payload',wa18_cert_fixture.payload(n))
- FROM generate_series(1,3) n;
+ FROM generate_series(1,4) n;
+INSERT INTO auth.users(id,aud,role,email)
+ VALUES(wa18_cert_fixture.actor(9),'authenticated','authenticated','wa18-race-admin@test.invalid');
+INSERT INTO public.users(id,role,is_active,email)
+ VALUES(wa18_cert_fixture.actor(9),'admin',true,'wa18-race-admin@test.invalid')
+ ON CONFLICT(id) DO UPDATE SET role=EXCLUDED.role,is_active=EXCLUDED.is_active;
 SET ROLE service_role;
 SELECT public.trace_scan_claim_v2(wa18_cert_fixture.actor(n),wa18_cert_fixture.session_id(n),
- wa18_cert_fixture.key(n),wa18_cert_fixture.payload(n),public.trace_scan_history_id_v1(wa18_cert_fixture.key(n))) FROM generate_series(1,3) n;
+ wa18_cert_fixture.key(n),wa18_cert_fixture.payload(n),public.trace_scan_history_id_v1(wa18_cert_fixture.key(n))) FROM generate_series(1,4) n;
 RESET ROLE;
 SQL
 wait_for_query() {
@@ -112,3 +117,20 @@ grep -Fq 'WA18_PROVIDER_ACTOR_SESSION_DENIED' "$work/expired"
 test "$(query -c 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=wa18_cert_fixture.key(3)')" = 0
 test "$(query -c 'SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key=wa18_cert_fixture.key(3)')" = 0
 echo WA18_CANONICAL_SESSION_EXPIRY_RACE_PASS
+
+# Reproduce staff provisioning's users-row -> membership-table write order.
+# Hold the user row, start the provider, prove it waits on the provisioning
+# transaction, then call the actual canonical grant RPC in that same transaction.
+query -c "BEGIN; SELECT id FROM public.users WHERE id=wa18_cert_fixture.actor(4) FOR UPDATE; SELECT pg_sleep(10); SET LOCAL request.jwt.claim.role='service_role'; SET LOCAL ROLE service_role; SELECT (public.grant_staff_role(wa18_cert_fixture.actor(4),'wa18-race-4@test.invalid','WA18 Race Staff','rgs_admin',wa18_cert_fixture.actor(9))).role; COMMIT;" > "$work/provision" 2>&1 &
+provision=$!
+wait_for_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND wait_event='PgSleep' AND query LIKE '%grant_staff_role%wa18-race-4%')"
+query -c 'SET ROLE service_role; SELECT wa18_cert_fixture.commit_scan(4);' > "$work/provision-provider" 2>&1 &
+provider=$!
+wait_for_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid)) WHERE b.wait_event_type='Lock' AND b.query LIKE '%commit_scan(4)%' AND a.wait_event='PgSleep' AND a.query LIKE '%grant_staff_role%wa18-race-4%')"
+if ! wait "$provision"; then cat "$work/provision" >&2; exit 1; fi
+grep -Fxq 'rgs_admin' "$work/provision"
+if wait "$provider"; then echo 'Provider accepted reassigned actor' >&2; exit 1; fi
+grep -Fq 'WA18_PROVIDER_ROLE_DENIED' "$work/provision-provider"
+test "$(query -c 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=wa18_cert_fixture.key(4)')" = 0
+test "$(query -c 'SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key=wa18_cert_fixture.key(4)')" = 0
+echo WA18_CANONICAL_STAFF_PROVISIONING_RACE_PASS
