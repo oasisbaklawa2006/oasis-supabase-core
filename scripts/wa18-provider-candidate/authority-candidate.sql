@@ -69,6 +69,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
        AND e.entity_type='order' AND e.entity_id=e.order_id AND isfinite(e.created_at)),
      jsonb_build_object('kind','missing')) ELSE jsonb_build_object('kind','denied') END
 $$;
+ALTER FUNCTION public.wa18_provider_readback_candidate(text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.wa18_provider_readback_candidate(text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.wa18_provider_readback_candidate(text) TO service_role;
 
@@ -107,26 +108,10 @@ BEGIN
   IF c.payload IS DISTINCT FROM p_payload THEN
     RAISE EXCEPTION 'WA18_PROVIDER_PAYLOAD_CONFLICT' USING ERRCODE='23505';
   END IF;
-  -- Existing committed evidence is not rewritten on retries. A missing link is
-  -- never reconstructed from a previously submitted Core claim.
-  v_receipt := public.wa18_provider_readback_candidate(p_key);
-  IF v_receipt->>'kind'='committed' THEN
-    IF v_receipt->'receipt'->>'ingest_sha256' IS DISTINCT FROM p_ingest_sha256 THEN
-      RAISE EXCEPTION 'WA18_PROVIDER_DIGEST_CONFLICT' USING ERRCODE='23505';
-    END IF;
-    RETURN v_receipt;
-  END IF;
-  IF c.status IS DISTINCT FROM 'ready_to_submit' OR c.readback_state IS DISTINCT FROM 'unverified'
-    OR EXISTS (SELECT 1 FROM public.wa18_provider_receipt_links WHERE idempotency_key=p_key)
-    OR EXISTS (SELECT 1 FROM public.operational_scan_records WHERE lower(idempotency_key COLLATE "C")=lower(p_key COLLATE "C"))
-    OR EXISTS (SELECT 1 FROM public.ols_central_scan_submissions
-      WHERE lower(idempotency_key COLLATE "C")=lower(p_key COLLATE "C") AND idempotency_key<>p_key) THEN
-    RAISE EXCEPTION 'WA18_PROVIDER_LEGACY_RECONCILIATION_REQUIRED' USING ERRCODE='23505';
-  END IF;
 
   v_type := p_payload->>'scan_type';
   v_key := 'barcode_app|'||v_type||'|'||(p_payload->>'barcode_value')||'|'||(p_payload->>'order_id');
-  IF v_key IS DISTINCT FROM p_key OR v_type NOT IN ('dispatch_gate','carton')
+  IF v_key IS DISTINCT FROM p_key OR v_type IS NULL OR v_type NOT IN ('dispatch_gate','carton')
      OR p_payload->>'source_app' IS DISTINCT FROM 'barcode_app'
      OR p_payload->>'verification_status' IS DISTINCT FROM 'verified'
      OR p_payload->>'entity_type' IS DISTINCT FROM 'order'
@@ -179,6 +164,28 @@ BEGIN
     RAISE EXCEPTION 'WA18_PROVIDER_HISTORY_DENIED' USING ERRCODE='42501';
   END IF;
 
+  -- Existing committed evidence is not rewritten on retries. A missing link is
+  -- never reconstructed from a previously submitted Core claim.
+  v_receipt := public.wa18_provider_readback_candidate(p_key);
+  IF v_receipt->>'kind'='committed' THEN
+    IF NOT EXISTS (SELECT 1 FROM public.wa18_provider_receipt_links l JOIN public.operational_scan_records e ON e.id=l.evidence_id
+      WHERE l.idempotency_key=p_key AND e.actor_id=c.created_by AND e.metadata->>'scan_history_id'=c.scan_history_id::text) THEN
+      RAISE EXCEPTION 'WA18_PROVIDER_RECEIPT_AUTHORITY_MISMATCH' USING ERRCODE='42501';
+    END IF;
+    IF v_receipt->'receipt'->>'ingest_sha256' IS DISTINCT FROM p_ingest_sha256 THEN
+      RAISE EXCEPTION 'WA18_PROVIDER_DIGEST_CONFLICT' USING ERRCODE='23505';
+    END IF;
+    RETURN v_receipt;
+  END IF;
+  IF c.status IS DISTINCT FROM 'ready_to_submit' OR c.readback_state IS DISTINCT FROM 'unverified'
+    OR EXISTS (SELECT 1 FROM public.wa18_provider_receipt_links WHERE idempotency_key=p_key)
+    OR EXISTS (SELECT 1 FROM public.operational_scan_records WHERE lower(idempotency_key COLLATE "C")=lower(p_key COLLATE "C"))
+    OR EXISTS (SELECT 1 FROM public.ols_central_scan_submissions
+      WHERE lower(idempotency_key COLLATE "C")=lower(p_key COLLATE "C") AND idempotency_key<>p_key) THEN
+    RAISE EXCEPTION 'WA18_PROVIDER_LEGACY_RECONCILIATION_REQUIRED' USING ERRCODE='23505';
+  END IF;
+
+
   SELECT * INTO o FROM public.orders WHERE id=(p_payload->>'order_id')::uuid FOR SHARE;
   IF NOT FOUND OR o.order_number IS NULL OR o.order_number !~ '^SO-[0-9]{4}-[0-9]{4,6}$'
     OR p_payload->>'order_id' IS DISTINCT FROM o.id::text
@@ -200,6 +207,7 @@ BEGIN
     VALUES(p_key,v_id,p_ingest_sha256);
   RETURN public.wa18_provider_readback_candidate(p_key);
 END $$;
+ALTER FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.wa18_provider_commit_candidate(text,jsonb,text) TO service_role;
 COMMIT;
