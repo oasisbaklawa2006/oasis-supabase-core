@@ -67,10 +67,28 @@ jobs:
               psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d wa18_provider_fixture -c "$1"
           }
           test "$(fixture_query 'SELECT current_database()')" = wa18_provider_fixture
-          fixture_query 'BEGIN; SET LOCAL ROLE service_role; SELECT fixture.commit(7); SELECT pg_sleep(2); COMMIT;' > "$RUNNER_TEMP/wa18-a" &
+          fixture_query 'BEGIN; SET LOCAL ROLE service_role; SELECT fixture.commit(7); SELECT pg_sleep(7); COMMIT;' > "$RUNNER_TEMP/wa18-a" &
           first=$!
+          first_ready=false
+          for attempt in $(seq 1 40); do
+            if test "$(fixture_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND wait_event='PgSleep' AND query LIKE '%fixture.commit(7)%')")" = t; then
+              first_ready=true
+              break
+            fi
+            sleep 0.1
+          done
+          test "$first_ready" = true
           fixture_query 'SET ROLE service_role; SELECT fixture.commit(7);' > "$RUNNER_TEMP/wa18-b" &
           second=$!
+          overlap=false
+          for attempt in $(seq 1 40); do
+            if test "$(fixture_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid)) WHERE b.wait_event_type='Lock' AND b.query LIKE '%fixture.commit(7)%' AND a.wait_event='PgSleep' AND a.query LIKE '%fixture.commit(7)%')")" = t; then
+              overlap=true
+              break
+            fi
+            sleep 0.1
+          done
+          test "$overlap" = true
           wait "$first"
           wait "$second"
           grep -m1 '^{' "$RUNNER_TEMP/wa18-a" > "$RUNNER_TEMP/wa18-receipt-a"
