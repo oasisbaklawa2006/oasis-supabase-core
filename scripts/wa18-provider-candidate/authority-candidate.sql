@@ -101,8 +101,8 @@ REVOKE CREATE ON SCHEMA public FROM ob_wa18_provider_writer_candidate;
 CREATE FUNCTION public.wa18_provider_guard_key_candidate() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
-  IF lower(NEW.idempotency_key COLLATE "C") LIKE 'barcode_app|dispatch_gate|%'
-     OR lower(NEW.idempotency_key COLLATE "C") LIKE 'barcode_app|carton|%' THEN
+  IF starts_with(lower(NEW.idempotency_key COLLATE "C"),'barcode_app|dispatch_gate|')
+     OR starts_with(lower(NEW.idempotency_key COLLATE "C"),'barcode_app|carton|') THEN
     PERFORM pg_advisory_xact_lock(hashtextextended('wa18-provider-key:'||lower(NEW.idempotency_key COLLATE "C"),0));
     IF EXISTS (SELECT 1 FROM public.wa18_provider_receipt_links l
        WHERE lower(l.idempotency_key COLLATE "C")=lower(NEW.idempotency_key COLLATE "C")) THEN
