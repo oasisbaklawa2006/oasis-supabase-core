@@ -24,45 +24,58 @@ jobs:
   disposable-transaction:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
-    services:
-      fixture-db:
-        image: postgres:17
-        env:
-          POSTGRES_DB: wa18_provider_fixture
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 127.0.0.1:55432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d wa18_provider_fixture"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - name: Test disposable transaction and concurrent replay (fixture only)
-        env:
-          PGHOST: 127.0.0.1
-          PGPORT: "55432"
-          PGUSER: postgres
-          PGDATABASE: wa18_provider_fixture
-          PGOPTIONS: "-c statement_timeout=30000 -c lock_timeout=10000"
+      - name: Initialize network-isolated PostgreSQL fixture and test concurrent replay
+        shell: bash
         run: |
           set -euo pipefail
-          psql -X -v ON_ERROR_STOP=1 -f scripts/tests/wa18-provider-fixture.sql
-          psql -X -v ON_ERROR_STOP=1 -f scripts/wa18-provider-candidate/authority-candidate.sql
-          psql -X -v ON_ERROR_STOP=1 -f scripts/tests/wa18-provider-assertions.sql
-          # Two separate database clients race on the same key; compare actual durable receipt.
-          psql -X -qAt -v ON_ERROR_STOP=1 -c 'BEGIN; SET LOCAL ROLE service_role; SELECT fixture.commit(7); SELECT pg_sleep(1); COMMIT;' > "$RUNNER_TEMP/wa18-a" &
+          # No exposed port, remote host, DB URL, managed credentials, or
+          # production-capable schema-file invocation. SQL runs only during
+          # initialization of a fresh, network-disabled local container.
+          container="wa18-fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker rm -fv "$container" >/dev/null 2>&1 || true' EXIT
+          docker pull postgres:17
+          docker run -d --name "$container" --network none \
+            -e POSTGRES_DB=wa18_provider_fixture \
+            -e POSTGRES_HOST_AUTH_METHOD=trust \
+            --mount "type=bind,src=$PWD/scripts/tests/wa18-provider-fixture.sql,dst=/docker-entrypoint-initdb.d/01-fixture.sql,readonly" \
+            --mount "type=bind,src=$PWD/scripts/wa18-provider-candidate/authority-candidate.sql,dst=/docker-entrypoint-initdb.d/02-authority.sql,readonly" \
+            --mount "type=bind,src=$PWD/scripts/tests/wa18-provider-assertions.sql,dst=/docker-entrypoint-initdb.d/03-assertions.sql,readonly" \
+            postgres:17
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
+          ready=false
+          for attempt in $(seq 1 60); do
+            if test "$(docker inspect --format '{{.State.Running}}' "$container")" != true; then break; fi
+            docker logs "$container" > "$RUNNER_TEMP/wa18-init.log" 2>&1
+            if grep -Fq 'WA18_PROVIDER_FIXTURE_SQL_PASS' "$RUNNER_TEMP/wa18-init.log" &&
+               grep -Fq 'PostgreSQL init process complete; ready for start up.' "$RUNNER_TEMP/wa18-init.log" &&
+               docker exec "$container" pg_isready -U postgres -d wa18_provider_fixture >/dev/null 2>&1; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          docker logs "$container" 2>&1
+          test "$ready" = true
+          # All subsequent connections are Unix sockets inside the same
+          # container. The runner has no published database endpoint.
+          fixture_query() {
+            docker exec -e 'PGOPTIONS=-c statement_timeout=30000 -c lock_timeout=10000' "$container" \
+              psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d wa18_provider_fixture -c "$1"
+          }
+          test "$(fixture_query 'SELECT current_database()')" = wa18_provider_fixture
+          fixture_query 'BEGIN; SET LOCAL ROLE service_role; SELECT fixture.commit(7); SELECT pg_sleep(2); COMMIT;' > "$RUNNER_TEMP/wa18-a" &
           first=$!
-          psql -X -qAt -v ON_ERROR_STOP=1 -c 'SET ROLE service_role; SELECT fixture.commit(7);' > "$RUNNER_TEMP/wa18-b" &
+          fixture_query 'SET ROLE service_role; SELECT fixture.commit(7);' > "$RUNNER_TEMP/wa18-b" &
           second=$!
           wait "$first"
           wait "$second"
           grep -m1 '^{' "$RUNNER_TEMP/wa18-a" > "$RUNNER_TEMP/wa18-receipt-a"
           grep -m1 '^{' "$RUNNER_TEMP/wa18-b" > "$RUNNER_TEMP/wa18-receipt-b"
           cmp "$RUNNER_TEMP/wa18-receipt-a" "$RUNNER_TEMP/wa18-receipt-b"
-          test "$(psql -X -qAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(7)")" = 1
-          test "$(psql -X -qAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key=fixture.key(7)")" = 1
+          test "$(fixture_query 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(7)')" = 1
+          test "$(fixture_query 'SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key=fixture.key(7)')" = 1
           echo WA18_PROVIDER_FIXTURE_CONCURRENT_REPLAY_PASS
