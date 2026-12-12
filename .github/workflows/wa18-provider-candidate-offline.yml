@@ -1,0 +1,22 @@
+name: WA-18 independent provider candidate (offline only)
+on:
+  pull_request:
+    paths:
+      - 'scripts/wa18-provider-candidate/**'
+      - 'scripts/tests/wa18-provider-candidate.test.mjs'
+      - '.github/workflows/wa18-provider-candidate-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Offline signed provider contract (no runtime or secrets)
+        run: |
+          node --version
+          node --check scripts/wa18-provider-candidate/transport.mjs
+          node --test scripts/tests/wa18-provider-candidate.test.mjs
