@@ -101,8 +101,15 @@ REVOKE CREATE ON SCHEMA public FROM ob_wa18_provider_writer_candidate;
 CREATE FUNCTION public.wa18_provider_guard_key_candidate() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
+  IF TG_OP='UPDATE' AND NEW.idempotency_key IS NOT DISTINCT FROM OLD.idempotency_key THEN
+    RETURN NEW;
+  END IF;
   IF starts_with(lower(NEW.idempotency_key COLLATE "C"),'barcode_app|dispatch_gate|')
      OR starts_with(lower(NEW.idempotency_key COLLATE "C"),'barcode_app|carton|') THEN
+    -- A fixed-snapshot caller could miss a newly committed link after waiting.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+      RAISE EXCEPTION 'WA18_PROVIDER_READ_COMMITTED_REQUIRED' USING ERRCODE='40001';
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('wa18-provider-key:'||lower(NEW.idempotency_key COLLATE "C"),0));
     IF EXISTS (SELECT 1 FROM public.wa18_provider_receipt_links l
        WHERE lower(l.idempotency_key COLLATE "C")=lower(NEW.idempotency_key COLLATE "C")) THEN
@@ -113,7 +120,7 @@ BEGIN
 END $$;
 ALTER FUNCTION public.wa18_provider_guard_key_candidate() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.wa18_provider_guard_key_candidate() FROM PUBLIC,anon,authenticated,service_role;
-CREATE TRIGGER wa18_provider_guard_key_candidate BEFORE INSERT ON public.operational_scan_records
+CREATE TRIGGER wa18_provider_guard_key_candidate BEFORE INSERT OR UPDATE OF idempotency_key ON public.operational_scan_records
   FOR EACH ROW EXECUTE FUNCTION public.wa18_provider_guard_key_candidate();
 
 -- Return exclusively from actual persisted evidence, never the transport claim.
@@ -163,6 +170,9 @@ BEGIN
      OR encode(extensions.digest(convert_to(p_raw,'UTF8'),'sha256'),'hex') IS DISTINCT FROM p_ingest_sha256
      OR p_raw::jsonb IS DISTINCT FROM jsonb_build_object('idempotency_key',p_key,'payload',p_payload) THEN
     RAISE EXCEPTION 'WA18_PROVIDER_INVALID_ENVELOPE' USING ERRCODE='22023';
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'WA18_PROVIDER_READ_COMMITTED_REQUIRED' USING ERRCODE='40001';
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('wa18:'||p_key,0));
   SELECT * INTO c FROM public.ols_central_scan_submissions WHERE idempotency_key=p_key FOR UPDATE;
@@ -262,12 +272,16 @@ BEGIN
     OR (v_type='dispatch_gate' AND o.status<>'cleared_for_dispatch') THEN
     RAISE EXCEPTION 'WA18_PROVIDER_ORDER_NOT_ELIGIBLE' USING ERRCODE='55000';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM auth.sessions WHERE id=c.operator_session_id AND user_id=c.created_by
+    AND (not_after IS NULL OR not_after>clock_timestamp())) THEN
+    RAISE EXCEPTION 'WA18_PROVIDER_ACTOR_SESSION_DENIED' USING ERRCODE='42501';
+  END IF;
   v_id := public.wa18_provider_insert_candidate(c.created_by,v_role,p_key,p_payload,c.scan_history_id,o.id);
   INSERT INTO public.wa18_provider_receipt_links(idempotency_key,evidence_id,ingest_sha256)
     VALUES(p_key,v_id,p_ingest_sha256);
   v_receipt := public.wa18_provider_readback_candidate(p_key);
   IF v_receipt->>'kind' IS DISTINCT FROM 'committed' THEN
-    RAISE EXCEPTION 'WA18_PROVIDER_COMMITTED_EVIDENCE_UNREADABLE' USING ERRCODE='55000';
+    RAISE EXCEPTION 'WA18_PROVIDER_COMMITTED_EVIDENCE_UNREADABLE' USING ERRCODE='XX000';
   END IF;
   RETURN v_receipt;
 END $$;
