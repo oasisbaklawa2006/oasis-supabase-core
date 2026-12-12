@@ -1,24 +1,24 @@
 \set ON_ERROR_STOP on
 CREATE FUNCTION fixture.commit(n integer) RETURNS jsonb LANGUAGE sql SECURITY INVOKER AS $$
- SELECT public.wa18_provider_commit_candidate(fixture.key(n),fixture.payload(n),fixture.digest(fixture.raw(n)),fixture.raw(n))
+ SELECT public.wa18_provider_commit_v1(fixture.key(n),fixture.payload(n),fixture.digest(fixture.raw(n)),fixture.raw(n))
 $$;
 -- Tests are explicit SQL assertions. Failure aborts the disposable job.
 DO $$ BEGIN
- IF has_function_privilege('anon','public.wa18_provider_commit_candidate(text,jsonb,text,text)','EXECUTE')
- OR has_function_privilege('authenticated','public.wa18_provider_commit_candidate(text,jsonb,text,text)','EXECUTE')
- OR has_function_privilege('anon','public.wa18_provider_readback_candidate(text)','EXECUTE')
- OR has_function_privilege('authenticated','public.wa18_provider_readback_candidate(text)','EXECUTE')
+ IF has_function_privilege('anon','public.wa18_provider_commit_v1(text,jsonb,text,text)','EXECUTE')
+ OR has_function_privilege('authenticated','public.wa18_provider_commit_v1(text,jsonb,text,text)','EXECUTE')
+ OR has_function_privilege('anon','public.wa18_provider_readback_v1(text)','EXECUTE')
+ OR has_function_privilege('authenticated','public.wa18_provider_readback_v1(text)','EXECUTE')
  OR has_table_privilege('service_role','public.wa18_provider_receipt_links','INSERT')
  OR has_table_privilege('service_role','public.wa18_provider_receipt_links','SELECT')
- OR has_function_privilege('service_role','public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
- OR has_function_privilege('authenticated','public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
- OR has_function_privilege('anon','public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
- OR pg_has_role('service_role','ob_wa18_provider_writer_candidate','MEMBER')
- OR has_table_privilege('ob_wa18_provider_writer_candidate','public.operational_scan_records','SELECT')
- OR has_table_privilege('ob_wa18_provider_writer_candidate','public.operational_scan_records','UPDATE')
- OR has_table_privilege('ob_wa18_provider_writer_candidate','public.operational_scan_records','DELETE')
- OR has_schema_privilege('ob_wa18_provider_writer_candidate','public','CREATE')
- OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ob_wa18_provider_writer_candidate' AND rolcanlogin)
+ OR has_function_privilege('service_role','public.wa18_provider_insert_v1(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
+ OR has_function_privilege('authenticated','public.wa18_provider_insert_v1(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
+ OR has_function_privilege('anon','public.wa18_provider_insert_v1(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
+ OR pg_has_role('service_role','ob_wa18_provider_writer_v1','MEMBER')
+ OR has_table_privilege('ob_wa18_provider_writer_v1','public.operational_scan_records','SELECT')
+ OR has_table_privilege('ob_wa18_provider_writer_v1','public.operational_scan_records','UPDATE')
+ OR has_table_privilege('ob_wa18_provider_writer_v1','public.operational_scan_records','DELETE')
+ OR has_schema_privilege('ob_wa18_provider_writer_v1','public','CREATE')
+ OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ob_wa18_provider_writer_v1' AND rolcanlogin)
  THEN
    RAISE EXCEPTION 'provider privilege boundary failed';
  END IF;
@@ -29,17 +29,17 @@ DO $$ BEGIN
 END $$;
 SET ROLE service_role;
 DO $$ DECLARE a jsonb; b jsonb; BEGIN
- IF public.wa18_provider_readback_candidate(fixture.key(1))->>'kind' IS DISTINCT FROM 'missing' THEN RAISE EXCEPTION 'premature receipt'; END IF;
+ IF public.wa18_provider_readback_v1(fixture.key(1))->>'kind' IS DISTINCT FROM 'missing' THEN RAISE EXCEPTION 'premature receipt'; END IF;
  a:=fixture.commit(1);
  IF a->>'kind' IS DISTINCT FROM 'committed' OR a->'receipt'->>'ingest_sha256' IS DISTINCT FROM fixture.digest(fixture.raw(1)) THEN RAISE EXCEPTION 'commit proof missing'; END IF;
- b:=public.wa18_provider_readback_candidate(fixture.key(1));
+ b:=public.wa18_provider_readback_v1(fixture.key(1));
  IF a IS DISTINCT FROM b OR fixture.commit(1) IS DISTINCT FROM a THEN RAISE EXCEPTION 'unstable receipt'; END IF;
  BEGIN
-  PERFORM public.wa18_provider_commit_candidate(fixture.key(1),fixture.payload(1),fixture.digest(fixture.raw(1)||' '),fixture.raw(1)||' ');
+  PERFORM public.wa18_provider_commit_v1(fixture.key(1),fixture.payload(1),fixture.digest(fixture.raw(1)||' '),fixture.raw(1)||' ');
   RAISE EXCEPTION 'conflicting raw digest accepted';
  EXCEPTION WHEN unique_violation THEN NULL; END;
  BEGIN
-  PERFORM public.wa18_provider_commit_candidate(fixture.key(2),fixture.payload(2),repeat('0',64),fixture.raw(2));
+  PERFORM public.wa18_provider_commit_v1(fixture.key(2),fixture.payload(2),repeat('0',64),fixture.raw(2));
   RAISE EXCEPTION 'incorrect digest accepted';
  EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
  BEGIN PERFORM fixture.commit(9); RAISE EXCEPTION 'claimless write accepted';
@@ -121,7 +121,7 @@ SELECT fixture.commit(6);
 ROLLBACK;
 SET ROLE service_role;
 DO $$ BEGIN
- IF public.wa18_provider_readback_candidate(fixture.key(6))->>'kind' IS DISTINCT FROM 'missing' THEN RAISE EXCEPTION 'rollback left receipt'; END IF;
+ IF public.wa18_provider_readback_v1(fixture.key(6))->>'kind' IS DISTINCT FROM 'missing' THEN RAISE EXCEPTION 'rollback left receipt'; END IF;
 END $$;
 RESET ROLE;
 DO $$ BEGIN
