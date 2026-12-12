@@ -146,5 +146,42 @@ SET LOCAL ROLE service_role;
 SELECT throws_ok($q$SELECT pg_temp.wa18_provider_commit(4)$q$,'42501','WA18_PROVIDER_HISTORY_DENIED','changed deterministic history denied');
 RESET ROLE;
 SELECT is((SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=pg_temp.wa18_key(4)),0::bigint,'denied attempts leave no evidence linkage');
+
+-- Provider parity across all canonical membership sources; each denied commit
+-- has a distinct key and must leave no evidence or receipt.
+INSERT INTO public.orders(id,order_number,tracking_token,order_origin,status)
+ SELECT pg_temp.wa18_order(n),'SO-2099-99990'||n,'wa18-provider-membership-'||n,'SALES','cleared_for_dispatch'
+ FROM generate_series(6,7) n;
+INSERT INTO public.ols_scan_history(id,scan_value,scan_context,user_id,result,metadata)
+ SELECT public.trace_scan_history_id_v1(pg_temp.wa18_key(n,t)),pg_temp.wa18_payload(n,t)->>'barcode_value',
+ CASE WHEN t='carton' THEN 'carton_identity' ELSE 'gate_ctn_so' END,
+ pg_temp.wa18_actor(a),'green',jsonb_build_object('central_idempotency_key',pg_temp.wa18_key(n,t),'central_payload',pg_temp.wa18_payload(n,t))
+ FROM (VALUES (2,'carton',5),(4,'carton',6),(5,'carton',7),(7,'carton',6),(6,'dispatch_gate',1)) s(n,t,a);
+SELECT ok(EXISTS(SELECT 1 FROM pg_index WHERE indexrelid='public.wa18_provider_operational_key_casefold_v1'::regclass AND NOT indisunique AND indisvalid),'normalized evidence lookup index preserves aliases');
+SELECT ok(EXISTS(SELECT 1 FROM pg_index WHERE indexrelid='public.wa18_provider_claim_key_casefold_v1'::regclass AND NOT indisunique AND indisvalid),'normalized claim lookup index preserves aliases');
+SET LOCAL ROLE service_role;
+SELECT is(pg_temp.wa18_claim(2,'carton',5)->>'ingest_allowed','true','profile-only Dispatch claim eligible');
+SELECT is(pg_temp.wa18_provider_commit(2,'carton')->>'kind','committed','profile-only Dispatch provider allowed');
+SELECT is(pg_temp.wa18_claim(4,'carton',6)->>'ingest_allowed','true','mapped Dispatch claim eligible');
+SELECT is(pg_temp.wa18_provider_commit(4,'carton')->>'kind','committed','active mapped Dispatch provider allowed');
+SELECT throws_ok($q$SELECT pg_temp.wa18_claim(5,'carton',7)$q$,'42501','SCAN_TYPE_ROLE_REQUIRED','inactive mapped membership cannot claim');
+SELECT is(pg_temp.wa18_claim(7,'carton',6)->>'ingest_allowed','true','mapped claim before revocation');
+SELECT is(pg_temp.wa18_claim(6,'dispatch_gate',1)->>'ingest_allowed','true','Gate claim before reassignment');
+RESET ROLE;
+UPDATE public.roles SET is_active=true WHERE role_key='dispatch_incharge';
+SET LOCAL ROLE service_role;
+SELECT is(pg_temp.wa18_claim(5,'carton',7)->>'ingest_allowed','true','mapped claim before role deactivation');
+RESET ROLE;
+UPDATE public.roles SET is_active=false WHERE role_key='dispatch_incharge';
+DELETE FROM public.user_role_map WHERE user_id=pg_temp.wa18_actor(6);
+UPDATE public.users SET role='DISPATCH_MANAGER' WHERE id=pg_temp.wa18_actor(1);
+SET LOCAL ROLE service_role;
+SELECT throws_ok($q$SELECT pg_temp.wa18_provider_commit(5,'carton')$q$,'42501','WA18_PROVIDER_ROLE_DENIED','deactivated mapped role denied at commit');
+SELECT throws_ok($q$SELECT pg_temp.wa18_provider_commit(7,'carton')$q$,'42501','WA18_PROVIDER_ROLE_DENIED','revoked mapped membership denied at commit');
+SELECT throws_ok($q$SELECT pg_temp.wa18_provider_commit(6,'dispatch_gate')$q$,'42501','WA18_PROVIDER_ROLE_DENIED','Dispatch reassignment cannot commit prior Gate claim');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key IN (pg_temp.wa18_key(5,'carton'),pg_temp.wa18_key(7,'carton'),pg_temp.wa18_key(6))),0::bigint,'role denials leave no receipt links');
+SELECT is((SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key IN (pg_temp.wa18_key(5,'carton'),pg_temp.wa18_key(7,'carton'),pg_temp.wa18_key(6))),0::bigint,'role denials leave no operational evidence');
+
 SELECT * FROM finish();
 ROLLBACK;
