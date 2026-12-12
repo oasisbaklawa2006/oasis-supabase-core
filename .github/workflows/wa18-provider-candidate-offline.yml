@@ -1,0 +1,147 @@
+name: WA-18 independent provider candidate (offline only)
+on:
+  pull_request:
+    paths:
+      - 'scripts/wa18-provider-candidate/**'
+      - 'supabase/migrations/20261212090108_wa18_independent_provider_authority.sql'
+      - 'supabase/tests/20261212090108_wa18_independent_provider_authority.test.sql'
+      - 'scripts/tests/wa18-provider-candidate.test.mjs'
+      - 'scripts/tests/wa18-provider-*.sql'
+      - 'scripts/tests/wa18-provider-canonical-race.sh'
+      - '.github/workflows/wa18-provider-candidate-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Offline signed provider contract (no runtime or secrets)
+        run: |
+          node --version
+          node --check scripts/wa18-provider-candidate/transport.mjs
+          node --test scripts/tests/wa18-provider-candidate.test.mjs
+  disposable-transaction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Initialize network-isolated PostgreSQL fixture and test concurrent replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No exposed port, remote host, DB URL, managed credentials, or
+          # production-capable schema-file invocation. SQL runs only during
+          # initialization of a fresh, network-disabled local container.
+          container="wa18-fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker rm -fv "$container" >/dev/null 2>&1 || true' EXIT
+          docker pull postgres:17
+          docker run -d --name "$container" --network none \
+            -e POSTGRES_DB=wa18_provider_fixture \
+            -e POSTGRES_HOST_AUTH_METHOD=trust \
+            --mount "type=bind,src=$PWD/scripts/tests/wa18-provider-fixture.sql,dst=/docker-entrypoint-initdb.d/01-fixture.sql,readonly" \
+            --mount "type=bind,src=$PWD/supabase/migrations/20261212090108_wa18_independent_provider_authority.sql,dst=/docker-entrypoint-initdb.d/02-authority.sql,readonly" \
+            --mount "type=bind,src=$PWD/scripts/tests/wa18-provider-assertions.sql,dst=/docker-entrypoint-initdb.d/03-assertions.sql,readonly" \
+            postgres:17
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
+          ready=false
+          for attempt in $(seq 1 60); do
+            if test "$(docker inspect --format '{{.State.Running}}' "$container")" != true; then break; fi
+            docker logs "$container" > "$RUNNER_TEMP/wa18-init.log" 2>&1
+            if grep -Fq 'WA18_PROVIDER_FIXTURE_SQL_PASS' "$RUNNER_TEMP/wa18-init.log" &&
+               grep -Fq 'PostgreSQL init process complete; ready for start up.' "$RUNNER_TEMP/wa18-init.log" &&
+               docker exec "$container" pg_isready -U postgres -d wa18_provider_fixture >/dev/null 2>&1; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          docker logs "$container" 2>&1
+          test "$ready" = true
+          # All subsequent connections are Unix sockets inside the same
+          # container. The runner has no published database endpoint.
+          fixture_query() {
+            docker exec -e 'PGOPTIONS=-c statement_timeout=30000 -c lock_timeout=10000' "$container" \
+              psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d wa18_provider_fixture -c "$1"
+          }
+          test "$(fixture_query 'SELECT current_database()')" = wa18_provider_fixture
+          fixture_query 'BEGIN; SET LOCAL ROLE service_role; SELECT fixture.commit(7); SELECT pg_sleep(7); COMMIT;' > "$RUNNER_TEMP/wa18-a" &
+          first=$!
+          first_ready=false
+          for attempt in $(seq 1 40); do
+            if test "$(fixture_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND wait_event='PgSleep' AND query LIKE '%fixture.commit(7)%')")" = t; then
+              first_ready=true
+              break
+            fi
+            sleep 0.1
+          done
+          test "$first_ready" = true
+          fixture_query 'SET ROLE service_role; SELECT fixture.commit(7);' > "$RUNNER_TEMP/wa18-b" &
+          second=$!
+          overlap=false
+          for attempt in $(seq 1 40); do
+            if test "$(fixture_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid)) WHERE b.wait_event_type='Lock' AND b.query LIKE '%fixture.commit(7)%' AND a.wait_event='PgSleep' AND a.query LIKE '%fixture.commit(7)%')")" = t; then
+              overlap=true
+              break
+            fi
+            sleep 0.1
+          done
+          test "$overlap" = true
+          wait "$first"
+          wait "$second"
+          grep -m1 '^{' "$RUNNER_TEMP/wa18-a" > "$RUNNER_TEMP/wa18-receipt-a"
+          grep -m1 '^{' "$RUNNER_TEMP/wa18-b" > "$RUNNER_TEMP/wa18-receipt-b"
+          cmp "$RUNNER_TEMP/wa18-receipt-a" "$RUNNER_TEMP/wa18-receipt-b"
+          test "$(fixture_query 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(7)')" = 1
+          test "$(fixture_query 'SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key=fixture.key(7)')" = 1
+          echo WA18_PROVIDER_FIXTURE_CONCURRENT_REPLAY_PASS
+          # A concurrent legacy alias must not race ahead of the provider's
+          # immutable receipt. Wait for the holder's confirmed lock state.
+          fixture_query 'BEGIN; SET LOCAL ROLE service_role; SELECT fixture.commit(8); SELECT pg_sleep(5); COMMIT;' > "$RUNNER_TEMP/wa18-holder" &
+          holder=$!
+          holder_ready=false
+          for attempt in $(seq 1 30); do
+            if test "$(fixture_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND wait_event='PgSleep' AND query LIKE '%fixture.commit(8)%')")" = t; then
+              holder_ready=true
+              break
+            fi
+            sleep 0.1
+          done
+          test "$holder_ready" = true
+          fixture_query "SET ROLE service_role; INSERT INTO public.operational_scan_records(id,entity_type,order_id,idempotency_key,scan_source) VALUES(gen_random_uuid(),'order',fixture.order_id(8),upper(fixture.key(8)),'legacy');" > "$RUNNER_TEMP/wa18-legacy" 2>&1 &
+          legacy=$!
+          legacy_waiting=false
+          for attempt in $(seq 1 40); do
+            if test "$(fixture_query "SELECT EXISTS(SELECT 1 FROM pg_stat_activity b JOIN pg_stat_activity a ON a.pid=ANY(pg_blocking_pids(b.pid)) WHERE b.wait_event_type='Lock' AND b.query LIKE '%operational_scan_records%' AND a.wait_event='PgSleep' AND a.query LIKE '%fixture.commit(8)%')")" = t; then
+              legacy_waiting=true
+              break
+            fi
+            sleep 0.1
+          done
+          test "$legacy_waiting" = true
+          wait "$holder"
+          if wait "$legacy"; then
+            echo "Concurrent legacy alias was incorrectly accepted" >&2
+            exit 1
+          fi
+          grep -Fq 'WA18_PROVIDER_KEY_ALREADY_COMMITTED' "$RUNNER_TEMP/wa18-legacy"
+          test "$(fixture_query 'SELECT count(*) FROM public.operational_scan_records WHERE lower(idempotency_key)=lower(fixture.key(8))')" = 1
+          test "$(fixture_query 'SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key=fixture.key(8)')" = 1
+          echo WA18_PROVIDER_FIXTURE_LEGACY_COLLISION_PASS
+  canonical-provider-race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: 2.110.0
+      - name: Real canonical local database concurrent provider acceptance
+        run: bash scripts/tests/wa18-provider-canonical-race.sh
