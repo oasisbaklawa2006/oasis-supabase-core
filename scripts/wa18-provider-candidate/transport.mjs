@@ -100,7 +100,7 @@ function signedReceipt(secret, result, key, ingestDigest) {
 }
 
 // Authority adapter contract:
-// commit({key,payload,ingestDigest}) must atomically revalidate the canonical
+// commit({key,payload,ingestDigest,rawBody}) must atomically revalidate the canonical
 // claim, session, actor, history and order, write actual operational evidence,
 // persist the exact ingest digest, and return the committed durable receipt.
 // readback(key) must independently query that evidence and digest; no mutation.
@@ -148,7 +148,7 @@ export function createWa18Provider({ origin, secret, authority }) {
           return json(400, "invalid_envelope");
         }
         digest = sha256(raw);
-        result = await authority.commit({ key, payload: parsed.payload, ingestDigest: digest });
+        result = await authority.commit({ key, payload: parsed.payload, ingestDigest: digest, rawBody: decoded });
       } else {
         if (decoded !== JSON.stringify({ action: "readback", idempotency_key: key })) {
           return json(400, "invalid_envelope");
