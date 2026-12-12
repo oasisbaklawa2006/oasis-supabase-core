@@ -93,10 +93,14 @@ if [[ "$RELEASE_MODE" == preflight ]]; then exit 0; fi
 test "$source_sha" = "$EXPECTED_SOURCE_SHA256"
 test "$inventory_sha" = "$EXPECTED_INVENTORY_SHA256"
 approval="$(printf 'WA18-QA-HELD-DEPLOY-APPROVED\nmain=%s\nsource=%s\ninventory=%s' "$EXPECTED_MAIN_SHA" "$source_sha" "$inventory_sha")"
-gh api "repos/oasisbaklawa2006/oasis-supabase-core/issues/comments/$APPROVAL_COMMENT_ID" |
+validate_approval() {
   jq -e --arg body "$approval" '.user.login=="dineshmutrejabackup-cmd" and
     .issue_url=="https://api.github.com/repos/oasisbaklawa2006/oasis-supabase-core/issues/495" and
+    (.created_at|type)=="string" and (.created_at|length)>0 and
+    .created_at==.updated_at and
     (.body|gsub("\r";"")|sub("\n+$";""))==$body' >/dev/null
+}
+gh api "repos/oasisbaklawa2006/oasis-supabase-core/issues/comments/$APPROVAL_COMMENT_ID" | validate_approval
 check_main
 db_guard
 secret_guard
