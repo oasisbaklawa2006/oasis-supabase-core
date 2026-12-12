@@ -1,3 +1,4 @@
+-- Contract test for 20261212050000_wa18_order_authority_consolidation.sql
 -- WA-18 consolidated order/Gate authority contract. All data is rolled back.
 BEGIN;
 SELECT plan(35);
