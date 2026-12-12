@@ -62,7 +62,7 @@ CREATE FUNCTION fixture.payload(n integer) RETURNS jsonb LANGUAGE sql IMMUTABLE 
  'verification_status','verified','scan_source','barcode_app_gate_scan')
 $$;
 CREATE FUNCTION fixture.raw(n integer) RETURNS text LANGUAGE sql IMMUTABLE AS $$
- SELECT jsonb_build_object('idempotency_key',fixture.key(n),'payload',fixture.payload(n))::text
+ SELECT CASE WHEN n=1 THEN '{"idempotency_key":"barcode_app|dispatch_gate|CTN-SO-2099-999901|a8200000-0000-4000-8000-000000000001","payload":{"barcode_value":"CTN-SO-2099-999901","contract_version":"1.0","entity_type":"order","expected_barcode":"CTN-SO-2099-999901","order_id":"a8200000-0000-4000-8000-000000000001","order_number":"SO-2099-999901","scan_source":"barcode_app_gate_scan","scan_type":"dispatch_gate","source_app":"barcode_app","verification_status":"verified","verification_type":"gate_check"}}' ELSE jsonb_build_object('idempotency_key',fixture.key(n),'payload',fixture.payload(n))::text END
 $$;
 CREATE FUNCTION fixture.digest(p_raw text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
  SELECT encode(extensions.digest(convert_to(p_raw,'UTF8'),'sha256'),'hex')
