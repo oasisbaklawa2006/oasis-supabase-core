@@ -1,0 +1,20 @@
+name: WA-18 QA HTTPS provider scaffold
+on:
+  pull_request:
+    paths:
+      - 'services/wa18-qa-provider/**'
+      - '.github/workflows/wa18-qa-provider-scaffold.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Offline provider service and transport tests
+        run: |
+          node --version
+          node --test services/wa18-qa-provider/service.test.mjs scripts/tests/wa18-provider-candidate.test.mjs
