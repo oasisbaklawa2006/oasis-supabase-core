@@ -23,6 +23,10 @@ DO $$ BEGIN
    RAISE EXCEPTION 'provider privilege boundary failed';
  END IF;
 END $$;
+DO $$ BEGIN
+ IF fixture.digest(fixture.raw(1)) <> '62a43574194f8b478227e5d921a83c517cfc58c5a196b15c9856395e4049bd27' OR fixture.raw(1)::jsonb <> jsonb_build_object('idempotency_key',fixture.key(1),'payload',fixture.payload(1))
+ THEN RAISE EXCEPTION 'wire vector drift'; END IF;
+END $$;
 SET ROLE service_role;
 DO $$ DECLARE a jsonb; b jsonb; BEGIN
  IF public.wa18_provider_readback_candidate(fixture.key(1))->>'kind' IS DISTINCT FROM 'missing' THEN RAISE EXCEPTION 'premature receipt'; END IF;
@@ -55,6 +59,28 @@ DO $$ DECLARE a jsonb; b jsonb; BEGIN
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 RESET ROLE;
+INSERT INTO public.operational_scan_records(id,entity_type,order_id,idempotency_key,scan_source)
+ VALUES(gen_random_uuid(),'order',fixture.order_id(1),'legacy-unrelated','legacy');
+SET ROLE service_role;
+DO $$ BEGIN
+ BEGIN
+  UPDATE public.operational_scan_records SET idempotency_key=upper(fixture.key(1)) WHERE idempotency_key='legacy-unrelated';
+  RAISE EXCEPTION 'legacy update collision accepted';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
+END $$;
+RESET ROLE;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SET LOCAL ROLE service_role;
+DO $$ BEGIN
+ BEGIN PERFORM fixture.commit(4); RAISE EXCEPTION 'fixed-snapshot provider allowed';
+ EXCEPTION WHEN serialization_failure THEN NULL; END;
+ BEGIN
+  INSERT INTO public.operational_scan_records(id,entity_type,order_id,idempotency_key,scan_source)
+   VALUES(gen_random_uuid(),'order',fixture.order_id(4),upper(fixture.key(4)),'legacy');
+  RAISE EXCEPTION 'fixed-snapshot alias allowed';
+ EXCEPTION WHEN serialization_failure THEN NULL; END;
+END $$;
+ROLLBACK;
 UPDATE public.orders SET status='confirmed' WHERE id=fixture.order_id(2);
 UPDATE public.ols_scan_history SET result='red' WHERE id=public.trace_scan_history_id_v1(fixture.key(3));
 SET ROLE service_role;
