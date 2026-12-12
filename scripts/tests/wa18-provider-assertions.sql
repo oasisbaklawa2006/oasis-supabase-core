@@ -9,7 +9,17 @@ DO $$ BEGIN
  OR has_function_privilege('anon','public.wa18_provider_readback_candidate(text)','EXECUTE')
  OR has_function_privilege('authenticated','public.wa18_provider_readback_candidate(text)','EXECUTE')
  OR has_table_privilege('service_role','public.wa18_provider_receipt_links','INSERT')
- OR has_table_privilege('service_role','public.wa18_provider_receipt_links','SELECT') THEN
+ OR has_table_privilege('service_role','public.wa18_provider_receipt_links','SELECT')
+ OR has_function_privilege('service_role','public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
+ OR has_function_privilege('authenticated','public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
+ OR has_function_privilege('anon','public.wa18_provider_insert_candidate(uuid,text,text,jsonb,uuid,uuid)','EXECUTE')
+ OR pg_has_role('service_role','ob_wa18_provider_writer_candidate','MEMBER')
+ OR has_table_privilege('ob_wa18_provider_writer_candidate','public.operational_scan_records','SELECT')
+ OR has_table_privilege('ob_wa18_provider_writer_candidate','public.operational_scan_records','UPDATE')
+ OR has_table_privilege('ob_wa18_provider_writer_candidate','public.operational_scan_records','DELETE')
+ OR has_schema_privilege('ob_wa18_provider_writer_candidate','public','CREATE')
+ OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ob_wa18_provider_writer_candidate' AND rolcanlogin)
+ THEN
    RAISE EXCEPTION 'provider privilege boundary failed';
  END IF;
 END $$;
@@ -35,6 +45,11 @@ DO $$ DECLARE a jsonb; b jsonb; BEGIN
   VALUES(gen_random_uuid(),'order',fixture.order_id(2),fixture.order_id(2),'WA18_CENTRAL_PROVIDER_V1','{"authority":"WA18_CENTRAL_PROVIDER_V1"}');
   RAISE EXCEPTION 'forged provider marker accepted';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  INSERT INTO public.operational_scan_records(id,entity_type,order_id,idempotency_key,scan_source)
+   VALUES(gen_random_uuid(),'order',fixture.order_id(1),upper(fixture.key(1)),'legacy');
+  RAISE EXCEPTION 'provider key alias accepted';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
  BEGIN UPDATE public.operational_scan_records SET scan_source='forged' WHERE idempotency_key=fixture.key(1);
   RAISE EXCEPTION 'provider evidence mutable';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
