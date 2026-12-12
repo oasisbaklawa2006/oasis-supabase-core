@@ -1,0 +1,77 @@
+name: Genie QA WA-18 held Edge release (manual, protected)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Read-only preflight or separately authorized held deployment
+        required: true
+        type: choice
+        options: [preflight, deploy-held]
+        default: preflight
+      expected_main_sha:
+        description: Exact reviewed current Core main SHA
+        required: true
+        type: string
+      change_reference:
+        description: Core#495/Buyer#74 change reference for Step 19.6
+        required: true
+        type: string
+      authorization:
+        description: Deploy only — AUTHORIZE-WA18-QA-HELD-EDGE-DEPLOY
+        type: string
+        default: ""
+      approval_comment_id:
+        description: Independent Core #495 approval comment ID (deploy only)
+        type: string
+        default: ""
+      expected_source_sha256:
+        description: Held source closure digest from preflight (deploy only)
+        type: string
+        default: ""
+      expected_inventory_sha256:
+        description: Seven-function inventory digest from preflight (deploy only)
+        type: string
+        default: ""
+permissions:
+  contents: read
+  issues: read
+concurrency:
+  group: genie-qa-gate4-edge-release
+  cancel-in-progress: false
+jobs:
+  wa18-held:
+    if: github.repository == 'oasisbaklawa2006/oasis-supabase-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: genie-qa-bootstrap
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
+        with:
+          deno-version: v2.x
+      - name: Offline canonical and held source tests
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_wa18_held_release.py -v
+          deno test --allow-env supabase/functions/submit-central-scan/proof.test.ts supabase/functions/submit-central-scan/index.test.ts
+          bash -n scripts/genie-qa/wa18_held_release.sh
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: 2.117.0
+      - name: Protected QA-only preflight or held deployment
+        env:
+          QA_PROJECT_REF: skhpmltfjgqitntkmclb
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          RELEASE_MODE: ${{ inputs.mode }}
+          CHANGE_REFERENCE: ${{ inputs.change_reference }}
+          RELEASE_AUTHORIZATION: ${{ inputs.authorization }}
+          APPROVAL_COMMENT_ID: ${{ inputs.approval_comment_id }}
+          EXPECTED_SOURCE_SHA256: ${{ inputs.expected_source_sha256 }}
+          EXPECTED_INVENTORY_SHA256: ${{ inputs.expected_inventory_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.GENIE_QA_MSG91_MANAGEMENT_TOKEN }}
+          GENIE_QA_DATABASE_URL: ${{ secrets.GENIE_QA_DATABASE_URL }}
+          GENIE_QA_CA_CERT_PEM: ${{ secrets.GENIE_QA_CA_CERT_PEM }}
+        run: bash scripts/genie-qa/wa18_held_release.sh

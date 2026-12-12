@@ -1,0 +1,7 @@
+# Step 19.6 — WA-18 protected held QA Edge first release
+
+QA only skhpmltfjgqitntkmclb, exact 556 migration ledger through 20261212050100. The held overlay replaces the serving entrypoint with an unconditional HTTP 503 response. The canonical handler and its 36 regression scenarios remain unchanged. No scan can invoke the canonical handler, write a ledger row or reach Central through the held entrypoint; JWT stays enabled.
+
+Manual preflight has blank authorization and digest fields. Deploy-held requires exact main, both reviewed preflight fingerprints and independent owner comment on Core #495: four lines WA18-QA-HELD-DEPLOY-APPROVED, main=<sha>, source=<closure sha256>, inventory=<inventory sha256>. First deployment only, exactly seven existing active functions; no prior submit-central-scan. No secrets writes, migrations, unrelated deployments or provider calls. Any partial deployment is a stop condition; do not delete or replace automatically. Keep QA writers paused and Trace flags disabled.
+
+Step 19.7 must separately certify the isolated Central provider, QA-only HTTPS ingest and readback URLs, allowed origin, HMAC secret, atomic order eligibility/evidence and exact ingest_sha256 binding, before authorizing a new reviewed canonical handler release. Held deployment is not runtime acceptance or UAT. Never use Production endpoint or credentials. Easebuzz absent or false. For canonical submission scan_history_id is required and must match deterministic owned green history; null is not eligible.
