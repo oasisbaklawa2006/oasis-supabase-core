@@ -2,9 +2,9 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 const MAX_BODY = 64 * 1024;
-const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const DIGEST = /^[a-f0-9]{64}$/;
-const ORDER = /^SO-[0-9]{4}-[0-9]{4,6}$/;
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$(?![\s\S])/;
+const DIGEST = /^[a-f0-9]{64}$(?![\s\S])/;
+const ORDER = /^SO-[0-9]{4}-[0-9]{4,6}$(?![\s\S])/;
 const FIELDS = [
   "source_app", "scan_type", "verification_type", "entity_type", "order_id",
   "order_number", "barcode_value", "expected_barcode", "verification_status", "scan_source",
@@ -72,7 +72,7 @@ async function boundedBody(request) {
 }
 
 function validTimestamp(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(value)) return false;
+  if (typeof value !== "string" || !value.endsWith("Z") || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(value)) return false;
   const milliseconds = Date.parse(value);
   return Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === value.slice(0, 19);
 }
