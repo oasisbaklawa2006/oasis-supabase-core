@@ -221,7 +221,13 @@ BEGIN
     OR NOT EXISTS (SELECT 1 FROM public.users WHERE id=c.created_by AND is_active IS TRUE)
     THEN RAISE EXCEPTION 'WA18_PROVIDER_ACTOR_SESSION_DENIED' USING ERRCODE='42501'; END IF;
   v_role := upper(coalesce(public.get_user_role(c.created_by),''));
-  v_gate := v_role IN ('SECURITY_CONTROL','GATE_SECURITY','ADMIN','SUPER_ADMIN','OWNER');
+  v_gate := v_role IN ('SECURITY_CONTROL','GATE_SECURITY','ADMIN','SUPER_ADMIN','OWNER')
+    AND (
+      EXISTS (SELECT 1 FROM public.user_role_map m JOIN public.roles r ON r.id=m.role_id
+        WHERE m.user_id=c.created_by AND upper(r.role_key)=v_role AND coalesce(r.is_active,true))
+      OR (NOT EXISTS (SELECT 1 FROM public.user_role_map m WHERE m.user_id=c.created_by)
+        AND EXISTS (SELECT 1 FROM public.users u WHERE u.id=c.created_by AND upper(u.role)=v_role))
+    );
   -- Parity with trace_scan_assert_actor_v1 as of 20261212050100. It is SECURITY
   -- INVOKER and denies this definer owner; canonical parity tests are required.
   IF NOT (v_gate OR (v_type='carton' AND EXISTS (

@@ -31,7 +31,7 @@ GRANT EXECUTE ON FUNCTION pg_temp.wa18_order(integer),pg_temp.wa18_actor(integer
  pg_temp.wa18_claim(integer,text,integer) TO service_role;
 
 INSERT INTO auth.users(id,aud,role,email)
- SELECT pg_temp.wa18_actor(n),'authenticated','authenticated','wa18-consolidated-'||n||'@test.invalid' FROM generate_series(1,7) n;
+ SELECT pg_temp.wa18_actor(n),'authenticated','authenticated','wa18-consolidated-'||n||'@test.invalid' FROM generate_series(1,8) n;
 INSERT INTO public.users(id,role,is_active) VALUES
  (pg_temp.wa18_actor(1),'GATE_SECURITY',true),
  (pg_temp.wa18_actor(2),'DISPATCH_MANAGER',true),
@@ -39,20 +39,24 @@ INSERT INTO public.users(id,role,is_active) VALUES
  (pg_temp.wa18_actor(4),'GATE_SECURITY',true),
  (pg_temp.wa18_actor(5),'SALES_EXECUTIVE',true),
  (pg_temp.wa18_actor(6),'SUPPORT_EXECUTIVE',true),
- (pg_temp.wa18_actor(7),'SALES_EXECUTIVE',true)
+ (pg_temp.wa18_actor(7),'SALES_EXECUTIVE',true),
+ (pg_temp.wa18_actor(8),'SALES_EXECUTIVE',true)
  ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role,is_active=EXCLUDED.is_active;
 -- Exercise all three canonical membership sources, not the archived user_roles table.
 INSERT INTO public.profiles(id,role) VALUES (pg_temp.wa18_actor(5),'DISPATCH_MANAGER')
  ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role;
 INSERT INTO public.roles(role_key,role_name,is_active) VALUES ('wa18_unused_fixture','WA18 test inactive',false),
- ('dispatch_head','WA18 test dispatch',true),('dispatch_incharge','WA18 test inactive dispatch',false)
+ ('dispatch_head','WA18 test dispatch',true),('dispatch_incharge','WA18 test inactive dispatch',false),
+ ('gate_security','WA18 test Gate',true)
  ON CONFLICT (role_key) DO UPDATE SET is_active=EXCLUDED.is_active;
 INSERT INTO public.user_role_map(user_id,role_id)
  SELECT pg_temp.wa18_actor(6),id FROM public.roles WHERE role_key='dispatch_head';
 INSERT INTO public.user_role_map(user_id,role_id)
  SELECT pg_temp.wa18_actor(7),id FROM public.roles WHERE role_key='dispatch_incharge';
+INSERT INTO public.user_role_map(user_id,role_id)
+ SELECT pg_temp.wa18_actor(8),id FROM public.roles WHERE role_key='gate_security';
 INSERT INTO auth.sessions(id,user_id,created_at,updated_at,not_after)
- SELECT pg_temp.wa18_session(n),pg_temp.wa18_actor(n),now(),now(),now()+interval '1 hour' FROM generate_series(1,7) n;
+ SELECT pg_temp.wa18_session(n),pg_temp.wa18_actor(n),now(),now(),now()+interval '1 hour' FROM generate_series(1,8) n;
 INSERT INTO public.orders(id,order_number,tracking_token,order_origin,status) VALUES
  (pg_temp.wa18_order(1),'SO-2099-999901','wa18-consolidated-1','SALES','cleared_for_dispatch'),
  (pg_temp.wa18_order(2),'SO-2099-999902','wa18-consolidated-2','SALES','confirmed'),
@@ -151,12 +155,12 @@ SELECT is((SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempot
 -- has a distinct key and must leave no evidence or receipt.
 INSERT INTO public.orders(id,order_number,tracking_token,order_origin,status)
  SELECT pg_temp.wa18_order(n),'SO-2099-99990'||n,'wa18-provider-membership-'||n,'SALES','cleared_for_dispatch'
- FROM generate_series(6,7) n;
+ FROM generate_series(6,8) n;
 INSERT INTO public.ols_scan_history(id,scan_value,scan_context,user_id,result,metadata)
  SELECT public.trace_scan_history_id_v1(pg_temp.wa18_key(n,t)),pg_temp.wa18_payload(n,t)->>'barcode_value',
  CASE WHEN t='carton' THEN 'carton_identity' ELSE 'gate_ctn_so' END,
  pg_temp.wa18_actor(a),'green',jsonb_build_object('central_idempotency_key',pg_temp.wa18_key(n,t),'central_payload',pg_temp.wa18_payload(n,t))
- FROM (VALUES (2,'carton',5),(4,'carton',6),(5,'carton',7),(7,'carton',6),(6,'dispatch_gate',1)) s(n,t,a);
+ FROM (VALUES (2,'carton',5),(4,'carton',6),(5,'carton',7),(7,'carton',6),(6,'dispatch_gate',1),(8,'dispatch_gate',8)) s(n,t,a);
 SELECT ok(EXISTS(SELECT 1 FROM pg_index WHERE indexrelid='public.wa18_provider_operational_key_casefold_v1'::regclass AND NOT indisunique AND indisvalid),'normalized evidence lookup index preserves aliases');
 SELECT ok(EXISTS(SELECT 1 FROM pg_index WHERE indexrelid='public.wa18_provider_claim_key_casefold_v1'::regclass AND NOT indisunique AND indisvalid),'normalized claim lookup index preserves aliases');
 SET LOCAL ROLE service_role;
@@ -167,21 +171,24 @@ SELECT is(pg_temp.wa18_provider_commit(4,'carton')->>'kind','committed','active 
 SELECT throws_ok($q$SELECT pg_temp.wa18_claim(5,'carton',7)$q$,'42501','SCAN_TYPE_ROLE_REQUIRED','inactive mapped membership cannot claim');
 SELECT is(pg_temp.wa18_claim(7,'carton',6)->>'ingest_allowed','true','mapped claim before revocation');
 SELECT is(pg_temp.wa18_claim(6,'dispatch_gate',1)->>'ingest_allowed','true','Gate claim before reassignment');
+SELECT is(pg_temp.wa18_claim(8,'dispatch_gate',8)->>'ingest_allowed','true','mapped Gate claim before role deactivation');
 RESET ROLE;
 UPDATE public.roles SET is_active=true WHERE role_key='dispatch_incharge';
 SET LOCAL ROLE service_role;
 SELECT is(pg_temp.wa18_claim(5,'carton',7)->>'ingest_allowed','true','mapped claim before role deactivation');
 RESET ROLE;
 UPDATE public.roles SET is_active=false WHERE role_key='dispatch_incharge';
+UPDATE public.roles SET is_active=false WHERE role_key='gate_security';
 DELETE FROM public.user_role_map WHERE user_id=pg_temp.wa18_actor(6);
 UPDATE public.users SET role='DISPATCH_MANAGER' WHERE id=pg_temp.wa18_actor(1);
 SET LOCAL ROLE service_role;
 SELECT throws_ok($q$SELECT pg_temp.wa18_provider_commit(5,'carton')$q$,'42501','WA18_PROVIDER_ROLE_DENIED','deactivated mapped role denied at commit');
 SELECT throws_ok($q$SELECT pg_temp.wa18_provider_commit(7,'carton')$q$,'42501','WA18_PROVIDER_ROLE_DENIED','revoked mapped membership denied at commit');
 SELECT throws_ok($q$SELECT pg_temp.wa18_provider_commit(6,'dispatch_gate')$q$,'42501','WA18_PROVIDER_ROLE_DENIED','Dispatch reassignment cannot commit prior Gate claim');
+SELECT throws_ok($q$SELECT pg_temp.wa18_provider_commit(8,'dispatch_gate')$q$,'42501','WA18_PROVIDER_ROLE_DENIED','deactivated mapped Gate role denied at commit');
 RESET ROLE;
-SELECT is((SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key IN (pg_temp.wa18_key(5,'carton'),pg_temp.wa18_key(7,'carton'),pg_temp.wa18_key(6))),0::bigint,'role denials leave no receipt links');
-SELECT is((SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key IN (pg_temp.wa18_key(5,'carton'),pg_temp.wa18_key(7,'carton'),pg_temp.wa18_key(6))),0::bigint,'role denials leave no operational evidence');
+SELECT is((SELECT count(*) FROM public.wa18_provider_receipt_links WHERE idempotency_key IN (pg_temp.wa18_key(5,'carton'),pg_temp.wa18_key(7,'carton'),pg_temp.wa18_key(6),pg_temp.wa18_key(8))),0::bigint,'role denials leave no receipt links');
+SELECT is((SELECT count(*) FROM public.operational_scan_records WHERE idempotency_key IN (pg_temp.wa18_key(5,'carton'),pg_temp.wa18_key(7,'carton'),pg_temp.wa18_key(6),pg_temp.wa18_key(8))),0::bigint,'role denials leave no operational evidence');
 
 SELECT * FROM finish();
 ROLLBACK;
