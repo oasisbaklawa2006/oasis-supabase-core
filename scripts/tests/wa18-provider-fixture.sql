@@ -26,6 +26,8 @@ CREATE TABLE public.operational_scan_records(
   id uuid PRIMARY KEY,scan_type text,verification_type text,entity_type text,entity_id uuid,order_id uuid REFERENCES public.orders(id),
   barcode_value text,expected_barcode text,verification_status text,scan_source text,actor_id uuid,actor_role text,
   correlation_id text,idempotency_key text UNIQUE,metadata jsonb,created_at timestamptz NOT NULL DEFAULT clock_timestamp());
+ALTER TABLE public.operational_scan_records ENABLE ROW LEVEL SECURITY;
+CREATE POLICY fixture_service_scan_access ON public.operational_scan_records FOR ALL TO service_role USING (true) WITH CHECK (true);
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.operational_scan_records TO service_role;
 -- Mirrors only the tested helper interfaces; canonical definitions must be separately replayed.
 CREATE FUNCTION public.is_internal_staff(p_actor uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
