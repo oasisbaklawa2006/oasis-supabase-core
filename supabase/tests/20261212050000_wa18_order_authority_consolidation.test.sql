@@ -1,7 +1,8 @@
 -- Contract test for 20261212050000_wa18_order_authority_consolidation.sql
 -- WA-18 consolidated order/Gate authority contract. All data is rolled back.
 BEGIN;
-SELECT plan(35);
+-- Also covers 20261212050100_wa18_claim_protocol_compatibility.sql.
+SELECT plan(43);
 
 CREATE FUNCTION pg_temp.wa18_order(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
  SELECT ('a8200000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid
@@ -23,7 +24,7 @@ CREATE FUNCTION pg_temp.wa18_key(n integer,t text DEFAULT 'dispatch_gate') RETUR
  SELECT 'barcode_app|'||t||'|CTN-SO-2099-99990'||n||'|'||pg_temp.wa18_order(n)::text
 $$;
 CREATE FUNCTION pg_temp.wa18_claim(n integer,t text DEFAULT 'dispatch_gate',actor integer DEFAULT 1) RETURNS jsonb LANGUAGE sql SECURITY INVOKER AS $$
- SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(actor),pg_temp.wa18_session(actor),
+ SELECT public.trace_scan_claim_v2(pg_temp.wa18_actor(actor),pg_temp.wa18_session(actor),
  pg_temp.wa18_key(n,t),pg_temp.wa18_payload(n,t),public.trace_scan_history_id_v1(pg_temp.wa18_key(n,t)))
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.wa18_order(integer),pg_temp.wa18_actor(integer),
@@ -31,17 +32,28 @@ GRANT EXECUTE ON FUNCTION pg_temp.wa18_order(integer),pg_temp.wa18_actor(integer
  pg_temp.wa18_claim(integer,text,integer) TO service_role;
 
 INSERT INTO auth.users(id,aud,role,email)
- SELECT pg_temp.wa18_actor(n),'authenticated','authenticated','wa18-consolidated-'||n||'@test.invalid' FROM generate_series(1,4) n;
+ SELECT pg_temp.wa18_actor(n),'authenticated','authenticated','wa18-consolidated-'||n||'@test.invalid' FROM generate_series(1,7) n;
 INSERT INTO public.users(id,role,is_active) VALUES
  (pg_temp.wa18_actor(1),'GATE_SECURITY',true),
  (pg_temp.wa18_actor(2),'DISPATCH_MANAGER',true),
  (pg_temp.wa18_actor(3),'GATE_SECURITY',false),
- (pg_temp.wa18_actor(4),'GATE_SECURITY',true)
+ (pg_temp.wa18_actor(4),'GATE_SECURITY',true),
+ (pg_temp.wa18_actor(5),'SALES_EXECUTIVE',true),
+ (pg_temp.wa18_actor(6),'SUPPORT_EXECUTIVE',true),
+ (pg_temp.wa18_actor(7),'SALES_EXECUTIVE',true)
  ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role,is_active=EXCLUDED.is_active;
--- A secondary dispatch-capable membership cannot replace the primary Gate role.
-INSERT INTO public.user_roles(user_id,role) VALUES (pg_temp.wa18_actor(2),'admin') ON CONFLICT DO NOTHING;
+-- Exercise all three canonical membership sources, not the archived user_roles table.
+INSERT INTO public.profiles(id,role) VALUES (pg_temp.wa18_actor(5),'DISPATCH_MANAGER')
+ ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role;
+INSERT INTO public.roles(role_key,role_name,is_active) VALUES ('wa18_unused_fixture','WA18 test inactive',false),
+ ('dispatch_head','WA18 test dispatch',true),('dispatch_incharge','WA18 test inactive dispatch',false)
+ ON CONFLICT (role_key) DO UPDATE SET is_active=EXCLUDED.is_active;
+INSERT INTO public.user_role_map(user_id,role_id)
+ SELECT pg_temp.wa18_actor(6),id FROM public.roles WHERE role_key='dispatch_head';
+INSERT INTO public.user_role_map(user_id,role_id)
+ SELECT pg_temp.wa18_actor(7),id FROM public.roles WHERE role_key='dispatch_incharge';
 INSERT INTO auth.sessions(id,user_id,created_at,updated_at,not_after)
- SELECT pg_temp.wa18_session(n),pg_temp.wa18_actor(n),now(),now(),now()+interval '1 hour' FROM generate_series(1,4) n;
+ SELECT pg_temp.wa18_session(n),pg_temp.wa18_actor(n),now(),now(),now()+interval '1 hour' FROM generate_series(1,7) n;
 INSERT INTO public.orders(id,order_number,tracking_token,order_origin,status) VALUES
  (pg_temp.wa18_order(1),'SO-2099-999901','wa18-consolidated-1','SALES','cleared_for_dispatch'),
  (pg_temp.wa18_order(2),'SO-2099-999902','wa18-consolidated-2','SALES','confirmed'),
@@ -66,19 +78,26 @@ SELECT ok(NOT has_function_privilege('authenticated','public.trace_scan_assert_h
 SELECT ok(NOT has_function_privilege('anon','public.trace_scan_order_ingest_allowed_v1(jsonb)','EXECUTE'),'anon cannot invoke trace_scan_order_ingest_allowed_v1(jsonb)');
 SELECT ok(NOT has_function_privilege('authenticated','public.trace_scan_order_ingest_allowed_v1(jsonb)','EXECUTE'),'authenticated cannot invoke trace_scan_order_ingest_allowed_v1(jsonb)');
 SET LOCAL ROLE service_role;
+SELECT ok(NOT has_function_privilege('authenticated','public.trace_scan_claim_v2(uuid,uuid,text,jsonb,uuid)','EXECUTE'),'v2 unavailable to authenticated');
+SELECT ok(NOT has_function_privilege('anon','public.trace_scan_claim_v2(uuid,uuid,text,jsonb,uuid)','EXECUTE'),'v2 unavailable to anon');
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1),public.trace_scan_history_id_v1(pg_temp.wa18_key(1)))$q$,'55000','SCAN_CLAIM_PROTOCOL_UPGRADE_REQUIRED','old Edge cannot claim eligible observation');
+SELECT lives_ok($q$SELECT public.trace_scan_assert_actor_v1(pg_temp.wa18_actor(2),'carton')$q$,'primary users.role dispatch authority');
+SELECT lives_ok($q$SELECT public.trace_scan_assert_actor_v1(pg_temp.wa18_actor(5),'carton')$q$,'profile dispatch authority');
+SELECT lives_ok($q$SELECT public.trace_scan_assert_actor_v1(pg_temp.wa18_actor(6),'carton')$q$,'active mapped dispatch authority');
+SELECT throws_ok($q$SELECT public.trace_scan_assert_actor_v1(pg_temp.wa18_actor(7),'carton')$q$,'42501','SCAN_TYPE_ROLE_REQUIRED','inactive mapped dispatch authority denied');
 SELECT is(public.trace_scan_history_id_v1(pg_temp.wa18_key(1)),'747ecbf9-b242-4729-856d-877e8202b18d'::uuid,'independent SHA-256 deterministic history UUID vector');
-SELECT throws_ok($q$SELECT pg_temp.wa18_claim(1,'dispatch_gate',2)$q$,'42501',NULL,'dispatch membership cannot substitute Gate authority');
-SELECT throws_ok($q$SELECT pg_temp.wa18_claim(1,'dispatch_gate',3)$q$,'42501',NULL,'inactive security operator denied');
+SELECT throws_ok($q$SELECT pg_temp.wa18_claim(1,'dispatch_gate',2)$q$,'42501','SCAN_TYPE_ROLE_REQUIRED','dispatch membership cannot substitute Gate authority');
+SELECT throws_ok($q$SELECT pg_temp.wa18_claim(1,'dispatch_gate',3)$q$,'42501','SCAN_ACTOR_UNAUTHORIZED','inactive security operator denied');
 SELECT throws_ok($q$SELECT pg_temp.wa18_claim(2)$q$,'55000',NULL,'new uncleared Gate observation denied');
 SELECT throws_ok($q$SELECT pg_temp.wa18_claim(3)$q$,'55000',NULL,'new cancelled Gate observation denied');
 SELECT throws_ok($q$SELECT pg_temp.wa18_claim(4)$q$,'42501',NULL,'foreign deterministic history denied');
 SELECT throws_ok($q$SELECT pg_temp.wa18_claim(5)$q$,'42501',NULL,'missing deterministic history denied');
-SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1),NULL)$q$,'42501',NULL,'null history denied');
-SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1),public.trace_scan_history_id_v1(pg_temp.wa18_key(2)))$q$,'42501',NULL,'nonmatching history UUID denied');
-SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1)||'{"order_number":"SO-2099-999902"}'::jsonb,public.trace_scan_history_id_v1(pg_temp.wa18_key(1)))$q$,'22023',NULL,'authoritative order number mismatch denied');
-SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),replace(pg_temp.wa18_key(1),'CTN-SO-2099-999901','CTN-SO-2099-999902'),pg_temp.wa18_payload(1)||'{"barcode_value":"CTN-SO-2099-999902","expected_barcode":"CTN-SO-2099-999902"}'::jsonb,NULL)$q$,'22023',NULL,'self-consistent but wrong authoritative barcode denied');
-SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),replace(pg_temp.wa18_key(1),pg_temp.wa18_order(1)::text,pg_temp.wa18_order(9)::text),pg_temp.wa18_payload(1)||jsonb_build_object('order_id',pg_temp.wa18_order(9)),NULL)$q$,'22023',NULL,'unknown authoritative order denied');
-SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1)||'{"actor_role":"ADMIN"}'::jsonb,NULL)$q$,'22023',NULL,'unexpected actor fields cannot enter provider payload');
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v2(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1),NULL)$q$,'42501',NULL,'null history denied');
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v2(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1),public.trace_scan_history_id_v1(pg_temp.wa18_key(2)))$q$,'42501',NULL,'nonmatching history UUID denied');
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v2(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1)||'{"order_number":"SO-2099-999902"}'::jsonb,public.trace_scan_history_id_v1(pg_temp.wa18_key(1)))$q$,'22023',NULL,'authoritative order number mismatch denied');
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v2(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),replace(pg_temp.wa18_key(1),'CTN-SO-2099-999901','CTN-SO-2099-999902'),pg_temp.wa18_payload(1)||'{"barcode_value":"CTN-SO-2099-999902","expected_barcode":"CTN-SO-2099-999902"}'::jsonb,NULL)$q$,'22023',NULL,'self-consistent but wrong authoritative barcode denied');
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v2(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),replace(pg_temp.wa18_key(1),pg_temp.wa18_order(1)::text,pg_temp.wa18_order(9)::text),pg_temp.wa18_payload(1)||jsonb_build_object('order_id',pg_temp.wa18_order(9)),NULL)$q$,'22023',NULL,'unknown authoritative order denied');
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v2(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1)||'{"actor_role":"ADMIN"}'::jsonb,NULL)$q$,'22023',NULL,'unexpected actor fields cannot enter provider payload');
 SELECT is((SELECT count(*) FROM public.ols_central_scan_submissions WHERE idempotency_key LIKE 'barcode_app|%CTN-SO-2099-99990%'),0::bigint,'all denied claims leave ledger empty');
 SELECT is(pg_temp.wa18_claim(1)->>'ingest_allowed','true','eligible Gate claim may ingest');
 SELECT is(pg_temp.wa18_claim(1,'carton',2)->>'ingest_allowed','true','dispatch-capable membership may submit carton observation');
@@ -86,6 +105,7 @@ SELECT is(pg_temp.wa18_claim(1)->>'duplicate','true','exact same authorized clai
 RESET ROLE;
 UPDATE public.orders SET status='confirmed' WHERE id=pg_temp.wa18_order(1);
 SET LOCAL ROLE service_role;
+SELECT throws_ok($q$SELECT public.trace_scan_claim_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),pg_temp.wa18_payload(1),public.trace_scan_history_id_v1(pg_temp.wa18_key(1)))$q$,'55000','SCAN_CLAIM_PROTOCOL_UPGRADE_REQUIRED','old Edge cannot claim ineligible duplicate');
 SELECT is(pg_temp.wa18_claim(1)->>'ingest_allowed','false','pending claim after clearance change may only read back');
 SELECT is(pg_temp.wa18_claim(1)->>'duplicate','true','pending claim remains recoverable');
 SELECT is(public.trace_scan_confirm_v1(pg_temp.wa18_actor(1),pg_temp.wa18_session(1),pg_temp.wa18_key(1),'CS-consolidated-proof',now())->>'readback_state','confirmed','previous committed signed receipt can reconcile after order progression');

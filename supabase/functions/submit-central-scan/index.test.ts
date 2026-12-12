@@ -27,7 +27,7 @@ type Fault = "valid" | "missing" | "tampered" | "key" | "reference" | "timestamp
   | "ingest-timeout" | "duplicate-409" | "wrong-ingest-binding" | "missing-ingest-binding"
   | "ingest-body-error" | "body-error-wrong-binding" | "ingest-invalid-json" | "ingest-invalid-utf8" | "ingest-oversized" | "claim-key-mismatch"
   | "readback-valid" | "readback-retired" | "readback-changed" | "readback-pending" | "readback-only"
-  | "gate-role-denied" | "order-mismatch" | "order-ineligible" | "history-denied" | "ineligible-pending" | "missing-ingest-authority";
+  | "gate-role-denied" | "order-mismatch" | "order-ineligible" | "history-denied" | "ineligible-pending" | "missing-ingest-authority" | "ineligible-wrong-digest" | "old-database-protocol";
 
 const successes: Fault[] = ["valid", "ingest-timeout", "duplicate-409", "readback-valid", "readback-only", "ingest-body-error", "ineligible-pending"];
 const explicit: Fault[] = ["readback-valid", "readback-retired", "readback-changed", "readback-pending"];
@@ -47,7 +47,7 @@ async function runScenario(fault: Fault) {
     const admin = {
       auth: { getUser: () => Promise.resolve({ data: { user: { id: operator } }, error: null }) },
       rpc: (name: string, args: Record<string, unknown>) => {
-        if (name === "trace_scan_claim_v1") {
+        if (name === "trace_scan_claim_v2") {
           claims++;
           assertEquals(args.p_idempotency_key, key);
           assertEquals((args.p_payload as { order_id: string }).order_id, order);
@@ -55,12 +55,12 @@ async function runScenario(fault: Fault) {
           assertEquals(args.p_session_id, session);
           const denied: Partial<Record<Fault,string>> = {
             "gate-role-denied": "42501", "order-mismatch": "22023",
-            "order-ineligible": "55000", "history-denied": "42501",
+            "order-ineligible": "55000", "history-denied": "42501", "old-database-protocol": "PGRST202",
           };
           if (denied[fault]) return Promise.resolve({ data: null, error: { code: denied[fault] } });
           return Promise.resolve({ data: { status: "ready_to_submit", readback_state: "unverified", idempotency_key: fault === "claim-key-mismatch" ? "wrong-key" : key,
-            ingest_allowed: fault === "missing-ingest-authority" ? undefined : fault !== "ineligible-pending",
-            duplicate: ["readback-only","ineligible-pending","missing-ingest-authority"].includes(fault) || unknownIngest.includes(fault) }, error: null });
+            ingest_allowed: fault === "missing-ingest-authority" ? undefined : !["ineligible-pending","ineligible-wrong-digest"].includes(fault),
+            duplicate: ["readback-only","ineligible-pending","ineligible-wrong-digest","missing-ingest-authority"].includes(fault) || unknownIngest.includes(fault) }, error: null });
         }
         if (name === "trace_scan_readback_v1") {
           reads++;
@@ -75,7 +75,7 @@ async function runScenario(fault: Fault) {
         }
         if (name === "trace_scan_confirm_v1") {
           confirms++;
-          assertEquals(calls, ["readback-only","ineligible-pending"].includes(fault) ? 1 : 2);
+          assertEquals(calls, ["readback-only","ineligible-pending","ineligible-wrong-digest"].includes(fault) ? 1 : 2);
           assertEquals(args.p_central_reference, receipt.central_reference);
           assertEquals(args.p_idempotency_key, key);
           return Promise.resolve({ data: { ...receipt, readback_state: "confirmed" }, error: null });
@@ -87,7 +87,7 @@ async function runScenario(fault: Fault) {
     const factory = (_url: string, token: string) => token === env.SUPABASE_SERVICE_ROLE_KEY ? admin : scoped;
     globalThis.fetch = async (input, init) => {
       calls++;
-      const ingest = calls === 1 && !explicitRead && !["readback-only","ineligible-pending"].includes(fault);
+      const ingest = calls === 1 && !explicitRead && !["readback-only","ineligible-pending","ineligible-wrong-digest"].includes(fault);
       assertEquals(String(input), ingest ? env.CENTRAL_SCAN_INGEST_URL : env.CENTRAL_SCAN_READBACK_URL);
       assertEquals(init?.redirect, "error");
       assertEquals(init?.method, "POST");
@@ -120,9 +120,9 @@ async function runScenario(fault: Fault) {
       if (!ingest && fault === "timeout") throw new DOMException("fixture timeout", "TimeoutError");
       const response: typeof receipt & { ingest_sha256?: string } = { ...receipt };
       if (!ingest) {
-        if (unknownIngest.includes(fault) || ["readback-only","ineligible-pending"].includes(fault)) {
+        if (unknownIngest.includes(fault) || ["readback-only","ineligible-pending","ineligible-wrong-digest"].includes(fault)) {
           const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ingestBody));
-          if (fault !== "missing-ingest-binding") response.ingest_sha256 = fault === "wrong-ingest-binding" || fault === "body-error-wrong-binding" ? "0".repeat(64)
+          if (fault !== "missing-ingest-binding") response.ingest_sha256 = ["wrong-ingest-binding","body-error-wrong-binding","ineligible-wrong-digest"].includes(fault) ? "0".repeat(64)
             : Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
         }
         if (fault === "key") response.idempotency_key = "another-key";
@@ -145,13 +145,13 @@ async function runScenario(fault: Fault) {
     const success = successes.includes(fault);
     assertEquals(claims, explicitRead ? 0 : 1);
     const denied = ["gate-role-denied","history-denied"].includes(fault);
-    const claimDenied = denied || ["order-mismatch","order-ineligible"].includes(fault);
+    const claimDenied = denied || ["order-mismatch","order-ineligible","old-database-protocol"].includes(fault);
     assertEquals(response.status, success ? 200 : denied || fault === "readback-retired" ? 403 : fault === "order-mismatch" ? 400 : fault === "readback-pending" ? 202 : 503);
     const body = await response.json();
     if (!claimDenied && fault !== "missing-ingest-authority" && fault !== "readback-retired" && fault !== "claim-key-mismatch") assertEquals(body.ok, success);
     assertEquals(confirms, success && !explicitRead ? 1 : 0);
     const noProvider = claimDenied || fault === "missing-ingest-authority" || fault === "readback-pending" || fault === "claim-key-mismatch";
-    const singleProvider = explicitRead || ["ineligible-pending", "readback-only", "unsigned-ingest", "ingest-invalid-json", "ingest-invalid-utf8", "ingest-oversized"].includes(fault);
+    const singleProvider = explicitRead || ["ineligible-pending", "ineligible-wrong-digest", "readback-only", "unsigned-ingest", "ingest-invalid-json", "ingest-invalid-utf8", "ingest-oversized"].includes(fault);
     assertEquals(calls, noProvider ? 0 : singleProvider ? 1 : 2);
     if (explicitRead) assertEquals(reads, fault === "readback-pending" ? 1 : 2);
     if (success) assertEquals(body.readback_state, "confirmed");
@@ -167,6 +167,6 @@ async function runScenario(fault: Fault) {
 for (const fault of ["valid", "missing", "tampered", "key", "reference", "timestamp", "timeout", "unsigned-ingest",
   "ingest-timeout", "duplicate-409", "wrong-ingest-binding", "missing-ingest-binding",
   "readback-valid", "readback-retired", "readback-changed", "readback-pending", "readback-only",
-  "ingest-body-error", "body-error-wrong-binding", "ingest-invalid-json", "ingest-invalid-utf8", "ingest-oversized", "claim-key-mismatch", "gate-role-denied", "order-mismatch", "order-ineligible", "history-denied", "ineligible-pending", "missing-ingest-authority"] as const) {
+  "ingest-body-error", "body-error-wrong-binding", "ingest-invalid-json", "ingest-invalid-utf8", "ingest-oversized", "claim-key-mismatch", "gate-role-denied", "order-mismatch", "order-ineligible", "history-denied", "ineligible-pending", "missing-ingest-authority", "ineligible-wrong-digest", "old-database-protocol"] as const) {
   Deno.test("WA-18 signed HTTP-to-confirm boundary: " + fault, () => runScenario(fault));
 }

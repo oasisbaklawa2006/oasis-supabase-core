@@ -101,7 +101,7 @@ export async function handleScanRequest(request: Request, clientFactory = create
     ? null : body.scan_history_id;
   if (historyId !== null && !validUuid(historyId)) return reply(400, { error: "invalid_request" });
 
-  const { data: claimed, error: claimError } = await admin.rpc("trace_scan_claim_v1", {
+  const { data: claimed, error: claimError } = await admin.rpc("trace_scan_claim_v2", {
     p_operator_id: actor, p_session_id: sessionId, p_idempotency_key: key,
     p_payload: payload, p_scan_history_id: historyId,
   });
