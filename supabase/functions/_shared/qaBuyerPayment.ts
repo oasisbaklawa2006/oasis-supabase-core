@@ -26,11 +26,28 @@ function equalHash(expected: string, provided: string) {
 
 // Parse only after verifying the signature over the original provider fields.
 // Bound the whole part as before; scale integer rupees and right-pad fractional paise.
+function readAsciiDigits(value: string, maxDigits: number): number | null {
+  if (value.length === 0 || value.length > maxDigits) return null;
+  let result = 0;
+  for (const char of value) {
+    const digit = char.charCodeAt(0) - 48;
+    if (digit < 0 || digit > 9) return null;
+    result = result * 10 + digit;
+  }
+  return result;
+}
+
 function parseReceiptAmountMinor(amount: string): number | null {
-  const match = /^(\d{1,13})(?:\.(\d{1,2}))?$/.exec(amount);
-  if (!match || match[0] !== amount) return null;
-  const minor = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-  return Number.isSafeInteger(minor) ? minor : null;
+  if (amount.length > 16) return null;
+  const point = amount.indexOf(".");
+  const rupees = readAsciiDigits(point < 0 ? amount : amount.slice(0, point), 13);
+  if (rupees === null) return null;
+  if (point < 0) return rupees * 100;
+  const fraction = amount.slice(point + 1);
+  const digits = readAsciiDigits(fraction, 2);
+  if (digits === null) return null;
+  // Thirteen rupee digits and two paise digits always fit a safe integer.
+  return rupees * 100 + digits * (fraction.length === 1 ? 10 : 1);
 }
 
 export async function handleQaPayment(request: Request, env: PaymentEnvironment, send: typeof fetch) {
