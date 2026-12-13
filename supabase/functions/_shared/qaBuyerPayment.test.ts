@@ -128,3 +128,86 @@ Deno.test("disabled or absent Easebuzz flag never reserves or reconciles a payme
     expect(calls, 2);
   }
 });
+
+async function signedReceipt(amount: string, txnid = id): Promise<URLSearchParams> {
+  const fields = new URLSearchParams({
+    key: env.QA_EASEBUZZ_MERCHANT_KEY, txnid, amount, status: "success",
+    firstname: "Oasis QA", email: env.QA_EASEBUZZ_FIXTURE_EMAIL, productinfo: "Oasis QA Buyer Advance",
+  });
+  const sequence = [env.QA_EASEBUZZ_SALT, "success", ...Array(10).fill(""), fields.get("email"),
+    fields.get("firstname"), fields.get("productinfo"), amount, txnid, fields.get("key")].join("|");
+  const digest = await crypto.subtle.digest("SHA-512", new TextEncoder().encode(sequence));
+  fields.set("hash", Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""));
+  return fields;
+}
+
+Deno.test("signed whole, one-decimal and two-decimal receipts reconcile exact integer paise", async () => {
+  for (const [amount, minor] of [
+    ["2000", 200000], ["2000.0", 200000], ["2000.00", 200000],
+    ["2000.1", 200010], ["2000.01", 200001], ["0.01", 1],
+    ["9999999999999.99", 999999999999999],
+  ] as const) {
+    let calls = 0;
+    const send: typeof fetch = async (target, init) => {
+      expect(String(target), qa + "/rest/v1/rpc/reconcile_qa_buyer_payment_v1");
+      const data = JSON.parse(String(init?.body));
+      expect(data.p_session_id, id);
+      expect(data.p_provider_payment_id, id);
+      expect(data.p_amount_minor, minor);
+      expect(Number.isSafeInteger(data.p_amount_minor), true);
+      expect(new Headers(init?.headers).get("authorization"), "Bearer test-service");
+      calls++;
+      return Response.json(null);
+    };
+    const result = await handleQaPayment(new Request(url + "/callback", {
+      method: "POST", body: await signedReceipt(amount),
+    }), (k) => env[k], send);
+    expect(result.status, 200);
+    expect(calls, 1);
+  }
+});
+
+Deno.test("signed malformed currency and uppercase session IDs fail before reconciliation", async () => {
+  let calls = 0;
+  const send: typeof fetch = async () => { calls++; return Response.json(null); };
+  for (const amount of ["", "2000.", ".1", "2000.001", "2,000.00", "2e3", "+2000", "-2000",
+    " 2000", "2000 ", "2000\n", "2000\r", "10000000000000", "NaN", "Infinity", "２０００"]) {
+    const result = await handleQaPayment(new Request(url + "/callback", {
+      method: "POST", body: await signedReceipt(amount),
+    }), (k) => env[k], send);
+    expect(result.status, 400);
+  }
+  const uppercase = await handleQaPayment(new Request(url + "/callback", {
+    method: "POST", body: await signedReceipt("2000.0", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"),
+  }), (k) => env[k], send);
+  expect(uppercase.status, 400);
+  expect(calls, 0);
+});
+
+Deno.test("signed paise mismatch remains rejected by the authoritative reconciliation RPC", async () => {
+  let calls = 0;
+  const send: typeof fetch = async (target, init) => {
+    expect(String(target), qa + "/rest/v1/rpc/reconcile_qa_buyer_payment_v1");
+    expect(JSON.parse(String(init?.body)).p_amount_minor, 200001);
+    calls++;
+    return Response.json({ code: "22023", message: "PAYMENT_RECEIPT_MISMATCH" }, { status: 400 });
+  };
+  const result = await handleQaPayment(new Request(url + "/callback", {
+    method: "POST", body: await signedReceipt("2000.01"),
+  }), (k) => env[k], send);
+  expect(result.status, 503);
+  expect((await result.json()).error, "payment_unavailable");
+  expect(calls, 1);
+});
+
+Deno.test("equivalent decimal reformatting without re-signing is still rejected", async () => {
+  let calls = 0;
+  const send: typeof fetch = async () => { calls++; return Response.json(null); };
+  const fields = await signedReceipt("2000.00");
+  fields.set("amount", "2000.0");
+  const result = await handleQaPayment(new Request(url + "/callback", {
+    method: "POST", body: fields,
+  }), (k) => env[k], send);
+  expect(result.status, 403);
+  expect(calls, 0);
+});

@@ -24,6 +24,32 @@ function equalHash(expected: string, provided: string) {
   return diff === 0;
 }
 
+// Parse only after verifying the signature over the original provider fields.
+// Bound the whole part as before; scale integer rupees and right-pad fractional paise.
+function readAsciiDigits(value: string, maxDigits: number): number | null {
+  if (value.length === 0 || value.length > maxDigits) return null;
+  let result = 0;
+  for (const char of value) {
+    const digit = char.charCodeAt(0) - 48;
+    if (digit < 0 || digit > 9) return null;
+    result = result * 10 + digit;
+  }
+  return result;
+}
+
+function parseReceiptAmountMinor(amount: string): number | null {
+  if (amount.length > 16) return null;
+  const point = amount.indexOf(".");
+  const rupees = readAsciiDigits(point < 0 ? amount : amount.slice(0, point), 13);
+  if (rupees === null) return null;
+  if (point < 0) return rupees * 100;
+  const fraction = amount.slice(point + 1);
+  const digits = readAsciiDigits(fraction, 2);
+  if (digits === null) return null;
+  // Thirteen rupee digits and two paise digits always fit a safe integer.
+  return rupees * 100 + digits * (fraction.length === 1 ? 10 : 1);
+}
+
 export async function handleQaPayment(request: Request, env: PaymentEnvironment, send: typeof fetch) {
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" });
   const isCallback = new URL(request.url).pathname.endsWith("/payment-provider-create-session/callback");
@@ -88,10 +114,10 @@ export async function handleQaPayment(request: Request, env: PaymentEnvironment,
         ...[...signedFields].reverse().map((name) => fields.get(name) ?? "")]);
       if (!equalHash(expected, fields.get("hash") ?? "")) return json(403, { error: "invalid_receipt" });
       const id = fields.get("txnid") ?? "";
-      const amount = fields.get("amount") ?? "";
-      if (!uuid.test(id) || !/^\d{1,13}\.\d{2}$/.test(amount)) return json(400, { error: "invalid_receipt" });
+      const amountMinor = parseReceiptAmountMinor(fields.get("amount") ?? "");
+      if (!uuid.test(id) || amountMinor === null) return json(400, { error: "invalid_receipt" });
       const result = await rpc("reconcile_qa_buyer_payment_v1",
-        { p_session_id: id, p_amount_minor: Number(amount.replace(".", "")), p_provider_payment_id: id },
+        { p_session_id: id, p_amount_minor: amountMinor, p_provider_payment_id: id },
         serviceBearer, service);
       return result.ok ? json(200, { ok: true }) : unavailable();
     }
