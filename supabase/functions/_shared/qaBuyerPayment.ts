@@ -24,6 +24,15 @@ function equalHash(expected: string, provided: string) {
   return diff === 0;
 }
 
+// Parse only after verifying the signature over the original provider fields.
+// Bound the whole part as before; scale integer rupees and right-pad fractional paise.
+function parseReceiptAmountMinor(amount: string): number | null {
+  const match = /^(\d{1,13})(?:\.(\d{1,2}))?$/.exec(amount);
+  if (!match || match[0] !== amount) return null;
+  const minor = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  return Number.isSafeInteger(minor) ? minor : null;
+}
+
 export async function handleQaPayment(request: Request, env: PaymentEnvironment, send: typeof fetch) {
   if (request.method !== "POST") return json(405, { error: "method_not_allowed" });
   const isCallback = new URL(request.url).pathname.endsWith("/payment-provider-create-session/callback");
@@ -88,10 +97,10 @@ export async function handleQaPayment(request: Request, env: PaymentEnvironment,
         ...[...signedFields].reverse().map((name) => fields.get(name) ?? "")]);
       if (!equalHash(expected, fields.get("hash") ?? "")) return json(403, { error: "invalid_receipt" });
       const id = fields.get("txnid") ?? "";
-      const amount = fields.get("amount") ?? "";
-      if (!uuid.test(id) || !/^\d{1,13}\.\d{2}$/.test(amount)) return json(400, { error: "invalid_receipt" });
+      const amountMinor = parseReceiptAmountMinor(fields.get("amount") ?? "");
+      if (!uuid.test(id) || amountMinor === null) return json(400, { error: "invalid_receipt" });
       const result = await rpc("reconcile_qa_buyer_payment_v1",
-        { p_session_id: id, p_amount_minor: Number(amount.replace(".", "")), p_provider_payment_id: id },
+        { p_session_id: id, p_amount_minor: amountMinor, p_provider_payment_id: id },
         serviceBearer, service);
       return result.ok ? json(200, { ok: true }) : unavailable();
     }
