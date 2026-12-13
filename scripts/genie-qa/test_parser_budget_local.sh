@@ -86,6 +86,19 @@ BEGIN
   THEN RAISE EXCEPTION 'unexpected role grants'; END IF;
 END $$;
 SQL
+# Preserve the retired candidate's exact run/expiry mismatch negative cases.
+# All inputs are synthetic literals against the runner-local database.
+test "$(pg -Atq -c "SET ROLE service_role; SELECT public.genie_qa_reserve_parser_request_v1(
+    '00000000-0000-4000-8000-000000000099',
+    '00000000-0000-4000-8000-000000000002',
+    '00000000-0000-4000-8000-000000000004', repeat('a',64),
+    (SELECT expires_at FROM genie_qa_parser_budget.run_window));")" = f
+test "$(pg -Atq -c "SET ROLE service_role; SELECT public.genie_qa_reserve_parser_request_v1(
+    '00000000-0000-4000-8000-000000000001',
+    '00000000-0000-4000-8000-000000000002',
+    '00000000-0000-4000-8000-000000000004', repeat('a',64),
+    (SELECT expires_at + interval '1 second' FROM genie_qa_parser_budget.run_window));")" = f
+test "$(pg -Atq -c 'SELECT reserved_mask FROM genie_qa_parser_budget.run_window')" = 0
 # Both clients attempt identical slot; row lock guarantees exactly one winner.
 probe() {
   pg -Atq -c "SET ROLE service_role; SELECT public.genie_qa_reserve_parser_request_v1(
