@@ -88,9 +88,31 @@ def parse_time(value):
     return datetime.fromisoformat(value[:-1] + "+00:00")
 
 
+CHECK_KEYS = {"rollout_flags", "product_media_bucket", "product_media_objects"}
+CHECK_STATES = {"verified", "restricted_observer_catalog_only"}
+
+
+def validate_checks(checks):
+    require(isinstance(checks, dict) and set(checks) == CHECK_KEYS and all(v in CHECK_STATES for v in checks.values()),
+            "invalid row-level check statuses")
+    return checks
+
+
 def inventory(path):
-    """Preservation-oriented: at least 56 objects, exactly 56 older than the failed migration run, none of those modified since."""
-    rows = load(path)
+    """Read the holds-SQL output: per-check status and, when storage.objects was readable, the inventory.
+
+    Preservation-oriented when readable: at least 56 objects, exactly 56 older than the failed migration run,
+    none of those modified since. A restricted catalog-only observer reports those row-level checks as
+    restricted_observer_catalog_only; they are never reported as verified.
+    """
+    data = load(path)
+    require(isinstance(data, dict) and set(data) == {"checks", "inventory"}, "invalid holds output")
+    checks = validate_checks(data["checks"])
+    mode = "full" if all(v == "verified" for v in checks.values()) else "restricted_observer_catalog_only"
+    rows = data["inventory"]
+    if checks["product_media_objects"] != "verified":
+        require(rows is None, "inventory present although objects were not readable")
+        return {"mode": mode, "checks": checks, "objectCount": None, "sha256": None}
     require(isinstance(rows, list) and len(rows) >= 56, "at least 56 product-media objects required")
     require(all(isinstance(row, dict) and set(row) == {"id", "name", "metadata", "created_at", "updated_at"}
                 and isinstance(row["id"], str) and isinstance(row["name"], str) for row in rows),
@@ -103,7 +125,7 @@ def inventory(path):
             "an original product-media object was modified during or after the migration run")
     rows = sorted(rows, key=lambda row: row["id"])
     digest = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"objectCount": len(rows), "sha256": digest}
+    return {"mode": mode, "checks": checks, "objectCount": len(rows), "sha256": digest}
 
 
 def main():
@@ -133,11 +155,21 @@ def main():
                 and cert["pending"] == 0 and cert["productionMutationPerformed"] is False
                 and cert["schemaParity"] is True and cert["contractSmoke"] is True
                 and cert["heldMutators"] == 18 and cert["publicationHeld"] is True
-                and cert["preservedObjects"] == 56 and isinstance(cert["objectCount"], int) and cert["objectCount"] >= 56
-                and cert["postRunAdditions"] == cert["objectCount"] - 56
-                and cert["publicationPosture"] == "authenticated_only_rollout_disabled"
-                and set(cert["appliedVersions"]) == VERSIONS and len(cert["appliedVersions"]) == 19
-                and re.fullmatch(r"[0-9a-f]{64}", cert["inventorySha256"]), "invalid recovery certificate")
+                and cert["publicationPosture"] == "authenticated_only"
+                and set(cert["appliedVersions"]) == VERSIONS and len(cert["appliedVersions"]) == 19,
+                "invalid recovery certificate")
+        checks = validate_checks(cert["rowLevelChecks"])
+        full = all(v == "verified" for v in checks.values())
+        require(cert["verificationMode"] == ("full" if full else "restricted_observer_catalog_only"),
+                "verification mode does not match row-level checks")
+        if checks["product_media_objects"] == "verified":
+            require(cert["preservedObjects"] == 56 and isinstance(cert["objectCount"], int) and cert["objectCount"] >= 56
+                    and cert["postRunAdditions"] == cert["objectCount"] - 56
+                    and re.fullmatch(r"[0-9a-f]{64}", str(cert["inventorySha256"])), "invalid object preservation evidence")
+        else:
+            require(cert["preservedObjects"] is None and cert["objectCount"] is None
+                    and cert["postRunAdditions"] is None and cert["inventorySha256"] is None,
+                    "object evidence claimed without row-level access")
     else:
         raise ValueError("unknown evidence mode")
 

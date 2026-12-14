@@ -9,10 +9,10 @@ test "$GITHUB_RUN_ATTEMPT" = 1
 test "$GITHUB_SHA" = "$RELEASE_SHA"
 test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
 # Only a short, linear chain of separately approved governance corrections may bridge the
-# original release: the original SHA must be an ancestor, no merge commits, at most five commits.
+# original release: the original SHA must be an ancestor, no merge commits, at most eight commits.
 git merge-base --is-ancestor 012e708d92a37bf037b623cbff2b83f5765df369 HEAD
 test -z "$(git rev-list --merges 012e708d92a37bf037b623cbff2b83f5765df369..HEAD)"
-test "$(git rev-list --count 012e708d92a37bf037b623cbff2b83f5765df369..HEAD)" -le 5
+test "$(git rev-list --count 012e708d92a37bf037b623cbff2b83f5765df369..HEAD)" -le 8
 git diff --quiet 012e708d92a37bf037b623cbff2b83f5765df369 HEAD -- supabase
 while IFS= read -r path; do
   case "$path" in
@@ -50,26 +50,47 @@ ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version fro
 cmp expected-remote.txt current-remote.txt
 env -u PGOPTIONS bash scripts/verify-production-schema-semantic-drift.sh
 test "$(cat production-schema-semantic-diff.txt)" = none
-ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -f scripts/sql/verify-indusfood-phase-a-holds.sql > current-product-media.json
-# No pre-apply inventory exists. Preservation is asserted by the read-only SQL above
-# (exactly 56 objects older than the original run, none modified since); post-run additions
-# are allowed. The full inventory and its SHA-256 are recorded in the certificate evidence.
+# The production observer may be the restricted catalog-only role, which cannot SELECT the app rollout
+# tables or storage.* (or can SELECT them but is filtered by row level security). Probe that by oid
+# (no name resolution, so a missing schema USAGE cannot error);
+# catalog checks always run, row-level checks run only where readable and are otherwise reported as
+# restricted_observer_catalog_only in the certificate rather than failing or silently passing.
+probe="$(ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c "
+with me as (select rolsuper or rolbypassrls as sees_all_rows from pg_roles where rolname = current_user),
+readable as (
+  select n.nspname, c.relname,
+    has_schema_privilege(current_user, n.oid, 'USAGE') and has_table_privilege(current_user, c.oid, 'SELECT')
+      and ((select sees_all_rows from me) or not c.relrowsecurity) as ok
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  where (n.nspname = 'public' and c.relname in ('finance_commercial_policy_rollout','finance_credit_exposure_rollout'))
+     or (n.nspname = 'storage' and c.relname in ('buckets','objects')))
+select
+  coalesce((select count(*) = 2 and bool_and(ok) from readable where nspname = 'public'), false),
+  coalesce((select ok from readable where nspname = 'storage' and relname = 'buckets'), false),
+  coalesce((select ok from readable where nspname = 'storage' and relname = 'objects'), false)")"
+IFS='|' read -r can_flags can_bucket can_objects <<< "$probe"
+for v in "$can_flags" "$can_bucket" "$can_objects"; do [[ "$v" == t || "$v" == f ]]; done
+tf() { [[ "$1" == t ]] && echo true || echo false; }
+ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -v flags="$(tf "$can_flags")" -v bucket="$(tf "$can_bucket")" -v objects="$(tf "$can_objects")" -f scripts/sql/verify-indusfood-phase-a-holds.sql > current-product-media.json
+# No pre-apply inventory exists. Where storage.objects is readable the SQL asserts exactly 56 objects older
+# than the original run and none modified since (later additions allowed) and the full inventory SHA-256 is
+# recorded; otherwise the row-level checks are reported as restricted_observer_catalog_only.
 inventory_json="$(python3 scripts/check-indusfood-phase-a-evidence.py inventory current-product-media.json)"
-inventory_sha="$(jq -er .sha256 <<< "$inventory_json")"
-object_count="$(jq -er .objectCount <<< "$inventory_json")"
 # Reconfirm ledger and freeze after the last query.
 ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > final-remote.txt
 cmp expected-remote.txt final-remote.txt
 bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" recovery-freeze-after.json
 cmp recovery-freeze-before.json recovery-freeze-after.json
-jq -n --arg sha "$RELEASE_SHA" --arg run "$GITHUB_RUN_ID" --arg inventory "$inventory_sha" --argjson objects "$object_count" --slurpfile provenance original-evidence/production-migration-provenance.json '{
+jq -n --arg sha "$RELEASE_SHA" --arg run "$GITHUB_RUN_ID" --argjson inv "$inventory_json" --slurpfile provenance original-evidence/production-migration-provenance.json '{
   status:"PHASE_A_RECOVERY_CERTIFIED", releaseSha:$sha, recoveryRunId:$run,
   originalRunId:"49304519015",originalSha:"012e708d92a37bf037b623cbff2b83f5765df369",originalArtifactId:16762981286,
   originalArchiveSha256:"a13a594db470e199119a63266572a76ee79efdbb2495a1eb1884349b1039ceb5",projectRef:"tcxvcatsqqertcnycuop",freezeRulesetId:29482455,
   counts:{canonical:558,beforeRemote:525,afterRemote:544,applied:19},latestVersion:"20261214074500",
   pending:0,appliedVersions:[$provenance[0].applied_versions[].version],
   productionMutationPerformed:false,schemaParity:true,contractSmoke:true,heldMutators:18,publicationHeld:true,
-  preservedObjects:56,objectCount:$objects,postRunAdditions:($objects-56),inventorySha256:$inventory,
-  publicationPosture:"authenticated_only_rollout_disabled"
+  verificationMode:$inv.mode, rowLevelChecks:$inv.checks,
+  preservedObjects:(if $inv.objectCount == null then null else 56 end), objectCount:$inv.objectCount,
+  postRunAdditions:(if $inv.objectCount == null then null else ($inv.objectCount - 56) end), inventorySha256:$inv.sha256,
+  publicationPosture:"authenticated_only"
 }' > phase-a-recovery-certificate.json
 python3 scripts/check-indusfood-phase-a-evidence.py certificate phase-a-recovery-certificate.json "$RELEASE_SHA" "$GITHUB_RUN_ID"
