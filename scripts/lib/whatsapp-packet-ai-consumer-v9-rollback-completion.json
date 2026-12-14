@@ -1,0 +1,43 @@
+{
+  "description": "Historical Git-derived rollback candidate for whatsapp-packet-ai-consumer v9; deployment-time attestation and present-source byte-match logs from run 40253064245. Current live version and bundle metadata were verified in the preceding audit; current live source byte equality must be re-established by the protected read-only capture, not asserted from matching file sizes. The existing completion helper rejects any version, bundle, file-set, byte, type-only or closure mismatch.",
+  "function": "whatsapp-packet-ai-consumer",
+  "liveVersion": 9,
+  "liveBundleSha256": "4ba153ed285eb4d901a937a883cae2c43de88316791731e071aeb770ed558a5c",
+  "provenanceCommit": "3680cdaf8b931e12e4f47744304c90210de54e6b",
+  "expectedClosureSha256": "66ca650c598f757cad82719e16d0ff322e324918744f2b9d56e496ed2f0dfcab",
+  "retrievedFiles": [
+    {
+      "path": "_shared/geminiProvider.ts",
+      "sha256": "7b25473ef06b225592c1192685d39e64264c8b8b7f31f54ca6ab1cedcb9cfe90"
+    },
+    {
+      "path": "_shared/integrationRetryContract.ts",
+      "sha256": "6a73f0f0bf0476c157e39d64747e8240ac58ba0793d7c643c51e708a45b7b533"
+    },
+    {
+      "path": "_shared/whatsappGovernedMediaFetch.ts",
+      "sha256": "f6afe1ac4221b4f26d91fb6ede1b83aa61e9511948ca8f9713038249f04af38a"
+    },
+    {
+      "path": "whatsapp-content-interpret/sanitize.ts",
+      "sha256": "50f25972c3dccc28bf724fe6ad3c9383471b3453ce952e685fe36bec968aeac8"
+    },
+    {
+      "path": "whatsapp-packet-ai-consumer/index.ts",
+      "sha256": "487f982b480518af53ff5a1ce47c3bd976d382c6cd1bd15fa157bc5b55764a23"
+    },
+    {
+      "path": "whatsapp-packet-ai-worker/index.ts",
+      "sha256": "22a8fa5415b48dfde5b775d4691fdaa6f59429c9a513af7c6c206667a2b2caa5"
+    }
+  ],
+  "completions": [
+    {
+      "path": "whatsapp-content-interpret/types.ts",
+      "sha256": "9ae086f43ebffd50bd17f10ac35f12d579505fac09efba0d67048c0642210a8c",
+      "gitBlob": "280a197a532802ec93ef65d89991ce6e8e8a8b8e",
+      "importedBy": "whatsapp-content-interpret/sanitize.ts",
+      "kind": "type-only"
+    }
+  ]
+}

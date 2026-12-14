@@ -13,6 +13,11 @@ on:
         required: true
         default: false
         type: boolean
+      db_prereq_run_id:
+        description: 'Exact-SHA successful Indusfood Phase A deployment run (required for new release)'
+        required: false
+        default: ''
+        type: string
       release_sha:
         description: 'Exact Core main commit authorized for this production Edge deployment'
         required: true
@@ -31,11 +36,11 @@ env:
   SUPABASE_CLI_VERSION: 2.117.0
   SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-packet-ai-worker
-  EXPECTED_LIVE_VERSION: "21"
+  EXPECTED_LIVE_VERSION: "24"
   EXPECTED_LIVE_BUNDLE_SHA: 41338f3ee07d09f35f640225c5ce31a1aa35bc22bb62aaa36f6330aaae467e69
-  DB_PREREQ_RUN_ID: "39143221217"
-  DB_PREREQ_SHA: 6a825ce8818d08b1c7089185cffb76208540c40b
-  DB_PREREQ_ARTIFACT: production-migration-deployment-6a825ce8818d08b1c7089185cffb76208540c40b
+  DB_PREREQ_RUN_ID: ${{ inputs.db_prereq_run_id }}
+  DB_PREREQ_SHA: ${{ inputs.release_sha }}
+  DB_PREREQ_ARTIFACT: production-migration-deployment-${{ inputs.release_sha }}
   # Recovery certification for deploy run 39173974661 (live promoted to v19).
   CERTIFIED_DEPLOY_VERSION: "19"
   CERTIFIED_DEPLOY_BUNDLE_SHA: 0f505f46f0d50f96ea63145c350b94db50eb2a7e6b08373934cee8ce85d4df28
@@ -44,7 +49,7 @@ env:
   SOURCE_DEPLOY_RUN_ID: "39173974661"
   # Candidate closure is independently computed in PR #441; do not confuse
   # this with REVIEWED_SOURCE_CLOSURE_SHA256 for historical v19/v20 certification.
-  CANDIDATE_WORKER_CLOSURE_SHA256: b18cd2eb890021295861c2ab7c73ba7adec97221a3651aca6fd62dba10b7863c
+  CANDIDATE_WORKER_CLOSURE_SHA256: cea81bcd1458f0f262aea7c9617a7cc06b939e0e0673ee6e57d556180e0c4566
 
 jobs:
   preflight:
@@ -76,6 +81,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA_INPUT"
           git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$RELEASE_SHA_INPUT" origin/main
+          test "$(git rev-parse origin/main)" = "$RELEASE_SHA_INPUT"
           test "$SUPABASE_PROJECT_REF" = "tcxvcatsqqertcnycuop"
           test -n "${SUPABASE_ACCESS_TOKEN:-}"
           test -n "${SUPABASE_DB_URL:-}"
@@ -109,10 +115,13 @@ jobs:
             bash scripts/check-whatsapp-packet-ai-worker-production-release.sh
           fi
 
-      - name: Set up pinned Supabase CLI
-        uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.SUPABASE_CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$SUPABASE_CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$SUPABASE_CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$SUPABASE_CLI_VERSION"
 
       - name: Build deterministic target source manifest
         shell: bash
@@ -138,28 +147,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          api="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID"
-          curl -fsS \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "$api" \
-            -o db-prerequisite-run.json
-          jq -e \
-            --arg expected_sha "$DB_PREREQ_SHA" \
-            '.status == "completed"
-             and .conclusion == "success"
-             and .head_sha == $expected_sha' \
-            db-prerequisite-run.json >/dev/null
-          curl -fsS \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "$api/artifacts?per_page=100" \
-            -o db-prerequisite-artifacts.json
-          jq -e \
-            --arg expected_name "$DB_PREREQ_ARTIFACT" \
-            '.artifacts | any(.name == $expected_name and .expired == false)' \
-            db-prerequisite-artifacts.json >/dev/null
-
+          [[ "$DB_PREREQ_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$DB_PREREQ_SHA" = "$RELEASE_SHA_INPUT"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID" > db-prerequisite-run.json
+          jq -e --arg sha "$DB_PREREQ_SHA" '.name == "Production Migration Release" and .path == ".github/workflows/production-migration-release.yml" and .event == "workflow_dispatch" and .head_branch == "main" and .head_sha == $sha and .status == "completed" and .conclusion == "success"' db-prerequisite-run.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID/jobs?per_page=100" > db-prerequisite-jobs.json
+          jq -e '.jobs | any(.name == "Approved production migration deployment" and .conclusion == "success")' db-prerequisite-jobs.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID/artifacts?per_page=100" > db-prerequisite-artifacts.json
+          jq -e --arg n "$DB_PREREQ_ARTIFACT" '[.artifacts[] | select(.name == $n and .expired == false)] | length == 1' db-prerequisite-artifacts.json >/dev/null
+      - name: Download Phase A deployment evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: production-migration-deployment-${{ inputs.release_sha }}
+          run-id: ${{ inputs.db_prereq_run_id }}
+          github-token: ${{ github.token }}
+          path: db-evidence
+      - name: Validate Phase A 525 to 558 migration provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -e --arg sha "$DB_PREREQ_SHA" --arg run "$DB_PREREQ_RUN_ID" --arg ref "$SUPABASE_PROJECT_REF" '.status == "success" and .core_commit_sha == $sha and .workflow_run_id == $run and .production_project_ref == $ref and .new_production_max_version == "20261214074500" and (.applied_versions | length == 33)' db-evidence/production-migration-provenance.json >/dev/null
+          test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' db-evidence/production-migration-list-before.txt | sort -u | wc -l)" -eq 525
+          test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' db-evidence/production-migration-list-after.txt | sort -u | wc -l)" -eq 558
+          bash scripts/check-indusfood-cutover-freeze.sh "$DB_PREREQ_SHA" active-main-freeze.json
+          cmp db-evidence/indusfood-freeze-before.json db-evidence/indusfood-freeze-after.json
+          cmp active-main-freeze.json db-evidence/indusfood-freeze-before.json
       - name: Verify production migration ledger includes PR 412 migrations
         shell: bash
         run: |
@@ -294,10 +306,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up pinned Supabase CLI
-        uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.SUPABASE_CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$SUPABASE_CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$SUPABASE_CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$SUPABASE_CLI_VERSION"
 
       - name: Rebuild exact target source manifest
         shell: bash
@@ -315,6 +330,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA_INPUT"
           git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$RELEASE_SHA_INPUT" origin/main
+          test "$(git rev-parse origin/main)" = "$RELEASE_SHA_INPUT"
           curl -fsS \
             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME" \
@@ -654,9 +670,13 @@ jobs:
              and .deployedBundleSha256 == $bundle' \
             source-evidence/deployment/whatsapp-packet-ai-worker-release-attestation.json >/dev/null
 
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.SUPABASE_CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$SUPABASE_CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$SUPABASE_CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$SUPABASE_CLI_VERSION"
 
       - name: Verify deployed source closure matches reviewed source
         shell: bash

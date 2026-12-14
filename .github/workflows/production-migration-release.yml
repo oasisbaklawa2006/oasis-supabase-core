@@ -27,6 +27,11 @@ on:
         required: true
         default: false
         type: boolean
+      indusfood_cutover:
+        description: 'Explicit owner approval of frozen 525 to 558 Indusfood cutover'
+        required: false
+        default: false
+        type: boolean
       release_sha:
         description: 'Exact Core main commit authorized for deploy=true'
         required: true
@@ -296,6 +301,7 @@ jobs:
       SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
       GH_TOKEN: ${{ github.token }}
       RELEASE_SHA_INPUT: ${{ inputs.release_sha }}
+      INDUSFOOD_CUTOVER: ${{ inputs.indusfood_cutover }}
     steps:
       - name: Bind deployment to certified dispatch commit
         shell: bash
@@ -337,8 +343,19 @@ jobs:
       - name: Apply pending migrations from Core main only
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
           bash scripts/check-no-open-migration-prs.sh
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA_INPUT"
+          remote_count="$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' production-migration-list-before.txt | sort -u | wc -l)"
+          candidate_count="$(find supabase/migrations -maxdepth 1 -type f -name '*.sql' | wc -l)"
+          if [[ "$INDUSFOOD_CUTOVER" == true || ( "$candidate_count" -eq 558 && "$remote_count" -lt 558 && -f supabase/migrations/20261214074500_ensure_product_media_bucket.sql ) ]]; then
+            test "$INDUSFOOD_CUTOVER" = true
+            test "$remote_count" -eq 525
+            test "$candidate_count" -eq 558
+            test -f supabase/migrations/20261214074500_ensure_product_media_bucket.sql
+            bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA_INPUT" indusfood-freeze-before.json
+          fi
           bash scripts/run-production-migration-overlay.sh --apply 2>&1 | tee production-db-push-result.txt
 
       - name: Verify production ledger after deployment
@@ -349,6 +366,11 @@ jobs:
           pending_after="$(awk '/^Pending append-only versions:/{flag=1;next} flag{print}' production-migration-ledger-report.txt)"
           test "$pending_after" = "none"
           supabase migration list --db-url "$SUPABASE_DB_URL" | tee production-migration-list-after.txt
+          if [[ "$INDUSFOOD_CUTOVER" == true ]]; then
+            test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' production-migration-list-after.txt | sort -u | wc -l)" -eq 558
+            bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA_INPUT" indusfood-freeze-after.json
+            cmp indusfood-freeze-before.json indusfood-freeze-after.json
+          fi
 
       - name: Verify production app-governed schema semantic parity
         shell: bash
@@ -407,5 +429,6 @@ jobs:
             production-contract-smoke.txt
             production-migration-applied-versions.json
             production-migration-provenance.json
+            indusfood-freeze-*.json
           if-no-files-found: warn
           retention-days: 90

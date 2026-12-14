@@ -33,7 +33,7 @@ gate(!data["continue-on-error"], "workflow-level continue-on-error")
 env = data.fetch("env")
 gate(env.fetch("PROJECT_REF") == "tcxvcatsqqertcnycuop", "wrong Production project")
 gate(env.fetch("FUNCTION_NAME") == "catalogue-ai-copy", "function scope changed")
-gate(env.fetch("EXPECTED_LIVE_VERSION").to_s == "45", "live version not pinned")
+gate(env.fetch("EXPECTED_LIVE_VERSION").to_s == "48", "live version not pinned")
 gate(
   env.fetch("EXPECTED_LIVE_BUNDLE_SHA") == "04011f35550cb83536f421d328d60fb616b0d018a5a69a7719f7accb765bf0de",
   "live bundle SHA not pinned"
@@ -91,7 +91,7 @@ gate(capture.match?(/>\s*live-after-download\.json/) &&
   capture.match?(/jq -e[\s\S]*live-after-download\.json\s*>\s*\/dev\/null/) &&
   capture.include?("verify_jwt == true") &&
   capture.index("live-after-download.json") < capture.index("capture-live-edge-function-rollback-artifacts.sh"),
-  "source was not re-bound to v45 after download")
+  "source was not re-bound to v48 after download")
 summary = preflight.find { |x| x["name"] == "Publish the immutable archive identity for a separate owner review" }
 gate(!summary.nil? && summary.fetch("run").include?("GITHUB_STEP_SUMMARY"), "preflight artifact ID and SHA not reviewable")
 secret_guard = preflight.find { |x| x["name"] == "Fail closed if a deploy attempts to carry usable Production AI credentials" }
@@ -108,10 +108,10 @@ download = deploy_steps.find { |x| x["name"] == "Download exactly the independen
 gate(!download.nil? && download.fetch("with").fetch("run-id") == "${{ inputs.approved_preflight_run_id }}" &&
   download.fetch("with").fetch("artifact-ids") == "${{ inputs.approved_preflight_artifact_id }}",
   "rollback download not bound to reviewed immutable ID")
-baseline = deploy_steps.find { |x| x["name"] == "Verify rollback, exact current main and the unchanged v45 baseline" }
+baseline = deploy_steps.find { |x| x["name"] == "Verify rollback, exact current main and the unchanged v48 baseline" }
 gate(!baseline.nil? &&
-  baseline.fetch("run").lines.map(&:strip).include?(%q{test "$(sha256sum preflight/live-v45-rollback.tar.gz | awk '{print $1}')" = "$APPROVED_ROLLBACK_SHA256"}) &&
-  baseline.fetch("run").include?("cmp preflight/live-v45-manifest.json current-preflight/live-v45-manifest.json"),
+  baseline.fetch("run").lines.map(&:strip).include?(%q{test "$(sha256sum preflight/live-v48-rollback.tar.gz | awk '{print $1}')" = "$APPROVED_ROLLBACK_SHA256"}) &&
+  baseline.fetch("run").include?("cmp preflight/live-v48-manifest.json current-preflight/live-v48-manifest.json"),
   "approved rollback digest/current live manifest not checked")
 deploy_step = deploy_steps.find { |x| x["name"] == "Deploy catalogue-ai-copy ONLY; preserve JWT and existing secrets" }
 gate(!deploy_step.nil?, "missing named-function write step")

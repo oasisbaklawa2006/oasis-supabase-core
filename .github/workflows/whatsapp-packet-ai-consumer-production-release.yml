@@ -32,11 +32,11 @@ env:
   SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-packet-ai-consumer
   # Live baseline this release replaces (Core #454). Any drift fails closed.
-  EXPECTED_LIVE_VERSION: "5"
-  EXPECTED_LIVE_BUNDLE_SHA: 6132d9ed0591a37a82b05d5bcf11d6c608f188b82254b7e0b331faaa2d461903
+  EXPECTED_LIVE_VERSION: "9"
+  EXPECTED_LIVE_BUNDLE_SHA: 4ba153ed285eb4d901a937a883cae2c43de88316791731e071aeb770ed558a5c
   # Complete bundled dependency closure of the reviewed candidate (consumer, worker,
   # sanitizer, media fetch, provider, retry contract, type module), not the entrypoint alone.
-  CANDIDATE_CONSUMER_CLOSURE_SHA256: 66ca650c598f757cad82719e16d0ff322e324918744f2b9d56e496ed2f0dfcab
+  CANDIDATE_CONSUMER_CLOSURE_SHA256: 40b47f986850a65f4bfb59d4837940d51218a75803351dce649a0e02561013cb
   REQUIRED_HEALTHY_TICKS: "15"
   # Consumer-shaped results recorded per minute: the packet-AI and operator-reply cron jobs. Pinned because the
   # least-privilege release role cannot read the cron schema; a change needs review.
@@ -83,6 +83,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA_INPUT"
           git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$RELEASE_SHA_INPUT" origin/main
+          test "$(git rev-parse origin/main)" = "$RELEASE_SHA_INPUT"
           test "$SUPABASE_PROJECT_REF" = "tcxvcatsqqertcnycuop"
           test -n "${SUPABASE_ACCESS_TOKEN:-}"
           test -n "${SUPABASE_DB_URL:-}"
@@ -121,10 +122,13 @@ jobs:
           bash scripts/check-whatsapp-packet-ai-consumer-production-release.sh
           python3 -I scripts/tests/test-whatsapp-packet-ai-consumer-release-evidence.py
 
-      - name: Set up pinned Supabase CLI
-        uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.SUPABASE_CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$SUPABASE_CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$SUPABASE_CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$SUPABASE_CLI_VERSION"
 
       - name: Build deterministic target source manifest
         shell: bash
@@ -274,10 +278,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up pinned Supabase CLI
-        uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.SUPABASE_CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$SUPABASE_CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$SUPABASE_CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$SUPABASE_CLI_VERSION"
 
       - name: Rebuild exact target source manifest
         shell: bash
@@ -297,6 +304,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA_INPUT"
           git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$RELEASE_SHA_INPUT" origin/main
+          test "$(git rev-parse origin/main)" = "$RELEASE_SHA_INPUT"
           curl -fsS \
             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME" \
