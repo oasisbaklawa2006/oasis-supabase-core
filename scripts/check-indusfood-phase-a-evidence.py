@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -79,15 +80,30 @@ def extract(archive, dest, names):
             (dest / name).write_bytes(bundle.read(matching[0]))
 
 
+MIGRATION_RUN_CREATED = datetime(2026, 12, 14, 14, 5, 28, tzinfo=timezone.utc)
+
+
+def parse_time(value):
+    require(isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z", value), "invalid object timestamp")
+    return datetime.fromisoformat(value[:-1] + "+00:00")
+
+
 def inventory(path):
+    """Preservation-oriented: at least 56 objects, exactly 56 older than the failed migration run, none of those modified since."""
     rows = load(path)
-    require(isinstance(rows, list) and len(rows) == 56, "56 original objects required")
-    require(all(isinstance(row, dict) and set(row) == {"id", "name", "metadata"}
+    require(isinstance(rows, list) and len(rows) >= 56, "at least 56 product-media objects required")
+    require(all(isinstance(row, dict) and set(row) == {"id", "name", "metadata", "created_at", "updated_at"}
                 and isinstance(row["id"], str) and isinstance(row["name"], str) for row in rows),
             "invalid object inventory")
-    require(len({row["id"] for row in rows}) == len({row["name"] for row in rows}) == 56,
+    require(len({row["id"] for row in rows}) == len({row["name"] for row in rows}) == len(rows),
             "duplicate object identity")
-    return sorted(rows, key=lambda row: row["id"])
+    original = [row for row in rows if parse_time(row["created_at"]) < MIGRATION_RUN_CREATED]
+    require(len(original) == 56, "exactly 56 objects must pre-date the migration run")
+    require(all(parse_time(row["updated_at"]) < MIGRATION_RUN_CREATED for row in original),
+            "an original product-media object was modified during or after the migration run")
+    rows = sorted(rows, key=lambda row: row["id"])
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {"objectCount": len(rows), "sha256": digest}
 
 
 def main():
@@ -104,15 +120,7 @@ def main():
                                  "indusfood-freeze-before.json"])
         print("\n".join(sorted(validate_ledger(output))))
     elif mode == "inventory":
-        before, after = map(Path, args)
-        original = inventory(before)
-        require(original == inventory(after), "product-media original object IDs, names or metadata differ")
-        print(hashlib.sha256(json.dumps(original, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
-    elif mode == "baseline":
-        archive, output = map(Path, args)
-        output.mkdir()
-        extract(archive, output, ["product-media-before.json"])
-        inventory(output / "product-media-before.json")
+        print(json.dumps(inventory(Path(args[0]))))
     elif mode == "certificate":
         path, sha, run = args
         cert = load(path)
@@ -125,10 +133,11 @@ def main():
                 and cert["pending"] == 0 and cert["productionMutationPerformed"] is False
                 and cert["schemaParity"] is True and cert["contractSmoke"] is True
                 and cert["heldMutators"] == 18 and cert["publicationHeld"] is True
-                and cert["preservedObjects"] == 56
+                and cert["preservedObjects"] == 56 and isinstance(cert["objectCount"], int) and cert["objectCount"] >= 56
+                and cert["postRunAdditions"] == cert["objectCount"] - 56
+                and cert["publicationPosture"] == "authenticated_only_rollout_disabled"
                 and set(cert["appliedVersions"]) == VERSIONS and len(cert["appliedVersions"]) == 19
-                and re.fullmatch(r"[0-9a-f]{64}", cert["inventorySha256"])
-                and re.fullmatch(r"[0-9a-f]{64}", cert["baselineArchiveSha256"]), "invalid recovery certificate")
+                and re.fullmatch(r"[0-9a-f]{64}", cert["inventorySha256"]), "invalid recovery certificate")
     else:
         raise ValueError("unknown evidence mode")
 

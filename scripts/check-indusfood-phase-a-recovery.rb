@@ -17,7 +17,7 @@ def phase_b(job, name)
   guards = job.fetch("steps").select { |step| step["name"] == "Verify signed Phase A recovery certificate" }
   check(guards.size == 1, "missing unique signed recovery gate: #{name}")
   guard = guards.first
-  check(!guard["if"] && !guard["continue-on-error"], "conditional or nonfatal recovery gate")
+  check(!guard.key?("if") && !guard.key?("continue-on-error"), "conditional or nonfatal recovery gate")
   commands = active(guard)
   check(commands.first == "set -euo pipefail" &&
     commands.count { |line| line.match?(/\Abash scripts\/check-indusfood-phase-a-certificate\.sh "\$[A-Z_]+" "\$[A-Z_]+"\z/) } == 1,
@@ -37,12 +37,12 @@ def phase_a(data)
   check(job["permissions"] == {"contents"=>"read","actions"=>"read","attestations"=>"write","id-token"=>"write"}, "unexpected recovery scopes")
   check(!job.key?("env"), "recovery credentials must be step-scoped")
   steps = job.fetch("steps")
-  check(steps.size == 6 && steps.none? { |s| s["if"] || s["continue-on-error"] }, "unexpected recovery steps")
+  check(steps.size == 6 && steps.none? { |s| s.key?("if") || s.key?("continue-on-error") }, "unexpected recovery steps")
   check(steps[0]["uses"] == "actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd" && steps[0]["with"]["persist-credentials"] == false, "unsafe checkout")
   check(active(steps[1]) == ["ruby scripts/check-indusfood-phase-a-recovery.rb"], "missing recovery contract")
   check(active(steps[2]) == ['set -euo pipefail','bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"','export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"','test "$(supabase --version)" = "$CLI_VERSION"'], "wrong CLI installer")
   check(active(steps[3]) == ["bash scripts/certify-indusfood-phase-a-readonly.sh"], "wrong recovery implementation")
-  check(steps[3]["env"].keys.sort == %w[BASELINE_ARCHIVE_SHA256 BASELINE_ARTIFACT_ID GH_TOKEN RELEASE_SHA SUPABASE_DB_URL SUPABASE_PROJECT_REF], "unexpected recovery credentials")
+  check(steps[3]["env"].keys.sort == %w[GH_TOKEN RELEASE_SHA SUPABASE_DB_URL SUPABASE_PROJECT_REF], "unexpected recovery credentials")
   check(steps[4]["with"]["predicate-type"] == "https://appverse.dev/attestations/indusfood-phase-a-recovery/v1", "wrong predicate type")
   check(steps[4]["uses"] == "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6" && steps[4]["with"]["subject-path"] == "phase-a-recovery-certificate.json" && steps[4]["with"]["predicate-path"] == "phase-a-recovery-certificate.json", "unsigned recovery")
   check(steps[5]["uses"] == "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" && steps[5]["with"]["if-no-files-found"] == "error", "missing evidence publication")
@@ -64,6 +64,11 @@ phase_a(a)
   copy["jobs"]["certify_existing"]["steps"][i]["run"] = "# disabled"
   reject_mutation { phase_a(copy) }
 end
+[1, 2, 3, 4, 5].each do |i|
+  copy = Marshal.load(Marshal.dump(a))
+  copy["jobs"]["certify_existing"]["steps"][i]["if"] = false
+  reject_mutation { phase_a(copy) }
+end
 copy = Marshal.load(Marshal.dump(a))
 copy["jobs"]["deploy"]["if"] = "inputs.deploy == true"
 reject_mutation { phase_a(copy) }
@@ -78,6 +83,9 @@ reject_mutation { phase_a(copy) }
     reject_mutation { phase_b(copy, name) }
     copy["steps"].delete(step)
     reject_mutation { phase_b(copy, name) }
+    disabled = Marshal.load(Marshal.dump(job))
+    disabled["steps"].find { |s| s["name"] == "Verify signed Phase A recovery certificate" }["if"] = false
+    reject_mutation { phase_b(disabled, name) }
   end
 end
 puts "Phase A read-only recovery and all seven Phase B signed prerequisite contracts passed"

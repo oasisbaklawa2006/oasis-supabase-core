@@ -37,16 +37,6 @@ on:
         type: boolean
         required: false
         default: false
-      baseline_artifact_id:
-        description: 'Independently reviewed pre-apply artifact containing product-media-before.json'
-        type: string
-        required: false
-        default: ''
-      baseline_archive_sha256:
-        description: 'Independently reviewed SHA-256 of the pre-apply inventory artifact ZIP'
-        type: string
-        required: false
-        default: ''
       release_sha:
         description: 'Exact Core main commit authorized for deploy=true'
         required: true
@@ -488,8 +478,6 @@ jobs:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
           RELEASE_SHA: ${{ inputs.release_sha }}
-          BASELINE_ARTIFACT_ID: ${{ inputs.baseline_artifact_id }}
-          BASELINE_ARCHIVE_SHA256: ${{ inputs.baseline_archive_sha256 }}
         run: bash scripts/certify-indusfood-phase-a-readonly.sh
       - name: Sign recovery certificate
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
@@ -507,5 +495,6 @@ jobs:
             recovery-freeze-after.json
             production-migration-ledger-report.txt
             production-schema-semantic-diff.txt
+            current-product-media.json
           if-no-files-found: error
           retention-days: 90

@@ -47,7 +47,7 @@ gate(inputs.fetch("db_prereq_run_id").fetch("required") == true, "signed Phase A
   gate(matches.size == 1, "missing signed Phase A recovery check")
   active = matches.first.fetch("run").lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
   gate(active == ['set -euo pipefail', 'bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"'], "inactive recovery check")
-  gate(!matches.first["if"] && !matches.first["continue-on-error"], "conditional recovery check")
+  gate(!matches.first.key?("if") && !matches.first.key?("continue-on-error"), "conditional recovery check")
 end
 gate(jobs.keys.sort == %w[contract deploy preflight verify_existing], "unexpected or missing release job")
 expected_conditions = {

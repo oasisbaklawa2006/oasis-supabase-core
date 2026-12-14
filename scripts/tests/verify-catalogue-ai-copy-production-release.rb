@@ -14,6 +14,7 @@ def run_checker(checker, source)
 end
 abort "Valid release workflow rejected" unless run_checker(checker, source)
 cases = {
+  "disabled Phase A certificate step (if: false)" => source.sub("      - name: Verify signed Phase A recovery certificate\n", "      - name: Verify signed Phase A recovery certificate\n        if: false\n"),
   "disjunction bypass" => source.sub(" && inputs.rollback_approved == true", " || inputs.rollback_approved == true"),
   "nonfatal baseline" => source.sub("      - name: Verify pinned live v48 identity without displaying secrets\n", "      - name: Verify pinned live v48 identity without displaying secrets\n        continue-on-error: true\n"),
   "skipped baseline" => source.sub("      - name: Verify pinned live v48 identity without displaying secrets\n", "      - name: Verify pinned live v48 identity without displaying secrets\n        if: false\n"),

@@ -36,17 +36,46 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 phase_a.validate_ledger(root)
 
-    def test_object_inventory_identity(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "objects.json"
-            rows = [{"id": str(n), "name": f"object{n}", "metadata": {"size": n}} for n in range(56)]
-            path.write_text(json.dumps(rows))
-            self.assertEqual(len(phase_a.inventory(path)), 56)
-            rows[-1]["id"] = rows[0]["id"]
-            path.write_text(json.dumps(rows))
-            with self.assertRaises(ValueError):
-                phase_a.inventory(path)
+    def rows(self, count, created="2026-06-14T16:59:52.323160Z", updated=None):
+        return [{"id": f"id{n}", "name": f"object{n}", "metadata": {"size": n},
+                 "created_at": created, "updated_at": updated or created} for n in range(count)]
 
+    def write(self, tmp, rows):
+        path = Path(tmp) / "objects.json"
+        path.write_text(json.dumps(rows))
+        return path
+
+    def test_inventory_preserves_56_and_allows_additions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = phase_a.inventory(self.write(tmp, self.rows(56)))
+            self.assertEqual(result["objectCount"], 56)
+            self.assertRegex(result["sha256"], r"^[0-9a-f]{64}$")
+            extra = self.rows(56) + [{"id": "new", "name": "new", "metadata": {}, "created_at": "2026-12-15T01:00:00.000000Z",
+                                      "updated_at": "2026-12-15T01:00:00.000000Z"}]
+            self.assertEqual(phase_a.inventory(self.write(tmp, extra))["objectCount"], 57)
+
+    def test_inventory_rejects_loss_duplicates_and_modification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                phase_a.inventory(self.write(tmp, self.rows(55)))
+            dup = self.rows(56)
+            dup[-1]["id"] = dup[0]["id"]
+            with self.assertRaises(ValueError):
+                phase_a.inventory(self.write(tmp, dup))
+            modified = self.rows(56)
+            modified[3]["updated_at"] = "2026-12-14T15:00:00.000000Z"
+            with self.assertRaises(ValueError):
+                phase_a.inventory(self.write(tmp, modified))
+            # An object created before the run but extra to the 56 is also a contract violation.
+            with self.assertRaises(ValueError):
+                phase_a.inventory(self.write(tmp, self.rows(57)))
+
+    def test_inventory_digest_changes_with_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = phase_a.inventory(self.write(tmp, self.rows(56)))["sha256"]
+            changed = self.rows(56)
+            changed[0]["metadata"] = {"size": 999}
+            self.assertNotEqual(first, phase_a.inventory(self.write(tmp, changed))["sha256"])
 
 if __name__ == "__main__":
     unittest.main()
