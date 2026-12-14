@@ -14,7 +14,7 @@ trigger = data.fetch("on", data[true])
 gate(trigger.is_a?(Hash) && trigger.keys == ["workflow_dispatch"], "manual dispatch only")
 inputs = trigger.fetch("workflow_dispatch").fetch("inputs")
 required = %w[
-  release_sha deploy preview_uat_approved ai_disabled_verified rollback_approved
+  db_prereq_run_id release_sha deploy preview_uat_approved ai_disabled_verified rollback_approved
   ai_change_freeze_approved approved_preflight_run_id approved_preflight_artifact_id
   approved_rollback_sha256 verify_existing source_deployment_run_id
 ]
@@ -27,7 +27,7 @@ end
    source_deployment_run_id].each do |key|
   gate(inputs.fetch(key).fetch("default") == "", "unsafe #{key} input default")
 end
-gate(data.fetch("permissions") == {"contents" => "read", "actions" => "read"}, "write-capable workflow permissions")
+gate(data.fetch("permissions") == {"contents" => "read", "actions" => "read", "attestations" => "read"}, "write-capable workflow permissions")
 gate(data.fetch("concurrency").fetch("cancel-in-progress") == false, "unsafe concurrency cancellation")
 gate(!data["continue-on-error"], "workflow-level continue-on-error")
 env = data.fetch("env")
@@ -40,6 +40,15 @@ gate(
 )
 
 jobs = data.fetch("jobs")
+gate(inputs.fetch("db_prereq_run_id").fetch("required") == true, "signed Phase A run required")
+%w[preflight deploy].each do |name|
+  steps = jobs.fetch(name).fetch("steps")
+  matches = steps.select { |step| step["name"] == "Verify signed Phase A recovery certificate" }
+  gate(matches.size == 1, "missing signed Phase A recovery check")
+  active = matches.first.fetch("run").lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+  gate(active == ['set -euo pipefail', 'bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"'], "inactive recovery check")
+  gate(!matches.first["if"] && !matches.first["continue-on-error"], "conditional recovery check")
+end
 gate(jobs.keys.sort == %w[contract deploy preflight verify_existing], "unexpected or missing release job")
 expected_conditions = {
   "contract" => "inputs.verify_existing != true",

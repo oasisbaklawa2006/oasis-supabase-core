@@ -41,8 +41,8 @@ require_contains "$release" 'test "$PREVIEW_APPROVED" = true' "preview exercise 
 require_contains "$release" 'test "$ROLLBACK_APPROVED" = true' "rollback signoff"
 
 # Database prerequisite evidence.
-require_contains "$release" '.name == "Production Migration Release"' "migration release run binding"
-require_contains "$release" 'git merge-base --is-ancestor "$db_sha" "$RELEASE_SHA"' "migration ancestry check"
+require_contains "$release" 'bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$DB_PREREQ_RUN_ID"' "signed recovery run binding"
+require_contains "$release" 'git cat-file -e "$RELEASE_SHA:$MIGRATION_PROMOTION_PLAN"' "migration source binding"
 require_contains "$release" '20261202091000_catalogue_media_promotion_approval_v1.sql' "plan migration"
 require_contains "$release" '20261202092000_catalogue_media_promotion_claim_v1.sql' "claim migration"
 

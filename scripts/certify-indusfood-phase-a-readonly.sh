@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Only queries the deployed schema and immutable Actions evidence. No Production management token.
+set -euo pipefail
+: "${SUPABASE_DB_URL:?read-only environment DB URL required}"
+: "${BASELINE_ARTIFACT_ID:?independently reviewed pre-apply object inventory artifact required}"
+: "${BASELINE_ARCHIVE_SHA256:?independently reviewed archive digest required}"
+[[ "$BASELINE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+[[ "$BASELINE_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+test "$SUPABASE_PROJECT_REF" = tcxvcatsqqertcnycuop
+[[ "$SUPABASE_DB_URL" == *"$SUPABASE_PROJECT_REF"* ]]
+test -z "${SUPABASE_ACCESS_TOKEN:-}"
+test "$GITHUB_RUN_ATTEMPT" = 1
+test "$GITHUB_SHA" = "$RELEASE_SHA"
+test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+# Only a direct, separately approved governance correction may bridge the original release.
+test "$(git rev-parse HEAD^1)" = 012e708d92a37bf037b623cbff2b83f5765df369
+git diff --quiet 012e708d92a37bf037b623cbff2b83f5765df369 HEAD -- supabase
+while IFS= read -r path; do
+  case "$path" in
+    .github/workflows/production-migration-release.yml|.github/workflows/submit-central-scan-production-release.yml|.github/workflows/whatsapp-content-interpret-production-release.yml|.github/workflows/whatsapp-packet-ai-worker-production-release.yml|.github/workflows/catalogue-media-promote-production-release.yml|.github/workflows/catalogue-ai-copy-production-release.yml|.github/workflows/buyer-genie-ai-order-parse-production-release.yml|.github/workflows/whatsapp-packet-ai-consumer-production-release.yml|scripts/check-indusfood-*|scripts/certify-indusfood-phase-a-readonly.sh|scripts/check-catalogue-media-promote-production-release.sh|scripts/check-ai-order-parse-production-release.rb|scripts/check-catalogue-ai-copy-production-release.rb|scripts/check-production-write-authority.sh|scripts/sql/verify-indusfood-phase-a-holds.sql|scripts/tests/verify-indusfood-cutover-freeze.sh|scripts/tests/test-indusfood-phase-a-evidence.py|docs/runbooks/INDUSFOOD_2027_PRODUCTION_CUTOVER.md) ;;
+    *) echo "Unexpected recovery bridge path: $path" >&2; exit 1 ;;
+  esac
+done < <(git diff --name-only 012e708d92a37bf037b623cbff2b83f5765df369 HEAD)
+test "$(find supabase/migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 558
+bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" recovery-freeze-before.json
+jq -e '.updateRulesetIds | index(29482455) != null' recovery-freeze-before.json >/dev/null
+api="repos/$GITHUB_REPOSITORY/actions"
+gh api "$api/runs/49304519015" > original-run.json
+jq -e '.id == 49304519015 and .head_sha == "012e708d92a37bf037b623cbff2b83f5765df369" and .head_branch == "main" and .path == ".github/workflows/production-migration-release.yml" and .event == "workflow_dispatch" and .run_attempt == 1 and .status == "completed" and .conclusion == "failure"' original-run.json >/dev/null
+gh api "$api/runs/49304519015/attempts/1/jobs?per_page=100" > original-jobs.json
+jq -e 'any(.jobs[]; .name == "Production ledger and dry-run verification" and .conclusion == "success") and any(.jobs[]; .id == 151710108468 and .name == "Approved production migration deployment" and .conclusion == "failure" and any(.steps[]; .name == "Apply pending migrations from Core main only" and .conclusion == "success") and any(.steps[]; .name == "Verify production ledger after deployment" and .conclusion == "failure") and any(.steps[]; .name == "Generate migration provenance evidence" and .conclusion == "success") and any(.steps[]; .name == "Upload deployment evidence" and .conclusion == "success"))' original-jobs.json >/dev/null
+gh api "$api/artifacts/16762981286" > original-artifact.json
+jq -e '.id == 16762981286 and .workflow_run.id == 49304519015 and .workflow_run.head_sha == "012e708d92a37bf037b623cbff2b83f5765df369" and .expired == false and .digest == "sha256:a13a594db470e199119a63266572a76ee79efdbb2495a1eb1884349b1039ceb5" and .name == "production-migration-deployment-012e708d92a37bf037b623cbff2b83f5765df369"' original-artifact.json >/dev/null
+gh api "$api/artifacts/16762981286/zip" > original.zip
+python3 scripts/check-indusfood-phase-a-evidence.py original original.zip original-evidence > expected-remote.txt
+# The archival inventory must predate the successful write. A fresh count cannot
+# establish preservation. Require independently approved exact archive bytes.
+gh api "$api/artifacts/$BASELINE_ARTIFACT_ID" > baseline-artifact.json
+jq -e --arg hash "sha256:$BASELINE_ARCHIVE_SHA256" '.expired == false and .digest == $hash and .created_at < "2026-12-14T14:16:02Z" and .workflow_run.id > 0' baseline-artifact.json >/dev/null
+gh api "$api/artifacts/$BASELINE_ARTIFACT_ID/zip" > baseline.zip
+test "$(sha256sum baseline.zip | cut -d ' ' -f1)" = "$BASELINE_ARCHIVE_SHA256"
+python3 scripts/check-indusfood-phase-a-evidence.py baseline baseline.zip baseline-evidence
+# Every production connection defaults to read-only; queries are explicit
+# read-only transactions. Local schema replay uses a disposable local stack.
+export PGOPTIONS='-c default_transaction_read_only=on'
+test "$(psql "$SUPABASE_DB_URL" -X -A -t -v ON_ERROR_STOP=1 -c 'show transaction_read_only')" = on
+bash scripts/verify-production-migration-ledger.sh
+grep -Fxq 'Local migration count: 558' production-migration-ledger-report.txt
+grep -Fxq 'Remote migration count: 544' production-migration-ledger-report.txt
+grep -Fxq 'Latest remote version: 20261214074500' production-migration-ledger-report.txt
+test "$(awk '/^Pending append-only versions:/{flag=1;next} flag{print}' production-migration-ledger-report.txt)" = none
+psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > current-remote.txt
+cmp expected-remote.txt current-remote.txt
+bash scripts/verify-production-schema-semantic-drift.sh
+test "$(cat production-schema-semantic-diff.txt)" = none
+psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -f scripts/sql/verify-indusfood-phase-a-holds.sql > current-product-media.json
+inventory_sha="$(python3 scripts/check-indusfood-phase-a-evidence.py inventory baseline-evidence/product-media-before.json current-product-media.json)"
+# Reconfirm ledger and freeze after the last query.
+psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > final-remote.txt
+cmp expected-remote.txt final-remote.txt
+bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" recovery-freeze-after.json
+cmp recovery-freeze-before.json recovery-freeze-after.json
+jq -n --arg sha "$RELEASE_SHA" --arg run "$GITHUB_RUN_ID" --arg inventory "$inventory_sha" --arg baseline "$BASELINE_ARCHIVE_SHA256" --argjson baselineId "$BASELINE_ARTIFACT_ID" --slurpfile provenance original-evidence/production-migration-provenance.json '{
+  status:"PHASE_A_RECOVERY_CERTIFIED", releaseSha:$sha, recoveryRunId:$run,
+  originalRunId:"49304519015",originalSha:"012e708d92a37bf037b623cbff2b83f5765df369",originalArtifactId:16762981286,
+  originalArchiveSha256:"a13a594db470e199119a63266572a76ee79efdbb2495a1eb1884349b1039ceb5",projectRef:"tcxvcatsqqertcnycuop",freezeRulesetId:29482455,
+  counts:{canonical:558,beforeRemote:525,afterRemote:544,applied:19},latestVersion:"20261214074500",
+  pending:0,appliedVersions:[$provenance[0].applied_versions[].version],
+  productionMutationPerformed:false,schemaParity:true,contractSmoke:true,heldMutators:18,publicationHeld:true,
+  preservedObjects:56,inventorySha256:$inventory,baselineArchiveSha256:$baseline,baselineArtifactId:$baselineId
+}' > phase-a-recovery-certificate.json
+python3 scripts/check-indusfood-phase-a-evidence.py certificate phase-a-recovery-certificate.json "$RELEASE_SHA" "$GITHUB_RUN_ID"
