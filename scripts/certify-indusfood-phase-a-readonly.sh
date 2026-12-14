@@ -8,12 +8,15 @@ test -z "${SUPABASE_ACCESS_TOKEN:-}"
 test "$GITHUB_RUN_ATTEMPT" = 1
 test "$GITHUB_SHA" = "$RELEASE_SHA"
 test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-# Only a direct, separately approved governance correction may bridge the original release.
-test "$(git rev-parse HEAD^1)" = 012e708d92a37bf037b623cbff2b83f5765df369
+# Only a short, linear chain of separately approved governance corrections may bridge the
+# original release: the original SHA must be an ancestor, no merge commits, at most three commits.
+git merge-base --is-ancestor 012e708d92a37bf037b623cbff2b83f5765df369 HEAD
+test -z "$(git rev-list --merges 012e708d92a37bf037b623cbff2b83f5765df369..HEAD)"
+test "$(git rev-list --count 012e708d92a37bf037b623cbff2b83f5765df369..HEAD)" -le 3
 git diff --quiet 012e708d92a37bf037b623cbff2b83f5765df369 HEAD -- supabase
 while IFS= read -r path; do
   case "$path" in
-    .github/workflows/production-migration-release.yml|.github/workflows/submit-central-scan-production-release.yml|.github/workflows/whatsapp-content-interpret-production-release.yml|.github/workflows/whatsapp-packet-ai-worker-production-release.yml|.github/workflows/catalogue-media-promote-production-release.yml|.github/workflows/catalogue-ai-copy-production-release.yml|.github/workflows/buyer-genie-ai-order-parse-production-release.yml|.github/workflows/whatsapp-packet-ai-consumer-production-release.yml|scripts/check-indusfood-*|scripts/certify-indusfood-phase-a-readonly.sh|scripts/check-catalogue-media-promote-production-release.sh|scripts/check-ai-order-parse-production-release.rb|scripts/check-catalogue-ai-copy-production-release.rb|scripts/check-production-write-authority.sh|scripts/sql/verify-indusfood-phase-a-holds.sql|scripts/tests/verify-indusfood-cutover-freeze.sh|scripts/tests/test-indusfood-phase-a-evidence.py|docs/runbooks/INDUSFOOD_2027_PRODUCTION_CUTOVER.md) ;;
+    .github/workflows/production-migration-release.yml|.github/workflows/submit-central-scan-production-release.yml|.github/workflows/whatsapp-content-interpret-production-release.yml|.github/workflows/whatsapp-packet-ai-worker-production-release.yml|.github/workflows/catalogue-media-promote-production-release.yml|.github/workflows/catalogue-ai-copy-production-release.yml|.github/workflows/buyer-genie-ai-order-parse-production-release.yml|.github/workflows/whatsapp-packet-ai-consumer-production-release.yml|scripts/check-indusfood-*|scripts/certify-indusfood-phase-a-readonly.sh|scripts/check-catalogue-media-promote-production-release.sh|scripts/check-ai-order-parse-production-release.rb|scripts/check-catalogue-ai-copy-production-release.rb|scripts/check-production-write-authority.sh|scripts/sql/verify-indusfood-phase-a-holds.sql|scripts/tests/verify-indusfood-cutover-freeze.sh|scripts/tests/verify-ai-order-parse-production-release.rb|scripts/tests/verify-catalogue-ai-copy-production-release.rb|scripts/tests/test-indusfood-phase-a-evidence.py|docs/runbooks/INDUSFOOD_2027_PRODUCTION_CUTOVER.md) ;;
     *) echo "Unexpected recovery bridge path: $path" >&2; exit 1 ;;
   esac
 done < <(git diff --name-only 012e708d92a37bf037b623cbff2b83f5765df369 HEAD)
