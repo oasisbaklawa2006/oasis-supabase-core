@@ -51,27 +51,9 @@ cmp expected-remote.txt current-remote.txt
 env -u PGOPTIONS bash scripts/verify-production-schema-semantic-drift.sh
 test "$(cat production-schema-semantic-diff.txt)" = none
 # The production observer may be the restricted catalog-only role, which cannot SELECT the app rollout
-# tables or storage.* (or can SELECT them but is filtered by row level security). Probe that by oid
-# (no name resolution, so a missing schema USAGE cannot error);
-# catalog checks always run, row-level checks run only where readable and are otherwise reported as
-# restricted_observer_catalog_only in the certificate rather than failing or silently passing.
-probe="$(ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c "
-with me as (select rolsuper or rolbypassrls as sees_all_rows from pg_roles where rolname = current_user),
-readable as (
-  select n.nspname, c.relname,
-    has_schema_privilege(current_user, n.oid, 'USAGE') and has_table_privilege(current_user, c.oid, 'SELECT')
-      and ((select sees_all_rows from me) or not c.relrowsecurity) as ok
-  from pg_class c join pg_namespace n on n.oid = c.relnamespace
-  where (n.nspname = 'public' and c.relname in ('finance_commercial_policy_rollout','finance_credit_exposure_rollout'))
-     or (n.nspname = 'storage' and c.relname in ('buckets','objects')))
-select
-  coalesce((select count(*) = 2 and bool_and(ok) from readable where nspname = 'public'), false),
-  coalesce((select ok from readable where nspname = 'storage' and relname = 'buckets'), false),
-  coalesce((select ok from readable where nspname = 'storage' and relname = 'objects'), false)")"
-IFS='|' read -r can_flags can_bucket can_objects <<< "$probe"
-for v in "$can_flags" "$can_bucket" "$can_objects"; do [[ "$v" == t || "$v" == f ]]; done
-tf() { [[ "$1" == t ]] && echo true || echo false; }
-ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -v flags="$(tf "$can_flags")" -v bucket="$(tf "$can_bucket")" -v objects="$(tf "$can_objects")" -f scripts/sql/verify-indusfood-phase-a-holds.sql > current-product-media.json
+# tables or storage.*. The holds SQL probes readability itself, always runs the catalog checks, and reports
+# any row-level check it cannot read as restricted_observer_catalog_only instead of failing or passing it.
+ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -f scripts/sql/verify-indusfood-phase-a-holds.sql > current-product-media.json
 # No pre-apply inventory exists. Where storage.objects is readable the SQL asserts exactly 56 objects older
 # than the original run and none modified since (later additions allowed) and the full inventory SHA-256 is
 # recorded; otherwise the row-level checks are reported as restricted_observer_catalog_only.
