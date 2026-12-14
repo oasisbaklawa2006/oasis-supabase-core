@@ -13,7 +13,7 @@ Status: **OPEN — owner acceptance and outstanding evidence remain pending**. T
 
 The bundle SHA-256 is the current Supabase Management API `ezbr_sha256`, observed during this closeout. Preflight artifact IDs identify the reviewed or same-run archive indicated. Rollback hashes are the inner tarball SHA-256, not the GitHub outer ZIP digest. Owner review is pending where noted.
 
-| Function | Successful deployment | Version | Status | Gateway JWT | Current bundle SHA-256 | Approved preflight run / artifact | Deployment or final evidence artifact | Reviewed inner rollback SHA-256 |
+| Function | Successful deployment | Version | Status | Gateway JWT | Current bundle SHA-256 | Approved preflight run / artifact | Deployment or final evidence artifact | Inner rollback SHA-256 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | catalogue-media-promote | [49360427945](https://github.com/oasisbaklawa2006/oasis-supabase-core/actions/runs/49360427945) | 1 | ACTIVE | true | `a2c81decb85ac669d209fe994e28f0ea85d8d02749a3b6e46721755c95a93f5e` | first deploy / [16795576336](https://github.com/oasisbaklawa2006/oasis-supabase-core/actions/runs/49360427945/artifacts/16795576336) | [16795571458](https://github.com/oasisbaklawa2006/oasis-supabase-core/actions/runs/49360427945/artifacts/16795571458) | First deploy, no prior function archive |
 | catalogue-ai-copy | [49369382523](https://github.com/oasisbaklawa2006/oasis-supabase-core/actions/runs/49369382523) | 49 | ACTIVE | true | `141f5ce74ba12ddb7bc0434a2c6ac66fb7adbe9ba5d87e4866e2ced417781675` | 49361461849 / [16795402535](https://github.com/oasisbaklawa2006/oasis-supabase-core/actions/runs/49361461849/artifacts/16795402535) | [16799935085](https://github.com/oasisbaklawa2006/oasis-supabase-core/actions/runs/49369382523/artifacts/16799935085) | `571d083957d3a697fe59219919b760897380d25199e3112128da1a66d42b1e21` |
@@ -57,7 +57,7 @@ Observed 15 December 2026 (IST), using production catalog and read-only SELECT q
 
 ## Owner acceptance
 
-- [ ] I reviewed the deployment, rollback and Phase C evidence, including the remaining open items above.
+- [ ] I reviewed the [seven production release records](#seven-production-release-records), [negative probes](#negative-probes), [read-only production database checks](#read-only-production-database-checks), and [governance observations](#governance), including the remaining open items above.
 - [ ] I attest that all `CENTRAL_SCAN_*` secrets are absent in production and `AI_STUDIO_AI_ENABLED` is not `true`.
 - [ ] I accept the restricted-observer certificate limit and the direct read-only row-level checks described above.
 - [ ] I accept the intended Live Triage Producer and 3PGS aggregate hold posture, with supporting evidence attached.
