@@ -62,6 +62,10 @@ jobs:
       - name: Validate Edge Function deployment boundaries
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/check-edge-function-governance.sh
+
+      - name: Verify Indusfood named production Edge release contracts
+        if: needs.path-scope.outputs.edge_static == 'true'
+        run: ruby scripts/check-indusfood-edge-production-release.rb
       - name: Validate complete authentication registry
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/check-edge-function-auth-registry.sh
