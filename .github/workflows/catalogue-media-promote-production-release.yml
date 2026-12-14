@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       db_prereq_run_id:
-        description: "Completed successful Production Migration Release run that applied the two media-promotion migrations"
+        description: "Successful signed read-only Indusfood Phase A recovery run at release_sha"
         required: true
         type: string
       preview_exercise_approved:
@@ -38,6 +38,7 @@ on:
 permissions:
   contents: read
   actions: read
+  attestations: read
 
 concurrency:
   group: supabase-production-catalogue-media-promote
@@ -70,6 +71,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
         with:
@@ -130,22 +132,13 @@ jobs:
             test "$ROLLBACK_APPROVED" = true
           fi
           bash scripts/check-catalogue-media-promote-production-release.sh
-      - name: Verify the media-promotion migrations were released to Production
+      - name: Verify signed Phase A recovery certificate
         shell: bash
         run: |
           set -euo pipefail
-          api="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID"
-          curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api" -o db-run.json
-          jq -e '.name == "Production Migration Release" and .status == "completed" and .conclusion == "success" and .head_branch == "main"' db-run.json >/dev/null
-          db_sha="$(jq -r .head_sha db-run.json)"
-          [[ "$db_sha" =~ ^[0-9a-f]{40}$ ]]
-          # The released migration commit must be on the release history and must contain both migrations.
-          git merge-base --is-ancestor "$db_sha" "$RELEASE_SHA"
-          git cat-file -e "$db_sha:$MIGRATION_PROMOTION_PLAN"
-          git cat-file -e "$db_sha:$MIGRATION_PROMOTION_CLAIM"
-          curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/artifacts?per_page=100" -o db-artifacts.json
-          jq -e --arg n "production-migration-deployment-$db_sha" '.artifacts | any(.name == $n and .expired == false)' db-artifacts.json >/dev/null
-          printf 'Database prerequisite: run %s at %s\n' "$DB_PREREQ_RUN_ID" "$db_sha" >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$DB_PREREQ_RUN_ID"
+          git cat-file -e "$RELEASE_SHA:$MIGRATION_PROMOTION_PLAN"
+          git cat-file -e "$RELEASE_SHA:$MIGRATION_PROMOTION_CLAIM"
       - name: Verify the Studio origin secret name exists (names only)
         shell: bash
         env:
@@ -174,9 +167,13 @@ jobs:
             # First release: refuse if anything is already deployed under this name.
             test "$code" = 404
           fi
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
       - name: Build the deterministic source closure manifest
         shell: bash
         run: |
@@ -209,9 +206,22 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
+      - name: Verify signed Phase A recovery certificate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"
+
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
       - name: Re-verify exact current main and that the function is still absent
         shell: bash
         run: |
@@ -278,9 +288,13 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
       - name: Verify live version, JWT and exact reviewed source without writes
         shell: bash
         run: |

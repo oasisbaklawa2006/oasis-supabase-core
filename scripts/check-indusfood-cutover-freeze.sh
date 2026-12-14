@@ -12,8 +12,8 @@ test "$GITHUB_SHA" = "$release_sha"
 test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$release_sha"
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
-gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" | jq -eS --arg sha "$release_sha" '
-  [.[] | select(.type == "update") | .ruleset_id] as $ids
+gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100" | jq -eS --arg sha "$release_sha" '
+  [.[][] | select(.type == "update") | .ruleset_id] as $ids
   | if ($ids | length) > 0 and all($ids[]; type == "number" and . > 0 and floor == .)
     then {releaseSha:$sha, updateRulesetIds:($ids | unique | sort)}
     else error("no identifiable active update restriction on main")

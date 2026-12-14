@@ -13,6 +13,10 @@ on:
         required: true
         default: false
         type: boolean
+      db_prereq_run_id:
+        description: "Successful signed read-only Indusfood Phase A recovery run at release_sha"
+        required: true
+        type: string
       release_sha:
         description: 'Exact Core main commit authorized for this production Edge deployment'
         required: true
@@ -73,6 +77,15 @@ jobs:
           ref: ${{ inputs.release_sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify signed Phase A recovery certificate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA_INPUT" "$PHASE_A_RUN_ID"
 
       - name: Bind release to exact protected current main
         shell: bash
@@ -277,6 +290,15 @@ jobs:
           ref: ${{ inputs.release_sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify signed Phase A recovery certificate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA_INPUT" "$PHASE_A_RUN_ID"
 
       - name: Install locked Supabase CLI
         shell: bash

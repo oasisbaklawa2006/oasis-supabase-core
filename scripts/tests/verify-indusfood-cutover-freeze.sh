@@ -7,6 +7,12 @@ cat > "$work/gh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == api ]]
+if [[ "$2" == --paginate ]]; then
+  test "$3" = --slurp
+  test "$4" = "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100"
+  printf '[%s]\n' "$MOCK_RULES"
+  exit 0
+fi
 case "$2" in
   */git/ref/heads/main) printf '%s\n' "$MOCK_MAIN_SHA" ;;
   */rules/branches/main) printf '%s\n' "$MOCK_RULES" ;;

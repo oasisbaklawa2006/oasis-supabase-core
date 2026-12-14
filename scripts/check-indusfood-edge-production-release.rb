@@ -34,13 +34,13 @@ GUARD_DIGESTS = {
     },
     "preflight" => {
       "Bind exact main and explicit signoffs" => "53c80c5b6a09108afb5121335691d81bd04945ea901f9490756103eba5a9559c",
-      "Verify exact successful Phase A deployment run" => "fd245c0373d20981fc3f138d260d4b42a52b3792d3217e062ac9b83c0f814cd9",
-      "Validate production migration provenance and required versions" => "5e52765e41ec1302c58583ae03f6191b4e78231e30d8c787f9137fe315c534f7",
+      "Verify signed Phase A recovery certificate" => "56ff2838dfe5da9b7308d8ffc935c301a8ea0dee266a37fc251914134161deab",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
       "Pin live version and capture full rollback closure" => "03a728ddc2d083c168c5099b2a6d604d28c4cbfb956f628dc37234b947d28757",
       "Publish reviewable rollback identity" => "c18d5ebe1859f3c87101c0fcbcb1b3a4dc5b151a20f76bbedab93cf12dbae9a2",
     },
     "deploy" => {
+      "Verify signed Phase A recovery certificate" => "e1f20bbb41e74ba3c6d7ce51d971f27fbaadcd2d916d58f877b521d0d0eeaabd",
       "Bind independently reviewed read-only preflight" => "9cba6151b29f01b15e903516b3cdf343902b475b3bc7c6e08261a1464e67865c",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
       "Recheck exact reviewed source, rollback and live baseline" => "67bef7aa30bac36ef3fcf4af74bc57e3727f4c3aa0b661785ad75f6d9e8a2cc8",
@@ -52,6 +52,7 @@ GUARD_DIGESTS = {
       "Verify anonymous and invalid JWT rejection without business writes" => "df33b900248f2d752d6cd6d502bbde88900db5ad93281c18228aeea2244e4619",
     },
     "verify_existing" => {
+      "Verify signed Phase A recovery certificate" => "e1f20bbb41e74ba3c6d7ce51d971f27fbaadcd2d916d58f877b521d0d0eeaabd",
       "Verify original named deployment and reviewed rollback artifact" => "c714b8754f1f5f268960ccf0bee66ec2d1629cbd7c7fc6be3f3cb2aef19282b8",
       "Bind recovery to exact original intent and verified rollback" => "9b2ef0b71b3d93d7c054555a2330706ce1d94990c8dbc589cb8d7b633bbbe521",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
@@ -67,13 +68,13 @@ GUARD_DIGESTS = {
     },
     "preflight" => {
       "Bind exact main and explicit signoffs" => "53c80c5b6a09108afb5121335691d81bd04945ea901f9490756103eba5a9559c",
-      "Verify exact successful Phase A deployment run" => "fd245c0373d20981fc3f138d260d4b42a52b3792d3217e062ac9b83c0f814cd9",
-      "Validate production migration provenance and required versions" => "5e52765e41ec1302c58583ae03f6191b4e78231e30d8c787f9137fe315c534f7",
+      "Verify signed Phase A recovery certificate" => "56ff2838dfe5da9b7308d8ffc935c301a8ea0dee266a37fc251914134161deab",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
       "Pin live version and capture full rollback closure" => "91bf59b149e0b5b936008b6949add317b07a6f773a9061d2603a8cc7adacdbda",
       "Publish reviewable rollback identity" => "c18d5ebe1859f3c87101c0fcbcb1b3a4dc5b151a20f76bbedab93cf12dbae9a2",
     },
     "deploy" => {
+      "Verify signed Phase A recovery certificate" => "e1f20bbb41e74ba3c6d7ce51d971f27fbaadcd2d916d58f877b521d0d0eeaabd",
       "Bind independently reviewed read-only preflight" => "aabaf507516e3575619edead9ec605cd7136c60fc0ae48d17a3486fc114d8f30",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
       "Recheck exact reviewed source, rollback and live baseline" => "4d0dbaae2f6f973238f8985aaf7a5680159e3c8b631747a203ea1b01a9a5b5a2",
@@ -85,6 +86,7 @@ GUARD_DIGESTS = {
       "Verify anonymous and invalid JWT rejection without business writes" => "df33b900248f2d752d6cd6d502bbde88900db5ad93281c18228aeea2244e4619",
     },
     "verify_existing" => {
+      "Verify signed Phase A recovery certificate" => "e1f20bbb41e74ba3c6d7ce51d971f27fbaadcd2d916d58f877b521d0d0eeaabd",
       "Verify original named deployment and reviewed rollback artifact" => "4cc881446bb69d4f2f24fa8bc6e7b440f1de7b4d68383128e4ffdf97680a1a05",
       "Bind recovery to exact original intent and verified rollback" => "9b2ef0b71b3d93d7c054555a2330706ce1d94990c8dbc589cb8d7b633bbbe521",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
@@ -156,6 +158,9 @@ end
 
 # Credential-free executable mock tests for the same helper used at Phase A and Phase B.
 gate(system("bash", "scripts/tests/verify-indusfood-cutover-freeze.sh"), "freeze evidence fixtures failed")
+
+gate(system("ruby", "scripts/check-indusfood-phase-a-recovery.rb"), "Phase A recovery contract failed")
+gate(system("python3", "scripts/tests/test-indusfood-phase-a-evidence.py"), "Phase A evidence fixtures failed")
 
 BASELINES.each_key do |fn|
   data = YAML.safe_load(File.read(".github/workflows/#{fn}-production-release.yml"), aliases: false)

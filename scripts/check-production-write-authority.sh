@@ -51,6 +51,7 @@ fi
 # invocation site; referenced SQL files are independently required below to be
 # explicit read-only transactions.
 declare -A ALLOWED_READONLY_PSQL_FILES=(
+  ["scripts/certify-indusfood-phase-a-readonly.sh"]=1
   ["scripts/verify-production-migration-ledger.sh"]=1
   ["scripts/verify-production-schema-semantic-drift.sh"]=1
   ["scripts/diagnose-production-gstin-index-readonly.sh"]=1
@@ -70,6 +71,7 @@ declare -A ALLOWED_READONLY_PSQL_FILES=(
 # transaction; adding a new SQL file requires adding it here and satisfying the
 # same invariant.
 declare -A APPROVED_READONLY_SQL_FILES=(
+  ["scripts/sql/verify-indusfood-phase-a-holds.sql"]=1
   ["scripts/sql/public-schema-semantic-manifest.sql"]=1
   ["scripts/sql/platform-schema-semantic-manifest.sql"]=1
   ["scripts/sql/verify-admin-provision-user-production-db-prerequisites.sql"]=1

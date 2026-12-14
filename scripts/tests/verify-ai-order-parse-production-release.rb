@@ -15,6 +15,7 @@ end
 abort "Valid release workflow rejected" unless run_checker(checker, source)
 deploy = 'supabase functions deploy ai-order-parse --project-ref "$PROJECT_REF" --use-api'
 cases = {
+  "disabled Phase A certificate step (if: false)" => source.sub("      - name: Verify signed Phase A recovery certificate\n", "      - name: Verify signed Phase A recovery certificate\n        if: false\n"),
   "disjunction bypass" => source.sub(" && inputs.rollback_approved == true", " || inputs.rollback_approved == true"),
   "missing preview evidence gate" => source.sub(" && inputs.preview_uat_approved == true", ""),
   "nonfatal baseline" => source.sub("      - name: Verify pinned live v9 identity without displaying secrets\n", "      - name: Verify pinned live v9 identity without displaying secrets\n        continue-on-error: true\n"),

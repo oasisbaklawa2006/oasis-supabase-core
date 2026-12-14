@@ -28,10 +28,15 @@ on:
         default: false
         type: boolean
       indusfood_cutover:
-        description: 'Explicit owner approval of frozen 525 to 558 Indusfood cutover'
+        description: 'Explicit owner approval of frozen 525 to 544 Production ledger cutover (558 canonical files)'
         required: false
         default: false
         type: boolean
+      certify_existing:
+        description: 'Read-only recovery of original Indusfood run 49304519015; deploy must be false'
+        type: boolean
+        required: false
+        default: false
       release_sha:
         description: 'Exact Core main commit authorized for deploy=true'
         required: true
@@ -59,6 +64,7 @@ env:
 
 jobs:
   preflight:
+    if: inputs.certify_existing != true
     name: Production ledger and dry-run verification
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -293,7 +299,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     needs: preflight
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy == true
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy == true && inputs.certify_existing != true
     environment: supabase-production
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -349,7 +355,10 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA_INPUT"
           remote_count="$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' production-migration-list-before.txt | sort -u | wc -l)"
           candidate_count="$(find supabase/migrations -maxdepth 1 -type f -name '*.sql' | wc -l)"
-          if [[ "$INDUSFOOD_CUTOVER" == true || ( "$candidate_count" -eq 558 && "$remote_count" -lt 558 && -f supabase/migrations/20261214074500_ensure_product_media_bucket.sql ) ]]; then
+          if [[ "$INDUSFOOD_CUTOVER" == true ]]; then
+            test "$remote_count" -eq 525
+          fi
+          if [[ "$INDUSFOOD_CUTOVER" == true || ( "$candidate_count" -eq 558 && "$remote_count" -lt 544 && -f supabase/migrations/20261214074500_ensure_product_media_bucket.sql ) ]]; then
             test "$INDUSFOOD_CUTOVER" = true
             test "$remote_count" -eq 525
             test "$candidate_count" -eq 558
@@ -367,7 +376,8 @@ jobs:
           test "$pending_after" = "none"
           supabase migration list --db-url "$SUPABASE_DB_URL" | tee production-migration-list-after.txt
           if [[ "$INDUSFOOD_CUTOVER" == true ]]; then
-            test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' production-migration-list-after.txt | sort -u | wc -l)" -eq 558
+            python3 scripts/check-indusfood-phase-a-evidence.py delta .
+            test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' production-migration-list-after.txt | sort -u | wc -l)" -eq 544
             bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA_INPUT" indusfood-freeze-after.json
             cmp indusfood-freeze-before.json indusfood-freeze-after.json
           fi
@@ -431,4 +441,60 @@ jobs:
             production-migration-provenance.json
             indusfood-freeze-*.json
           if-no-files-found: warn
+          retention-days: 90
+
+  certify_existing:
+    name: Read-only Phase A recovery certification
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.certify_existing == true && inputs.deploy == false && inputs.indusfood_cutover == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: supabase-production-readonly
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify credential-free recovery contract
+        run: ruby scripts/check-indusfood-phase-a-recovery.rb
+      - name: Install locked CLI for disposable local semantic replay
+        shell: bash
+        env:
+          CLI_VERSION: 2.117.0
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
+      - name: Certify existing applied migrations and held contracts read-only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: bash scripts/certify-indusfood-phase-a-readonly.sh
+      - name: Sign recovery certificate
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: phase-a-recovery-certificate.json
+          predicate-type: https://appverse.dev/attestations/indusfood-phase-a-recovery/v1
+          predicate-path: phase-a-recovery-certificate.json
+      - name: Preserve signed Phase A recovery evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: indusfood-phase-a-recovery-${{ inputs.release_sha }}-${{ github.run_attempt }}
+          path: |
+            phase-a-recovery-certificate.json
+            recovery-freeze-before.json
+            recovery-freeze-after.json
+            production-migration-ledger-report.txt
+            production-schema-semantic-diff.txt
+            current-product-media.json
+          if-no-files-found: error
           retention-days: 90

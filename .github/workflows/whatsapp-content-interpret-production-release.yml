@@ -30,7 +30,7 @@ on:
         type: string
         default: ""
       db_prereq_run_id:
-        description: "Successful exact-SHA Phase A Production Migration Release run ID"
+        description: "Successful signed read-only Indusfood Phase A recovery run at release_sha"
         required: true
         type: string
       preview_uat_approved:
@@ -103,6 +103,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: denoland/setup-deno@ff4860f9d7236f320afa0f82b7e6457384805d05
         with:
@@ -140,6 +141,7 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Bind exact main and explicit signoffs
         shell: bash
@@ -162,36 +164,11 @@ jobs:
             [[ "$APPROVED_ROLLBACK_SHA" =~ ^[0-9a-f]{64}$ ]]
             test "$APPROVED_RUN_ID" != "$GITHUB_RUN_ID"
           fi
-      - name: Verify exact successful Phase A deployment run
+      - name: Verify signed Phase A recovery certificate
         shell: bash
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID" > db-run.json
-          jq -e --arg sha "$RELEASE_SHA" '.name == "Production Migration Release" and .path == ".github/workflows/production-migration-release.yml" and .event == "workflow_dispatch" and .head_branch == "main" and .head_sha == $sha and .status == "completed" and .conclusion == "success"' db-run.json >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID/jobs?per_page=100" > db-jobs.json
-          jq -e '.jobs | any(.name == "Approved production migration deployment" and .conclusion == "success")' db-jobs.json >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DB_PREREQ_RUN_ID/artifacts?per_page=100" > db-artifacts.json
-          jq -e --arg n "production-migration-deployment-$RELEASE_SHA" '[.artifacts[] | select(.name == $n and .expired == false)] | length == 1' db-artifacts.json >/dev/null
-      - name: Download Phase A deployment evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: production-migration-deployment-${{ inputs.release_sha }}
-          run-id: ${{ inputs.db_prereq_run_id }}
-          github-token: ${{ github.token }}
-          path: db-evidence
-      - name: Validate production migration provenance and required versions
-        shell: bash
-        run: |
-          set -euo pipefail
-          jq -e --arg sha "$RELEASE_SHA" --arg run "$DB_PREREQ_RUN_ID" --arg ref "$PROJECT_REF" '.status == "success" and .core_commit_sha == $sha and .workflow_run_id == $run and .production_project_ref == $ref and .new_production_max_version == "20261214074500" and (.applied_versions | length == 33)' db-evidence/production-migration-provenance.json >/dev/null
-          test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' db-evidence/production-migration-list-before.txt | sort -u | wc -l)" -eq 525
-          test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' db-evidence/production-migration-list-after.txt | sort -u | wc -l)" -eq 558
-          cmp db-evidence/indusfood-freeze-before.json db-evidence/indusfood-freeze-after.json
-          cmp active-main-freeze.json db-evidence/indusfood-freeze-before.json
-          cp db-evidence/indusfood-freeze-before.json phase-a-freeze.json
-          for version in 20261212033000 20261212050000 20261212050100 20261212090108 20261214074500; do
-            jq -e --arg v "$version" 'any(.[]; .version == $v)' db-evidence/production-migration-applied-versions.json >/dev/null
-          done
+          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$DB_PREREQ_RUN_ID"
       - name: Install locked Supabase CLI
         shell: bash
         run: |
@@ -270,7 +247,17 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify signed Phase A recovery certificate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"
+
       - name: Bind independently reviewed read-only preflight
         shell: bash
         run: |
@@ -448,7 +435,17 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify signed Phase A recovery certificate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"
+
       - name: Verify original named deployment and reviewed rollback artifact
         shell: bash
         run: |
