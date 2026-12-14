@@ -1,8 +1,8 @@
 name: Buyer Genie ai-order-parse Protected Production Release
 
 # Exactly one reviewed Edge Function (ai-order-parse). Never an automatic production deployment.
-# Promotes Production ai-order-parse from the pinned live v5 to current protected main (#565 bounded XLSX extraction).
-# Two dispatches: deploy=false is a read-only preflight that captures a restorable v5 rollback archive and publishes
+# Promotes Production ai-order-parse from the pinned live v9 to current protected main (#565 bounded XLSX extraction).
+# Two dispatches: deploy=false is a read-only preflight that captures a restorable v9 rollback archive and publishes
 # its run/artifact/SHA-256; deploy=true is a SEPARATE dispatch that must quote those independently reviewed values.
 on:
   workflow_dispatch:
@@ -22,7 +22,7 @@ on:
         type: boolean
         default: false
       rollback_approved:
-        description: "Independent release owner reviewed the restorable v5 rollback archive"
+        description: "Independent release owner reviewed the restorable v9 rollback archive"
         required: true
         type: boolean
         default: false
@@ -32,12 +32,12 @@ on:
         type: string
         default: ""
       approved_preflight_artifact_id:
-        description: "Reviewed v5 rollback artifact ID from that preflight run"
+        description: "Reviewed v9 rollback artifact ID from that preflight run"
         required: false
         type: string
         default: ""
       approved_rollback_sha256:
-        description: "SHA-256 of the exact reviewed archived v5 rollback tarball"
+        description: "SHA-256 of the exact reviewed archived v9 rollback tarball"
         required: false
         type: string
         default: ""
@@ -53,8 +53,8 @@ concurrency:
 env:
   PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: ai-order-parse
-  EXPECTED_LIVE_VERSION: "5"
-  EXPECTED_LIVE_BUNDLE_SHA: 4f4c48f94f787cd0fec068a3376fece455449b4dbb9ae427dda97aeade0e0004
+  EXPECTED_LIVE_VERSION: "9"
+  EXPECTED_LIVE_BUNDLE_SHA: b266c88cdc91bfda040aeefe61c8665c2e4c283f1a34b37ab0decefff27ccd07
   CLI_VERSION: 2.117.0
 
 jobs:
@@ -97,7 +97,7 @@ jobs:
           grep -A1 -Fx '[functions.ai-order-parse]' supabase/config.toml | grep -Fxq 'verify_jwt = true'
 
   preflight:
-    name: Read-only production baseline and restorable v5 capture
+    name: Read-only production baseline and restorable v9 capture
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -139,10 +139,14 @@ jobs:
             [[ "$REVIEWED_ROLLBACK_SHA256" =~ ^[0-9a-f]{64}$ ]]
           fi
           ruby scripts/check-ai-order-parse-production-release.rb
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
-      - name: Verify pinned live v5 identity without displaying secrets
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
+      - name: Verify pinned live v9 identity without displaying secrets
         shell: bash
         run: |
           set -euo pipefail
@@ -167,13 +171,13 @@ jobs:
           (cd rollback-source && supabase --workdir "$PWD" functions download ai-order-parse --project-ref "$PROJECT_REF" --use-api)
           test -s rollback-source/supabase/functions/ai-order-parse/index.ts
           # The platform version may change while the CLI downloads source.
-          # Recheck the entire pinned identity BEFORE labeling/publishing v5 rollback data.
+          # Recheck the entire pinned identity BEFORE labeling/publishing v9 rollback data.
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > live-after-download.json
           jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA"             '.slug == $fn and .status == "ACTIVE" and .version == $v and .verify_jwt == true and .ezbr_sha256 == $h'             live-after-download.json >/dev/null
-          bash scripts/capture-live-edge-function-rollback-artifacts.sh             rollback-source/supabase/functions ai-order-parse live-before.json             live-v5-manifest.json live-v5-rollback.tar.gz
+          bash scripts/capture-live-edge-function-rollback-artifacts.sh             rollback-source/supabase/functions ai-order-parse live-before.json             live-v9-manifest.json live-v9-rollback.tar.gz
           python3 scripts/edge-function-source-manifest.py             supabase/functions ai-order-parse --output candidate-manifest.json
           jq -e '.function == "ai-order-parse" and .fileCount >= 5' candidate-manifest.json >/dev/null
-          sha256sum live-v5-rollback.tar.gz > live-v5-rollback.sha256
+          sha256sum live-v9-rollback.tar.gz > live-v9-rollback.sha256
       - name: Preserve preflight evidence and rollback archive
         id: archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -181,9 +185,9 @@ jobs:
           name: ai-order-parse-preflight-${{ inputs.release_sha }}-${{ github.run_attempt }}
           path: |
             live-before-safe.json
-            live-v5-manifest.json
-            live-v5-rollback.tar.gz
-            live-v5-rollback.sha256
+            live-v9-manifest.json
+            live-v9-rollback.tar.gz
+            live-v9-rollback.sha256
             candidate-manifest.json
           if-no-files-found: error
           retention-days: 90
@@ -195,7 +199,7 @@ jobs:
           set -euo pipefail
           [[ "$REVIEWABLE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           printf 'Preflight run ID: %s\nReviewed rollback artifact ID: %s\n' "$GITHUB_RUN_ID" "$REVIEWABLE_ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
-          printf 'Reviewed rollback SHA-256: %s\n' "$(awk '{print $1}' live-v5-rollback.sha256)" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Reviewed rollback SHA-256: %s\n' "$(awk '{print $1}' live-v9-rollback.sha256)" >> "$GITHUB_STEP_SUMMARY"
           echo 'A SEPARATE workflow dispatch, with these exact values independently reviewed, is required for deploy=true.' >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
@@ -243,7 +247,7 @@ jobs:
           artifact-ids: ${{ needs.preflight.outputs.artifact_id }}
           path: current-preflight
           merge-multiple: true
-      - name: Verify rollback, exact current main and the unchanged v5 baseline
+      - name: Verify rollback, exact current main and the unchanged v9 baseline
         shell: bash
         run: |
           set -euo pipefail
@@ -255,18 +259,22 @@ jobs:
           test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
           test "$PROJECT_REF" = tcxvcatsqqertcnycuop
           test -n "$SUPABASE_ACCESS_TOKEN"
-          (cd preflight && sha256sum -c live-v5-rollback.sha256)
-          test "$(sha256sum preflight/live-v5-rollback.tar.gz | awk '{print $1}')" = "$APPROVED_ROLLBACK_SHA256"
-          cmp preflight/live-v5-manifest.json current-preflight/live-v5-manifest.json
+          (cd preflight && sha256sum -c live-v9-rollback.sha256)
+          test "$(sha256sum preflight/live-v9-rollback.tar.gz | awk '{print $1}')" = "$APPROVED_ROLLBACK_SHA256"
+          cmp preflight/live-v9-manifest.json current-preflight/live-v9-manifest.json
           cmp preflight/candidate-manifest.json current-preflight/candidate-manifest.json
           python3 scripts/edge-function-source-manifest.py             supabase/functions ai-order-parse --output candidate-now.json
           cmp candidate-now.json preflight/candidate-manifest.json
-          jq -e --arg v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA"             '.liveVersion == ($v|tonumber) and .bundleSha256 == $h and .captureMode == "live_download_closure"'             preflight/live-v5-manifest.json >/dev/null
+          jq -e --arg v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA"             '.liveVersion == ($v|tonumber) and .bundleSha256 == $h and .captureMode == "live_download_closure"'             preflight/live-v9-manifest.json >/dev/null
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > immediate-before.json
           jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA"             '.slug == $fn and .status == "ACTIVE" and .version == $v and .verify_jwt == true and .ezbr_sha256 == $h'             immediate-before.json >/dev/null
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
       - name: Deploy ai-order-parse ONLY; preserve JWT and existing secrets
         shell: bash
         run: |

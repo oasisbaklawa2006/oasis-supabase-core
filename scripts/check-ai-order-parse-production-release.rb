@@ -30,9 +30,9 @@ gate(!data["continue-on-error"], "workflow-level continue-on-error")
 env = data.fetch("env")
 gate(env.fetch("PROJECT_REF") == "tcxvcatsqqertcnycuop", "wrong Production project")
 gate(env.fetch("FUNCTION_NAME") == "ai-order-parse", "function scope changed")
-gate(env.fetch("EXPECTED_LIVE_VERSION").to_s == "5", "live version not pinned")
+gate(env.fetch("EXPECTED_LIVE_VERSION").to_s == "9", "live version not pinned")
 gate(
-  env.fetch("EXPECTED_LIVE_BUNDLE_SHA") == "4f4c48f94f787cd0fec068a3376fece455449b4dbb9ae427dda97aeade0e0004",
+  env.fetch("EXPECTED_LIVE_BUNDLE_SHA") == "b266c88cdc91bfda040aeefe61c8665c2e4c283f1a34b37ab0decefff27ccd07",
   "live bundle SHA not pinned"
 )
 
@@ -80,7 +80,7 @@ gate(capture.match?(/>\s*live-after-download\.json/) &&
   capture.match?(/jq -e[\s\S]*live-after-download\.json\s*>\s*\/dev\/null/) &&
   capture.include?("verify_jwt == true") &&
   capture.index("live-after-download.json") < capture.index("capture-live-edge-function-rollback-artifacts.sh"),
-  "source was not re-bound to v5 after download")
+  "source was not re-bound to v9 after download")
 summary = preflight.find { |x| x["name"] == "Publish the immutable archive identity for a separate owner review" }
 gate(!summary.nil? && summary.fetch("run").include?("GITHUB_STEP_SUMMARY"), "preflight artifact ID and SHA not reviewable")
 secret_guard = preflight.find { |x| x["name"] == "Require the Production Gemini secret by NAME only; never read or print values" }
@@ -98,10 +98,10 @@ download = deploy_steps.find { |x| x["name"] == "Download exactly the independen
 gate(!download.nil? && download.fetch("with").fetch("run-id") == "${{ inputs.approved_preflight_run_id }}" &&
   download.fetch("with").fetch("artifact-ids") == "${{ inputs.approved_preflight_artifact_id }}",
   "rollback download not bound to reviewed immutable ID")
-baseline = deploy_steps.find { |x| x["name"] == "Verify rollback, exact current main and the unchanged v5 baseline" }
+baseline = deploy_steps.find { |x| x["name"] == "Verify rollback, exact current main and the unchanged v9 baseline" }
 gate(!baseline.nil? &&
-  baseline.fetch("run").lines.map(&:strip).include?(%q{test "$(sha256sum preflight/live-v5-rollback.tar.gz | awk '{print $1}')" = "$APPROVED_ROLLBACK_SHA256"}) &&
-  baseline.fetch("run").include?("cmp preflight/live-v5-manifest.json current-preflight/live-v5-manifest.json"),
+  baseline.fetch("run").lines.map(&:strip).include?(%q{test "$(sha256sum preflight/live-v9-rollback.tar.gz | awk '{print $1}')" = "$APPROVED_ROLLBACK_SHA256"}) &&
+  baseline.fetch("run").include?("cmp preflight/live-v9-manifest.json current-preflight/live-v9-manifest.json"),
   "approved rollback digest/current live manifest not checked")
 deploy_step = deploy_steps.find { |x| x["name"] == "Deploy ai-order-parse ONLY; preserve JWT and existing secrets" }
 gate(!deploy_step.nil?, "missing named-function write step")

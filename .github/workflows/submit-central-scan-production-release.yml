@@ -14,10 +14,21 @@ on:
         required: true
         type: boolean
         default: false
-      expected_live_bundle_sha:
-        description: "Independently recorded live v40 bundle SHA-256"
+      cutover_freeze_approved:
+        description: "Independent owner has frozen main before Phase A through all seven Edge releases; no bypass"
         required: true
+        type: boolean
+        default: false
+      verify_existing:
+        description: "Read-only certify an advanced version from a completed deployment run; never redeploy"
+        required: true
+        type: boolean
+        default: false
+      source_deployment_run_id:
+        description: "Original deployment run ID, required for verify_existing"
+        required: false
         type: string
+        default: ""
       db_prereq_run_id:
         description: "Successful exact-SHA Phase A Production Migration Release run ID"
         required: true
@@ -51,6 +62,7 @@ on:
 permissions:
   contents: read
   actions: read
+  attestations: read
 
 concurrency:
   group: supabase-production-submit-central-scan
@@ -60,7 +72,8 @@ env:
   PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: submit-central-scan
   EXPECTED_LIVE_VERSION: "40"
-  EXPECTED_LIVE_BUNDLE_SHA: ${{ inputs.expected_live_bundle_sha }}
+  EXPECTED_LIVE_BUNDLE_SHA: 000c85a6db500095794ddf3e7f90a851b6aa91602bee278a5965c5f808812a68
+  CUTOVER_FREEZE_APPROVED: ${{ inputs.cutover_freeze_approved }}
   CLI_VERSION: 2.117.0
   RELEASE_SHA: ${{ inputs.release_sha }}
   DB_PREREQ_RUN_ID: ${{ inputs.db_prereq_run_id }}
@@ -73,6 +86,9 @@ jobs:
     steps:
       - name: Reject non-main dispatch before checkout
         shell: bash
+        env:
+          VERIFY_EXISTING: ${{ inputs.verify_existing }}
+          DEPLOY_REQUESTED: ${{ inputs.deploy }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
@@ -80,6 +96,10 @@ jobs:
           test "$GITHUB_SHA" = "$RELEASE_SHA"
           [[ "$EXPECTED_LIVE_BUNDLE_SHA" =~ ^[0-9a-f]{64}$ ]]
           [[ "$DB_PREREQ_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$CUTOVER_FREEZE_APPROVED" = true
+          if [[ "$VERIFY_EXISTING" == true ]]; then
+            test "$DEPLOY_REQUESTED" = false
+          fi
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
@@ -100,6 +120,7 @@ jobs:
 
   preflight:
     name: Read-only production baseline and rollback capture
+    if: inputs.verify_existing != true
     needs: contract
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -130,6 +151,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
           test "$PROJECT_REF" = tcxvcatsqqertcnycuop
+          test "$CUTOVER_FREEZE_APPROVED" = true
+          bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" active-main-freeze.json
           test -n "$SUPABASE_ACCESS_TOKEN"
           if [[ "$DEPLOY_REQUESTED" == true ]]; then
             test "$PREVIEW_APPROVED" = true
@@ -161,12 +184,21 @@ jobs:
         run: |
           set -euo pipefail
           jq -e --arg sha "$RELEASE_SHA" --arg run "$DB_PREREQ_RUN_ID" --arg ref "$PROJECT_REF" '.status == "success" and .core_commit_sha == $sha and .workflow_run_id == $run and .production_project_ref == $ref and .new_production_max_version == "20261214074500" and (.applied_versions | length == 33)' db-evidence/production-migration-provenance.json >/dev/null
+          test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' db-evidence/production-migration-list-before.txt | sort -u | wc -l)" -eq 525
+          test "$(awk -F '|' 'NF >= 2 {v=$2; gsub(/[^0-9]/,"",v); if(v ~ /^[0-9]{14}$/) print v}' db-evidence/production-migration-list-after.txt | sort -u | wc -l)" -eq 558
+          cmp db-evidence/indusfood-freeze-before.json db-evidence/indusfood-freeze-after.json
+          cmp active-main-freeze.json db-evidence/indusfood-freeze-before.json
+          cp db-evidence/indusfood-freeze-before.json phase-a-freeze.json
           for version in 20261212033000 20261212050000 20261212050100 20261212090108 20261214074500; do
             jq -e --arg v "$version" 'any(.[]; .version == $v)' db-evidence/production-migration-applied-versions.json >/dev/null
           done
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
       - name: Pin live version and capture full rollback closure
         shell: bash
         run: |
@@ -196,6 +228,7 @@ jobs:
             live-rollback.sha256
             candidate-manifest.json
             db-prereq-run-id.txt
+            phase-a-freeze.json
           if-no-files-found: error
           retention-days: 90
       - name: Publish reviewable rollback identity
@@ -209,13 +242,19 @@ jobs:
 
   deploy:
     name: Independently approved named-function production deployment
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.deploy == true && inputs.preview_uat_approved == true && inputs.rollback_approved == true
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.deploy == true && inputs.preview_uat_approved == true && inputs.rollback_approved == true && inputs.cutover_freeze_approved == true && inputs.verify_existing != true
     needs: preflight
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: supabase-production
     env:
       GH_TOKEN: ${{ github.token }}
+      SOURCE_DEPLOY_RUN_ID: ${{ github.run_id }}
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       APPROVED_RUN_ID: ${{ inputs.approved_preflight_run_id }}
       APPROVED_ARTIFACT_ID: ${{ inputs.approved_preflight_artifact_id }}
@@ -235,6 +274,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
           test "$PROJECT_REF" = tcxvcatsqqertcnycuop
+          test "$CUTOVER_FREEZE_APPROVED" = true
+          bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" active-main-freeze.json
           [[ "$APPROVED_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$APPROVED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$APPROVED_ROLLBACK_SHA" =~ ^[0-9a-f]{64}$ ]]
@@ -259,9 +300,13 @@ jobs:
           artifact-ids: ${{ needs.preflight.outputs.artifact_id }}
           path: fresh
           merge-multiple: true
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
       - name: Recheck exact reviewed source, rollback and live baseline
         shell: bash
         run: |
@@ -272,12 +317,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
           test "$PROJECT_REF" = tcxvcatsqqertcnycuop
+          test "$CUTOVER_FREEZE_APPROVED" = true
+          bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" active-main-freeze.json
           test -n "$SUPABASE_ACCESS_TOKEN"
           (cd reviewed && sha256sum -c live-rollback.sha256)
           test "$(sha256sum reviewed/live-rollback.tar.gz | cut -d ' ' -f1)" = "$APPROVED_ROLLBACK_SHA"
           cmp reviewed/live-before-safe.json fresh/live-before-safe.json
           cmp reviewed/live-manifest.json fresh/live-manifest.json
           cmp reviewed/candidate-manifest.json fresh/candidate-manifest.json
+          cmp reviewed/phase-a-freeze.json fresh/phase-a-freeze.json
+          cmp active-main-freeze.json reviewed/phase-a-freeze.json
           cmp reviewed/db-prereq-run-id.txt fresh/db-prereq-run-id.txt
           test "$(cat reviewed/db-prereq-run-id.txt)" = "$DB_PREREQ_RUN_ID"
           python3 scripts/edge-function-source-manifest.py supabase/functions "$FUNCTION_NAME" --output candidate-now.json
@@ -286,6 +335,19 @@ jobs:
           jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA" \
             '.slug == $fn and .status == "ACTIVE" and .version == $v and .verify_jwt == true and .ezbr_sha256 == $h' immediate-before.json >/dev/null
           grep -A1 -Fx '[functions.submit-central-scan]' supabase/config.toml | grep -Fxq 'verify_jwt = true'
+      - name: Record exact deployment intent before any write
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          jq -n --arg run "$GITHUB_RUN_ID" --arg sha "$RELEASE_SHA" --arg fn "$FUNCTION_NAME" --arg db "$DB_PREREQ_RUN_ID" --arg prior "$APPROVED_RUN_ID" --arg artifact "$APPROVED_ARTIFACT_ID" --arg rollback "$APPROVED_ROLLBACK_SHA" --arg closure "$(jq -er '.closureSha256' candidate-now.json)" --arg bundle "$EXPECTED_LIVE_BUNDLE_SHA" '{run:$run,sha:$sha,function:$fn,dbRun:$db,preflightRun:$prior,rollbackArtifact:$artifact,rollbackSha:$rollback,closure:$closure,baselineBundle:$bundle}' > release-intent.json
+      - name: Preserve pre-write intent
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: submit-central-scan-intent-${{ inputs.release_sha }}-${{ github.run_attempt }}
+          path: release-intent.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Deploy submit-central-scan only
         shell: bash
         run: |
@@ -296,22 +358,39 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
           test "$PROJECT_REF" = tcxvcatsqqertcnycuop
+          test "$CUTOVER_FREEZE_APPROVED" = true
+          bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" active-main-freeze.json
+          cmp active-main-freeze.json reviewed/phase-a-freeze.json
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > immediate-before.json
           jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA" \
             '.slug == $fn and .status == "ACTIVE" and .version == $v and .verify_jwt == true and .ezbr_sha256 == $h' immediate-before.json >/dev/null
           supabase functions deploy submit-central-scan --project-ref "$PROJECT_REF" --use-api
-      - name: Verify active version, JWT and deployed source closure
+      - name: Verify active version and JWT
         shell: bash
         run: |
           set -euo pipefail
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > live-after.json
           jq '{slug,version,status,verify_jwt,ezbr_sha256}' live-after.json > live-after-safe.json
           jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" '.slug == $fn and .status == "ACTIVE" and .version > $v and .verify_jwt == true and (.ezbr_sha256 | test("^[0-9a-f]{64}$"))' live-after.json >/dev/null
-          mkdir deployed-source
-          (cd deployed-source && supabase --workdir "$PWD" functions download submit-central-scan --project-ref "$PROJECT_REF" --use-api)
-          while IFS= read -r rel; do
-            cmp "supabase/functions/$rel" "deployed-source/supabase/functions/$rel"
-          done < <(jq -er '.files[].path' candidate-now.json)
+      - name: Bind candidate manifest to deployed bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build-worker-deployment-source-attestation-predicate.sh "$RELEASE_SHA" "$PROJECT_REF" "$FUNCTION_NAME" candidate-now.json "$(jq -er '.ezbr_sha256' live-after.json)" deployment-source-predicate.json
+          jq -e '.predicate' deployment-source-predicate.json > signing-predicate.json
+      - name: Sign deployment-time source provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: candidate-now.json
+          predicate-type: https://appverse.dev/attestations/edge-function-source-closure/v1
+          predicate-path: signing-predicate.json
+      - name: Verify deployed source closure and stable metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/run-deployed-edge-function-source-certification.sh "$PROJECT_REF" "$FUNCTION_NAME" candidate-now.json live-after.json live-source-manifest.json source-certification-status.txt "$GITHUB_REPOSITORY" "$RELEASE_SHA" "$SOURCE_DEPLOY_RUN_ID"
+          source_status="$(cat source-certification-status.txt)"
+          [[ "$source_status" == VERIFIED || "$source_status" == VERIFIED_BY_ATTESTATION ]]
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > live-after-download.json
           jq '{slug,version,status,verify_jwt,ezbr_sha256}' live-after-download.json > live-after-download-safe.json
           cmp live-after-safe.json live-after-download-safe.json
@@ -320,8 +399,16 @@ jobs:
         run: |
           set -euo pipefail
           target="https://$PROJECT_REF.supabase.co/functions/v1/$FUNCTION_NAME"
-          test "$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "$target")" = 401
-          test "$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'Authorization: Bearer invalid-jwt' --data '{}' "$target")" = 401
+          body="$(mktemp)"
+          trap 'rm -f "$body"' EXIT
+          status="$(curl -sS --max-time 30 -o "$body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "$target")"
+          test "$status" = 401
+          jq -e 'type == "object" and (has("ok") | not) and (has("error") | not) and (.message == "Missing authorization header")' "$body" >/dev/null
+          synthetic="$(printf '%s.%s.%s' invalid fixture value)"
+          status="$(curl -sS --max-time 30 -o "$body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H "Authorization: Bearer $synthetic" --data '{}' "$target")"
+          test "$status" = 401
+          jq -e 'type == "object" and (has("ok") | not) and (has("error") | not) and (.message == "Invalid JWT" or .message == "Invalid Token or Protected Header formatting")' "$body" >/dev/null
+          printf '%s\n' GATEWAY_JWT_NEGATIVE_PROBES_PASS > jwt-probes.txt
       - name: Archive sanitized deployment evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -330,5 +417,128 @@ jobs:
           path: |
             live-after-safe.json
             candidate-now.json
+            release-intent.json
+            source-certification-status.txt
+            jwt-probes.txt
           if-no-files-found: warn
+          retention-days: 90
+
+  verify_existing:
+    name: Read-only certify an already advanced named deployment
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.verify_existing == true && inputs.deploy == false && inputs.rollback_approved == true && inputs.cutover_freeze_approved == true
+    needs: contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: supabase-production-readonly
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SOURCE_DEPLOY_RUN_ID: ${{ inputs.source_deployment_run_id }}
+      APPROVED_RUN_ID: ${{ inputs.approved_preflight_run_id }}
+      APPROVED_ARTIFACT_ID: ${{ inputs.approved_preflight_artifact_id }}
+      APPROVED_ROLLBACK_SHA: ${{ inputs.approved_rollback_sha256 }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify original named deployment and reviewed rollback artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
+          test "$PROJECT_REF" = tcxvcatsqqertcnycuop
+          test "$CUTOVER_FREEZE_APPROVED" = true
+          bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" active-main-freeze.json
+          [[ "$SOURCE_DEPLOY_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$APPROVED_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$APPROVED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$APPROVED_ROLLBACK_SHA" =~ ^[0-9a-f]{64}$ ]]
+          test "$SOURCE_DEPLOY_RUN_ID" != "$GITHUB_RUN_ID"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_DEPLOY_RUN_ID" > source-run.json
+          jq -e --arg sha "$RELEASE_SHA" '.head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/submit-central-scan-production-release.yml" and .status == "completed" and .run_attempt == 1' source-run.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_DEPLOY_RUN_ID/jobs?per_page=100" > source-jobs.json
+          jq -e '.jobs | any(.name == "Independently approved named-function production deployment" and (.steps | any(.name == "Deploy submit-central-scan only" and .conclusion == "success")))' source-jobs.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$APPROVED_ARTIFACT_ID" > recovery-rollback-artifact.json
+          jq -e --argjson run "$APPROVED_RUN_ID" --arg prefix "submit-central-scan-preflight-$RELEASE_SHA-" '.expired == false and .workflow_run.id == $run and (.name | startswith($prefix))' recovery-rollback-artifact.json >/dev/null
+      - name: Download immutable original deployment intent
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: submit-central-scan-intent-${{ inputs.release_sha }}-1
+          run-id: ${{ inputs.source_deployment_run_id }}
+          github-token: ${{ github.token }}
+          path: intent
+      - name: Download reviewed prior rollback archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.approved_preflight_artifact_id }}
+          run-id: ${{ inputs.approved_preflight_run_id }}
+          github-token: ${{ github.token }}
+          path: reviewed
+          merge-multiple: true
+      - name: Bind recovery to exact original intent and verified rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/edge-function-source-manifest.py supabase/functions "$FUNCTION_NAME" --output candidate-now.json
+          cmp candidate-now.json reviewed/candidate-manifest.json
+          cmp active-main-freeze.json reviewed/phase-a-freeze.json
+          (cd reviewed && sha256sum -c live-rollback.sha256)
+          test "$(sha256sum reviewed/live-rollback.tar.gz | cut -d ' ' -f1)" = "$APPROVED_ROLLBACK_SHA"
+          python3 scripts/edge-function-rollback-completion.py verify-archive --tarball reviewed/live-rollback.tar.gz --manifest reviewed/live-manifest.json
+          jq -e --arg run "$SOURCE_DEPLOY_RUN_ID" --arg sha "$RELEASE_SHA" --arg fn "$FUNCTION_NAME" --arg db "$DB_PREREQ_RUN_ID" --arg prior "$APPROVED_RUN_ID" --arg artifact "$APPROVED_ARTIFACT_ID" --arg rollback "$APPROVED_ROLLBACK_SHA" --arg closure "$(jq -er '.closureSha256' candidate-now.json)" --arg bundle "$EXPECTED_LIVE_BUNDLE_SHA" '. == {run:$run,sha:$sha,function:$fn,dbRun:$db,preflightRun:$prior,rollbackArtifact:$artifact,rollbackSha:$rollback,closure:$closure,baselineBundle:$bundle}' intent/release-intent.json >/dev/null
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
+      - name: Verify active version and JWT
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > live-after.json
+          jq '{slug,version,status,verify_jwt,ezbr_sha256}' live-after.json > live-after-safe.json
+          jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" '.slug == $fn and .status == "ACTIVE" and .version > $v and .verify_jwt == true and (.ezbr_sha256 | test("^[0-9a-f]{64}$"))' live-after.json >/dev/null
+      - name: Verify deployed source closure and stable metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/run-deployed-edge-function-source-certification.sh "$PROJECT_REF" "$FUNCTION_NAME" candidate-now.json live-after.json live-source-manifest.json source-certification-status.txt "$GITHUB_REPOSITORY" "$RELEASE_SHA" "$SOURCE_DEPLOY_RUN_ID"
+          source_status="$(cat source-certification-status.txt)"
+          [[ "$source_status" == VERIFIED || "$source_status" == VERIFIED_BY_ATTESTATION ]]
+          curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > live-after-download.json
+          jq '{slug,version,status,verify_jwt,ezbr_sha256}' live-after-download.json > live-after-download-safe.json
+          cmp live-after-safe.json live-after-download-safe.json
+      - name: Verify anonymous and invalid JWT rejection without business writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="https://$PROJECT_REF.supabase.co/functions/v1/$FUNCTION_NAME"
+          body="$(mktemp)"
+          trap 'rm -f "$body"' EXIT
+          status="$(curl -sS --max-time 30 -o "$body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "$target")"
+          test "$status" = 401
+          jq -e 'type == "object" and (has("ok") | not) and (has("error") | not) and (.message == "Missing authorization header")' "$body" >/dev/null
+          synthetic="$(printf '%s.%s.%s' invalid fixture value)"
+          status="$(curl -sS --max-time 30 -o "$body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H "Authorization: Bearer $synthetic" --data '{}' "$target")"
+          test "$status" = 401
+          jq -e 'type == "object" and (has("ok") | not) and (has("error") | not) and (.message == "Invalid JWT" or .message == "Invalid Token or Protected Header formatting")' "$body" >/dev/null
+          printf '%s\n' GATEWAY_JWT_NEGATIVE_PROBES_PASS > jwt-probes.txt
+      - name: Archive sanitized recovery certification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: submit-central-scan-recovery-${{ inputs.release_sha }}-${{ github.run_attempt }}
+          path: |
+            intent/release-intent.json
+            live-after-safe.json
+            candidate-now.json
+            source-certification-status.txt
+            jwt-probes.txt
+          if-no-files-found: error
           retention-days: 90

@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       rollback_approved:
-        description: "Independent release owner reviewed restorable v45 rollback archive"
+        description: "Independent release owner reviewed restorable v48 rollback archive"
         required: true
         type: boolean
         default: false
@@ -39,12 +39,12 @@ on:
         type: string
         default: ""
       approved_preflight_artifact_id:
-        description: "Reviewed v45 rollback artifact ID from that preflight run"
+        description: "Reviewed v48 rollback artifact ID from that preflight run"
         required: false
         type: string
         default: ""
       approved_rollback_sha256:
-        description: "SHA-256 of the exact reviewed archived v45 rollback tarball"
+        description: "SHA-256 of the exact reviewed archived v48 rollback tarball"
         required: false
         type: string
         default: ""
@@ -70,7 +70,7 @@ concurrency:
 env:
   PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: catalogue-ai-copy
-  EXPECTED_LIVE_VERSION: "45"
+  EXPECTED_LIVE_VERSION: "48"
   EXPECTED_LIVE_BUNDLE_SHA: 04011f35550cb83536f421d328d60fb616b0d018a5a69a7719f7accb765bf0de
   CLI_VERSION: 2.117.0
 
@@ -114,7 +114,7 @@ jobs:
           grep -A1 -Fx '[functions.catalogue-ai-copy]' supabase/config.toml | grep -Fxq 'verify_jwt = true'
 
   preflight:
-    name: Read-only production baseline and restorable v45 capture
+    name: Read-only production baseline and restorable v48 capture
     if: inputs.verify_existing != true
     needs: contract
     runs-on: ubuntu-24.04
@@ -161,10 +161,14 @@ jobs:
             [[ "$REVIEWED_ROLLBACK_SHA256" =~ ^[0-9a-f]{64}$ ]]
           fi
           ruby scripts/check-catalogue-ai-copy-production-release.rb
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
-      - name: Verify pinned live v45 identity without displaying secrets
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
+      - name: Verify pinned live v48 identity without displaying secrets
         shell: bash
         run: |
           set -euo pipefail
@@ -189,13 +193,13 @@ jobs:
           test -s rollback-source/supabase/functions/catalogue-ai-copy/index.ts
           test -s rollback-source/supabase/functions/_shared/catalogueAiCopy.ts
           # The platform version may change while the CLI downloads source.
-          # Recheck the entire pinned identity BEFORE labeling/publishing v45 rollback data.
+          # Recheck the entire pinned identity BEFORE labeling/publishing v48 rollback data.
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > live-after-download.json
           jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA"             '.slug == $fn and .status == "ACTIVE" and .version == $v and .verify_jwt == true and .ezbr_sha256 == $h'             live-after-download.json >/dev/null
-          bash scripts/capture-live-edge-function-rollback-artifacts.sh             rollback-source/supabase/functions catalogue-ai-copy live-before.json             live-v45-manifest.json live-v45-rollback.tar.gz
+          bash scripts/capture-live-edge-function-rollback-artifacts.sh             rollback-source/supabase/functions catalogue-ai-copy live-before.json             live-v48-manifest.json live-v48-rollback.tar.gz
           python3 scripts/edge-function-source-manifest.py             supabase/functions catalogue-ai-copy --output candidate-manifest.json
           jq -e '.function == "catalogue-ai-copy" and .fileCount == 3' candidate-manifest.json >/dev/null
-          sha256sum live-v45-rollback.tar.gz > live-v45-rollback.sha256
+          sha256sum live-v48-rollback.tar.gz > live-v48-rollback.sha256
       - name: Preserve preflight evidence and rollback archive
         id: archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -203,9 +207,9 @@ jobs:
           name: catalogue-ai-copy-preflight-${{ inputs.release_sha }}-${{ github.run_attempt }}
           path: |
             live-before-safe.json
-            live-v45-manifest.json
-            live-v45-rollback.tar.gz
-            live-v45-rollback.sha256
+            live-v48-manifest.json
+            live-v48-rollback.tar.gz
+            live-v48-rollback.sha256
             candidate-manifest.json
           if-no-files-found: error
           retention-days: 90
@@ -217,7 +221,7 @@ jobs:
           set -euo pipefail
           [[ "$REVIEWABLE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           printf 'Preflight run ID: %s\nReviewed rollback artifact ID: %s\n' "$GITHUB_RUN_ID" "$REVIEWABLE_ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
-          printf 'Reviewed rollback SHA-256: %s\n' "$(awk '{print $1}' live-v45-rollback.sha256)" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Reviewed rollback SHA-256: %s\n' "$(awk '{print $1}' live-v48-rollback.sha256)" >> "$GITHUB_STEP_SUMMARY"
           echo 'A SEPARATE workflow dispatch, with these exact values independently reviewed, is required for deploy=true.' >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
@@ -265,7 +269,7 @@ jobs:
           artifact-ids: ${{ needs.preflight.outputs.artifact_id }}
           path: current-preflight
           merge-multiple: true
-      - name: Verify rollback, exact current main and the unchanged v45 baseline
+      - name: Verify rollback, exact current main and the unchanged v48 baseline
         shell: bash
         run: |
           set -euo pipefail
@@ -277,18 +281,22 @@ jobs:
           test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
           test "$PROJECT_REF" = tcxvcatsqqertcnycuop
           test -n "$SUPABASE_ACCESS_TOKEN"
-          (cd preflight && sha256sum -c live-v45-rollback.sha256)
-          test "$(sha256sum preflight/live-v45-rollback.tar.gz | awk '{print $1}')" = "$APPROVED_ROLLBACK_SHA256"
-          cmp preflight/live-v45-manifest.json current-preflight/live-v45-manifest.json
+          (cd preflight && sha256sum -c live-v48-rollback.sha256)
+          test "$(sha256sum preflight/live-v48-rollback.tar.gz | awk '{print $1}')" = "$APPROVED_ROLLBACK_SHA256"
+          cmp preflight/live-v48-manifest.json current-preflight/live-v48-manifest.json
           cmp preflight/candidate-manifest.json current-preflight/candidate-manifest.json
           python3 scripts/edge-function-source-manifest.py             supabase/functions catalogue-ai-copy --output candidate-now.json
           cmp candidate-now.json preflight/candidate-manifest.json
-          jq -e --arg v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA"             '.liveVersion == ($v|tonumber) and .bundleSha256 == $h and .captureMode == "live_download_closure"'             preflight/live-v45-manifest.json >/dev/null
+          jq -e --arg v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA"             '.liveVersion == ($v|tonumber) and .bundleSha256 == $h and .captureMode == "live_download_closure"'             preflight/live-v48-manifest.json >/dev/null
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > immediate-before.json
           jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA"             '.slug == $fn and .status == "ACTIVE" and .version == $v and .verify_jwt == true and .ezbr_sha256 == $h'             immediate-before.json >/dev/null
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
       - name: Deploy catalogue-ai-copy ONLY; preserve JWT and existing secrets
         shell: bash
         run: |
@@ -383,9 +391,13 @@ jobs:
             )
           ' original-jobs.json >/dev/null
           ruby scripts/check-catalogue-ai-copy-production-release.rb
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
-        with:
-          version: ${{ env.CLI_VERSION }}
+      - name: Install locked Supabase CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh "$CLI_VERSION"
+          export PATH="$PWD/.github/supabase-cli/$CLI_VERSION/node_modules/.bin:$PATH"
+          test "$(supabase --version)" = "$CLI_VERSION"
       - name: Verify current live version, JWT, and exact reviewed source without writes
         shell: bash
         run: |
