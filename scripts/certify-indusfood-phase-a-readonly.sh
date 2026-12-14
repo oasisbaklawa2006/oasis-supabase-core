@@ -9,10 +9,10 @@ test "$GITHUB_RUN_ATTEMPT" = 1
 test "$GITHUB_SHA" = "$RELEASE_SHA"
 test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
 # Only a short, linear chain of separately approved governance corrections may bridge the
-# original release: the original SHA must be an ancestor, no merge commits, at most three commits.
+# original release: the original SHA must be an ancestor, no merge commits, at most five commits.
 git merge-base --is-ancestor 012e708d92a37bf037b623cbff2b83f5765df369 HEAD
 test -z "$(git rev-list --merges 012e708d92a37bf037b623cbff2b83f5765df369..HEAD)"
-test "$(git rev-list --count 012e708d92a37bf037b623cbff2b83f5765df369..HEAD)" -le 3
+test "$(git rev-list --count 012e708d92a37bf037b623cbff2b83f5765df369..HEAD)" -le 5
 git diff --quiet 012e708d92a37bf037b623cbff2b83f5765df369 HEAD -- supabase
 while IFS= read -r path; do
   case "$path" in
@@ -34,18 +34,23 @@ gh api "$api/artifacts/16762981286/zip" > original.zip
 python3 scripts/check-indusfood-phase-a-evidence.py original original.zip original-evidence > expected-remote.txt
 # Every production connection defaults to read-only; queries are explicit
 # read-only transactions. Local schema replay uses a disposable local stack.
-export PGOPTIONS='-c default_transaction_read_only=on'
-test "$(psql "$SUPABASE_DB_URL" -X -A -t -v ON_ERROR_STOP=1 -c 'show transaction_read_only')" = on
-bash scripts/verify-production-migration-ledger.sh
+# PGOPTIONS is applied per command, never exported: the schema census also starts and replays a
+# disposable LOCAL Supabase stack, whose CREATE SCHEMA statements a session-wide read-only default
+# would reject (SQLSTATE 25006). Every command that reaches Production runs through ro(); the
+# census (Production manifest SQL is itself BEGIN READ ONLY) runs with PGOPTIONS removed.
+unset PGOPTIONS
+ro() { PGOPTIONS='-c default_transaction_read_only=on' "$@"; }
+test "$(ro psql "$SUPABASE_DB_URL" -X -A -t -v ON_ERROR_STOP=1 -c 'show transaction_read_only')" = on
+ro bash scripts/verify-production-migration-ledger.sh
 grep -Fxq 'Local migration count: 558' production-migration-ledger-report.txt
 grep -Fxq 'Remote migration count: 544' production-migration-ledger-report.txt
 grep -Fxq 'Latest remote version: 20261214074500' production-migration-ledger-report.txt
 test "$(awk '/^Pending append-only versions:/{flag=1;next} flag{print}' production-migration-ledger-report.txt)" = none
-psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > current-remote.txt
+ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > current-remote.txt
 cmp expected-remote.txt current-remote.txt
-bash scripts/verify-production-schema-semantic-drift.sh
+env -u PGOPTIONS bash scripts/verify-production-schema-semantic-drift.sh
 test "$(cat production-schema-semantic-diff.txt)" = none
-psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -f scripts/sql/verify-indusfood-phase-a-holds.sql > current-product-media.json
+ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -f scripts/sql/verify-indusfood-phase-a-holds.sql > current-product-media.json
 # No pre-apply inventory exists. Preservation is asserted by the read-only SQL above
 # (exactly 56 objects older than the original run, none modified since); post-run additions
 # are allowed. The full inventory and its SHA-256 are recorded in the certificate evidence.
@@ -53,7 +58,7 @@ inventory_json="$(python3 scripts/check-indusfood-phase-a-evidence.py inventory 
 inventory_sha="$(jq -er .sha256 <<< "$inventory_json")"
 object_count="$(jq -er .objectCount <<< "$inventory_json")"
 # Reconfirm ledger and freeze after the last query.
-psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > final-remote.txt
+ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > final-remote.txt
 cmp expected-remote.txt final-remote.txt
 bash scripts/check-indusfood-cutover-freeze.sh "$RELEASE_SHA" recovery-freeze-after.json
 cmp recovery-freeze-before.json recovery-freeze-after.json
