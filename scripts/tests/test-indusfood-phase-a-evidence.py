@@ -40,15 +40,18 @@ class EvidenceTests(unittest.TestCase):
         return [{"id": f"id{n}", "name": f"object{n}", "metadata": {"size": n},
                  "created_at": created, "updated_at": updated or created} for n in range(count)]
 
-    def write(self, tmp, rows):
+    VERIFIED = {"rollout_flags": "verified", "product_media_bucket": "verified", "product_media_objects": "verified"}
+    RESTRICTED = {k: "restricted_observer_catalog_only" for k in VERIFIED}
+
+    def write(self, tmp, rows, checks=None):
         path = Path(tmp) / "objects.json"
-        path.write_text(json.dumps(rows))
+        path.write_text(json.dumps({"checks": checks or self.VERIFIED, "inventory": rows}))
         return path
 
     def test_inventory_preserves_56_and_allows_additions(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = phase_a.inventory(self.write(tmp, self.rows(56)))
-            self.assertEqual(result["objectCount"], 56)
+            self.assertEqual((result["objectCount"], result["mode"]), (56, "full"))
             self.assertRegex(result["sha256"], r"^[0-9a-f]{64}$")
             extra = self.rows(56) + [{"id": "new", "name": "new", "metadata": {}, "created_at": "2026-12-15T01:00:00.000000Z",
                                       "updated_at": "2026-12-15T01:00:00.000000Z"}]
@@ -66,7 +69,6 @@ class EvidenceTests(unittest.TestCase):
             modified[3]["updated_at"] = "2026-12-14T15:00:00.000000Z"
             with self.assertRaises(ValueError):
                 phase_a.inventory(self.write(tmp, modified))
-            # An object created before the run but extra to the 56 is also a contract violation.
             with self.assertRaises(ValueError):
                 phase_a.inventory(self.write(tmp, self.rows(57)))
 
@@ -76,6 +78,47 @@ class EvidenceTests(unittest.TestCase):
             changed = self.rows(56)
             changed[0]["metadata"] = {"size": 999}
             self.assertNotEqual(first, phase_a.inventory(self.write(tmp, changed))["sha256"])
+
+    def test_restricted_observer_reports_catalog_only_never_verified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = phase_a.inventory(self.write(tmp, None, self.RESTRICTED))
+            self.assertEqual((result["mode"], result["objectCount"], result["sha256"]), ("restricted_observer_catalog_only", None, None))
+            # An inventory must not accompany an unreadable objects check, and unknown statuses are rejected.
+            with self.assertRaises(ValueError):
+                phase_a.inventory(self.write(tmp, self.rows(56), self.RESTRICTED))
+            with self.assertRaises(ValueError):
+                phase_a.inventory(self.write(tmp, None, {**self.RESTRICTED, "rollout_flags": "skipped"}))
+
+    def certificate(self, tmp, **override):
+        base = {"status": "PHASE_A_RECOVERY_CERTIFIED", "releaseSha": "a" * 40, "recoveryRunId": "7", "originalRunId": phase_a.ORIGINAL_RUN,
+                "originalSha": phase_a.ORIGINAL_SHA, "originalArtifactId": phase_a.ORIGINAL_ARTIFACT,
+                "originalArchiveSha256": phase_a.ORIGINAL_DIGEST, "projectRef": "tcxvcatsqqertcnycuop", "freezeRulesetId": 29482455,
+                "counts": phase_a.EXPECTED_COUNTS, "latestVersion": "20261214074500", "pending": 0, "productionMutationPerformed": False,
+                "schemaParity": True, "contractSmoke": True, "heldMutators": 18, "publicationHeld": True,
+                "publicationPosture": "authenticated_only", "appliedVersions": sorted(phase_a.VERSIONS),
+                "verificationMode": "full", "rowLevelChecks": self.VERIFIED, "preservedObjects": 56, "objectCount": 57,
+                "postRunAdditions": 1, "inventorySha256": "b" * 64}
+        base.update(override)
+        path = Path(tmp) / "cert.json"
+        path.write_text(json.dumps(base))
+        return path
+
+    def check_certificate(self, path):
+        import subprocess, sys
+        script = Path(__file__).resolve().parents[1] / "check-indusfood-phase-a-evidence.py"
+        return subprocess.run([sys.executable, "-I", str(script), "certificate", str(path), "a" * 40, "7"], capture_output=True).returncode
+
+    def test_certificate_full_and_restricted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.check_certificate(self.certificate(tmp)), 0)
+            restricted = dict(verificationMode="restricted_observer_catalog_only", rowLevelChecks=self.RESTRICTED,
+                              preservedObjects=None, objectCount=None, postRunAdditions=None, inventorySha256=None)
+            self.assertEqual(self.check_certificate(self.certificate(tmp, **restricted)), 0)
+            # Restricted checks must not carry object evidence, nor claim full mode.
+            self.assertNotEqual(self.check_certificate(self.certificate(tmp, **{**restricted, "objectCount": 56})), 0)
+            self.assertNotEqual(self.check_certificate(self.certificate(tmp, **{**restricted, "verificationMode": "full"})), 0)
+            self.assertNotEqual(self.check_certificate(self.certificate(tmp, verificationMode="restricted_observer_catalog_only")), 0)
+            self.assertNotEqual(self.check_certificate(self.certificate(tmp, heldMutators=17)), 0)
 
 if __name__ == "__main__":
     unittest.main()
