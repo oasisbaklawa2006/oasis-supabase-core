@@ -63,7 +63,7 @@ class DeploymentAttestationWorkflowTest(unittest.TestCase):
         self.assertIn('"$CERTIFICATION_RELEASE_SHA"', source_step)
         self.assertNotIn('"$RELEASE_SHA_INPUT"', source_step)
         self.assertIn('deployedSourceClosureSha256: (if $live_closure == "" then null else $live_closure end)', certify)
-        self.assertIn('EXPECTED_LIVE_VERSION: "31"', self.workflow)
+        self.assertIn('EXPECTED_LIVE_VERSION: "39"', self.workflow)
         self.assertIn('EXPECTED_LIVE_BUNDLE_SHA: 4d09ad1df6874cd4f8cec7aca625735c51da99372c2d92afc15717a05596dee1', self.workflow)
         self.assertIn('CERTIFICATION_DEPLOY_VERSION: "20"', certify)
         self.assertIn('CERTIFICATION_DEPLOY_BUNDLE_SHA: 4fa4639f8c0db5e3d1447e3b4d9e2a1f2ea2e8d382ce1adca1e6637a0bec9d99', certify)
