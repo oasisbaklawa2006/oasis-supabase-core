@@ -227,3 +227,5 @@ BEGIN
 END;
 $$;
 
+
+REVOKE ALL ON FUNCTION public.catalogue_approve_product_draft_atomic_v1(text, uuid, jsonb, jsonb, text, uuid) FROM PUBLIC, anon, authenticated;
