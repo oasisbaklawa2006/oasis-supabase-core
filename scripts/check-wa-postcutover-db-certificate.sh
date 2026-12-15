@@ -6,17 +6,21 @@ set -Eeuo pipefail
 trap 'printf "WA_POSTCUTOVER_DB_CERTIFICATION_FAILED: line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 [[ $# -eq 1 || $# -eq 2 ]]
 release_sha="$1"
-db_sha=4a204461f35db89db6c01582ca356d834d08b55f
-db_run=49574732406
+# Deployment pins are reviewed source, not operator-supplied inputs.
+pins="$(python3 scripts/wa-postcutover-db-evidence.py --pins)"
+pin="$(jq -ce '.[-1]' <<< "$pins")"
+db_sha="$(jq -er '.sha' <<< "$pin")"
 # Owner-confirmed Core Main Protection ruleset; historical Phase A is untouched.
 freeze_ruleset_id=20838928
-db_artifact=16900468776
-db_digest=1e101ef95667fba1e1f6af58133eca5ea37382cb22cf5f987f92dc23866adc0a
 predicate=https://appverse.dev/attestations/wa-postcutover-db/v1
 workflow=.github/workflows/wa-postcutover-db-certification.yml
 test "$(git rev-parse HEAD)" = "$release_sha"
 git merge-base --is-ancestor "$db_sha" "$release_sha"
-git diff --quiet "$db_sha" "$release_sha" -- supabase docs/reconciliation
+if ! git diff --quiet "$db_sha" "$release_sha" -- supabase docs/reconciliation; then
+  printf 'WA_POSTCUTOVER_DB_BASELINE_STALE: reviewed deployment %s differs from release %s; reconcile evidence before retrying.\n' "$db_sha" "$release_sha" >&2
+  git diff --name-only "$db_sha" "$release_sha" -- supabase docs/reconciliation >&2
+  exit 1
+fi
 bash scripts/check-indusfood-cutover-freeze.sh "$release_sha" phase-a-freeze.json
 if ! jq -e --argjson rule "$freeze_ruleset_id" '.updateRulesetIds | index($rule) != null' phase-a-freeze.json >/dev/null; then
   printf 'WA_POSTCUTOVER_FREEZE_RULE_MISMATCH: expected active update restriction %s; observed IDs: ' "$freeze_ruleset_id" >&2
@@ -26,9 +30,30 @@ fi
 api="repos/$GITHUB_REPOSITORY/actions"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+expected_certificate() {
+  jq -n --arg sha "$release_sha" --arg run "$1" --argjson pin "$pin" --argjson rule "$freeze_ruleset_id" \
+    '{status:"WA_POSTCUTOVER_DB_CERTIFIED",releaseSha:$sha,certificationRunId:$run,projectRef:"tcxvcatsqqertcnycuop",deploymentSha:$pin.sha,deploymentRunId:($pin.run|tostring),deploymentAttempt:$pin.attempt,deploymentArtifactId:$pin.artifact,deploymentArchiveSha256:$pin.digest,canonicalCount:$pin.canonical_count,remoteCount:$pin.remote_count,latestVersion:$pin.latest_version,pending:0,appliedVersions:$pin.versions,schemaParity:true,contractSmoke:true,productionMutationPerformed:false,freezeRulesetId:$rule}'
+}
 validate_certificate() {
-  jq -e --arg sha "$release_sha" --arg run "$1" --arg db "$db_sha" --arg digest "$db_digest" --argjson rule "$freeze_ruleset_id" \
-    '. == {status:"WA_POSTCUTOVER_DB_CERTIFIED",releaseSha:$sha,certificationRunId:$run,projectRef:"tcxvcatsqqertcnycuop",deploymentSha:$db,deploymentRunId:"49574732406",deploymentAttempt:2,deploymentArtifactId:16900468776,deploymentArchiveSha256:$digest,canonicalCount:560,remoteCount:546,latestVersion:"20261215120000",pending:0,appliedVersions:["20261215103000","20261215120000"],schemaParity:true,contractSmoke:true,productionMutationPerformed:false,freezeRulesetId:$rule}' "$2" >/dev/null
+  expected_certificate "$1" > "$work/expected-certificate.json"
+  jq -e --slurpfile expected "$work/expected-certificate.json" '. == $expected[0]' "$2" >/dev/null
+}
+verify_deployment_archive() {
+  local entry="$1" archive="$2" run attempt artifact digest sha
+  run="$(jq -er '.run' <<< "$entry")"
+  attempt="$(jq -er '.attempt' <<< "$entry")"
+  artifact="$(jq -er '.artifact' <<< "$entry")"
+  digest="$(jq -er '.digest' <<< "$entry")"
+  sha="$(jq -er '.sha' <<< "$entry")"
+  gh api "$api/runs/$run" > "$work/deploy-run.json"
+  jq -e --argjson pin "$entry" '.id == $pin.run and .head_sha == $pin.sha and .head_branch == "main" and .path == ".github/workflows/production-migration-release.yml" and .event == "workflow_dispatch" and .run_attempt == $pin.attempt and .status == "completed" and .conclusion == "success"' "$work/deploy-run.json" >/dev/null
+  gh api "$api/runs/$run/attempts/$attempt/jobs?per_page=100" > "$work/deploy-jobs.json"
+  jq -e --argjson pin "$entry" 'any(.jobs[]; .name == "Production ledger and dry-run verification" and .conclusion == "success") and any(.jobs[]; .id == $pin.job and .name == "Approved production migration deployment" and .conclusion == "success" and ([.steps[] | select(.conclusion == "success") | .name] as $steps | ["Apply pending migrations from Core main only","Verify production ledger after deployment","Verify production app-governed schema semantic parity","Run production contract smoke tests","Generate migration provenance evidence","Upload deployment evidence"] | all(.[]; . as $name | $steps | index($name) != null)))' "$work/deploy-jobs.json" >/dev/null
+  gh api "$api/artifacts/$artifact" > "$work/deploy-artifact.json"
+  jq -e --argjson pin "$entry" '.id == $pin.artifact and .workflow_run.id == $pin.run and .workflow_run.head_sha == $pin.sha and .expired == false and .digest == ("sha256:"+$pin.digest) and .name == ("production-migration-deployment-"+$pin.sha)' "$work/deploy-artifact.json" >/dev/null
+  gh api "$api/artifacts/$artifact/zip" > "$archive"
+  test "$(sha256sum "$archive" | cut -d ' ' -f1)" = "$digest"
+  printf 'WA deployment evidence verified: %s (run %s, attempt %s)\n' "$sha" "$run" "$attempt"
 }
 if [[ $# -eq 1 ]]; then
   test "$GITHUB_WORKFLOW" = 'WA post-cutover database prerequisite certification'
@@ -36,22 +61,28 @@ if [[ $# -eq 1 ]]; then
   test -z "${SUPABASE_ACCESS_TOKEN:-}"
   test "$SUPABASE_PROJECT_REF" = tcxvcatsqqertcnycuop
   [[ "$SUPABASE_DB_URL" == *"$SUPABASE_PROJECT_REF"* ]]
-  gh api "$api/runs/$db_run" > "$work/deploy-run.json"
-  jq -e --arg sha "$db_sha" '.id == 49574732406 and .head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/production-migration-release.yml" and .event == "workflow_dispatch" and .run_attempt == 2 and .status == "completed" and .conclusion == "success"' "$work/deploy-run.json" >/dev/null
-  gh api "$api/runs/$db_run/attempts/2/jobs?per_page=100" > "$work/deploy-jobs.json"
-  jq -e 'any(.jobs[]; .name == "Production ledger and dry-run verification" and .conclusion == "success") and any(.jobs[]; .id == 152682653080 and .name == "Approved production migration deployment" and .conclusion == "success" and ([.steps[] | select(.conclusion == "success") | .name] as $steps | ["Apply pending migrations from Core main only","Verify production ledger after deployment","Verify production app-governed schema semantic parity","Run production contract smoke tests","Generate migration provenance evidence","Upload deployment evidence"] | all(.[]; . as $name | $steps | index($name) != null)))' "$work/deploy-jobs.json" >/dev/null
-  gh api "$api/artifacts/$db_artifact" > "$work/deploy-artifact.json"
-  jq -e --arg sha "$db_sha" --arg digest "sha256:$db_digest" '.id == 16900468776 and .workflow_run.id == 49574732406 and .workflow_run.head_sha == $sha and .expired == false and .digest == $digest and .name == ("production-migration-deployment-"+$sha)' "$work/deploy-artifact.json" >/dev/null
-  gh api "$api/artifacts/$db_artifact/zip" > "$work/deployment.zip"
-  test "$(sha256sum "$work/deployment.zip" | cut -d ' ' -f1)" = "$db_digest"
-  python3 scripts/wa-postcutover-db-evidence.py "$work/deployment.zip" > "$work/expected-remote.txt"
+  jq -ce '.[]' <<< "$pins" > "$work/pins.jsonl"
+  archives=()
+  previous_sha=''
+  while IFS= read -r entry; do
+    sha="$(jq -er '.sha' <<< "$entry")"
+    git merge-base --is-ancestor "$sha" "$release_sha"
+    if [[ -n "$previous_sha" ]]; then
+      git merge-base --is-ancestor "$previous_sha" "$sha"
+    fi
+    archive="$work/deployment-$sha.zip"
+    verify_deployment_archive "$entry" "$archive"
+    archives+=("$archive")
+    previous_sha="$sha"
+  done < "$work/pins.jsonl"
+  python3 scripts/wa-postcutover-db-evidence.py "${archives[@]}" > "$work/expected-remote.txt"
   unset PGOPTIONS
   ro() { PGOPTIONS='-c default_transaction_read_only=on' "$@"; }
   test "$(ro psql "$SUPABASE_DB_URL" -X -A -t -v ON_ERROR_STOP=1 -c 'show transaction_read_only')" = on
   ro bash scripts/verify-production-migration-ledger.sh
-  grep -Fxq 'Local migration count: 560' production-migration-ledger-report.txt
-  grep -Fxq 'Remote migration count: 546' production-migration-ledger-report.txt
-  grep -Fxq 'Latest remote version: 20261215120000' production-migration-ledger-report.txt
+  grep -Fxq "Local migration count: $(jq -er '.canonical_count' <<< "$pin")" production-migration-ledger-report.txt
+  grep -Fxq "Remote migration count: $(jq -er '.remote_count' <<< "$pin")" production-migration-ledger-report.txt
+  grep -Fxq "Latest remote version: $(jq -er '.latest_version' <<< "$pin")" production-migration-ledger-report.txt
   test "$(awk '/^Pending append-only versions:/{flag=1;next} flag{print}' production-migration-ledger-report.txt)" = none
   ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > "$work/current-remote.txt"
   cmp "$work/expected-remote.txt" "$work/current-remote.txt"
@@ -61,8 +92,7 @@ if [[ $# -eq 1 ]]; then
   python3 scripts/check-indusfood-phase-a-evidence.py inventory "$work/holds.json" > wa-postcutover-holds-summary.json
   ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > "$work/final-remote.txt"
   cmp "$work/expected-remote.txt" "$work/final-remote.txt"
-  jq -n --arg sha "$release_sha" --arg run "$GITHUB_RUN_ID" --arg db "$db_sha" --arg digest "$db_digest" --argjson rule "$freeze_ruleset_id" \
-    '{status:"WA_POSTCUTOVER_DB_CERTIFIED",releaseSha:$sha,certificationRunId:$run,projectRef:"tcxvcatsqqertcnycuop",deploymentSha:$db,deploymentRunId:"49574732406",deploymentAttempt:2,deploymentArtifactId:16900468776,deploymentArchiveSha256:$digest,canonicalCount:560,remoteCount:546,latestVersion:"20261215120000",pending:0,appliedVersions:["20261215103000","20261215120000"],schemaParity:true,contractSmoke:true,productionMutationPerformed:false,freezeRulesetId:$rule}' > wa-postcutover-db-certificate.json
+  expected_certificate "$GITHUB_RUN_ID" > wa-postcutover-db-certificate.json
   validate_certificate "$GITHUB_RUN_ID" wa-postcutover-db-certificate.json
 else
   run="$2"
