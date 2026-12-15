@@ -44,7 +44,7 @@ class EvidenceTest(unittest.TestCase):
 
     def setUp(self):
         self.before = sorted({str(20260101000000 + i) for i in range(543)} | {"20261214074500"})
-        self.old, self.current = evidence.PINS
+        self.old, self.current = evidence.PINS[:2]
         self.original = self.fixture(self.old, self.before)
         self.old_after = sorted(set(self.before) | set(self.old["versions"]))
         self.latest = self.fixture(self.current, self.old_after)
@@ -107,7 +107,10 @@ class EvidenceTest(unittest.TestCase):
         from zipfile import ZipFile
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
-            for index, fixture in enumerate((self.original, self.latest)):
+            before = self.before
+            for index, pin in enumerate(evidence.PINS):
+                fixture = self.fixture(pin, before)
+                before = sorted(set(before) | set(pin["versions"]))
                 path = Path(tmp) / f"deployment-{index}.zip"
                 with ZipFile(path, "w") as archive:
                     for name, content in fixture.items():
@@ -115,7 +118,8 @@ class EvidenceTest(unittest.TestCase):
                 paths.append(str(path))
             command = ["python3", str(ROOT / "scripts/wa-postcutover-db-evidence.py")]
             actual = subprocess.check_output(command + paths, text=True).splitlines()
-            self.assertEqual(len(actual), 547)
+            self.assertEqual(actual, before)
+            self.assertEqual(len(actual), evidence.PINS[-1]["remote_count"])
             for invalid in (paths[:1], list(reversed(paths)), paths + paths[:1]):
                 result = subprocess.run(command + invalid, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
