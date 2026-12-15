@@ -126,16 +126,16 @@ class EvidenceTest(unittest.TestCase):
                 self.assertIn("WA_DB_EVIDENCE_REJECTED", result.stderr)
 
     def test_pins_and_candidate_closures(self):
-        for fn, version, expected in (
-            ("whatsapp-content-interpret", 37, "f66bfe516fe757a2244e2d55ab5ccccaba5566e156e06649bc22728ea1ac5e16"),
-            ("whatsapp-packet-ai-worker", 39, "6809b969c34a2ad886d4c6058df8962a5965a8539eed3e07150c8dfd52144906"),
+        for fn, historical_version, version, expected in (
+            ("whatsapp-content-interpret", 29, 37, "f66bfe516fe757a2244e2d55ab5ccccaba5566e156e06649bc22728ea1ac5e16"),
+            ("whatsapp-packet-ai-worker", 31, 39, "6809b969c34a2ad886d4c6058df8962a5965a8539eed3e07150c8dfd52144906"),
         ):
             with self.subTest(function=fn):
                 pin = ROOT / f"scripts/lib/{fn}-v{version}-rollback-completion.json"
                 data = json.loads(pin.read_text())
                 self.assertEqual(data["function"], fn)
                 self.assertEqual(data["liveVersion"], version)
-                historical = json.loads((ROOT / f"scripts/lib/{fn}-v{version - 8}-rollback-completion.json").read_text())
+                historical = json.loads((ROOT / f"scripts/lib/{fn}-v{historical_version}-rollback-completion.json").read_text())
                 for key in ("liveBundleSha256", "provenanceCommit", "expectedClosureSha256", "retrievedFiles", "completions"):
                     self.assertEqual(data[key], historical[key])
                 with tempfile.TemporaryDirectory() as tmp:
