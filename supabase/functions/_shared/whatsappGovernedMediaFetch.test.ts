@@ -79,3 +79,120 @@ Deno.test("downloadGovernedWhatsAppMedia honours a caller timeout and never exce
     globalThis.fetch = priorFetch;
   }
 });
+
+const withEnvAndFetch = async (
+  env: Record<string, string>,
+  run: (seen: { url: string; headers: Headers }[]) => Promise<void>,
+) => {
+  const names = [
+    "WHATSAPP_ACCESS_TOKEN",
+    "CLICK2API_API_KEY",
+    "CLICK2API_ACCESS_TOKEN",
+  ];
+  const prior = names.map((n) => [n, Deno.env.get(n)] as const);
+  for (const n of names) Deno.env.delete(n);
+  for (const [k, v] of Object.entries(env)) Deno.env.set(k, v);
+  const priorFetch = globalThis.fetch;
+  const seen: { url: string; headers: Headers }[] = [];
+  globalThis.fetch = ((input: unknown, init?: RequestInit) => {
+    seen.push({ url: String(input), headers: new Headers(init?.headers) });
+    return Promise.resolve(
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      }),
+    );
+  }) as typeof fetch;
+  try {
+    await run(seen);
+  } finally {
+    globalThis.fetch = priorFetch;
+    for (const n of names) Deno.env.delete(n);
+    for (const [k, v] of prior) if (v !== undefined) Deno.env.set(k, v);
+  }
+};
+
+Deno.test("lookaside.fbsbx.com download sends the Meta bearer token only", async () => {
+  const { downloadGovernedWhatsAppMedia } = await import(
+    "./whatsappGovernedMediaFetch.ts"
+  );
+  await withEnvAndFetch(
+    {
+      WHATSAPP_ACCESS_TOKEN: "meta-test-token",
+      CLICK2API_API_KEY: "c2a-key",
+      CLICK2API_ACCESS_TOKEN: "c2a-token",
+    },
+    async (seen) => {
+      const media = await downloadGovernedWhatsAppMedia(
+        "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1",
+        1024,
+      );
+      if (media.bytes.byteLength !== 3) throw new Error("payload expected");
+      if (seen.length !== 1) throw new Error("exactly one fetch expected");
+      if (seen[0].headers.get("authorization") !== "Bearer meta-test-token") {
+        throw new Error("Meta bearer token must be attached");
+      }
+      if (seen[0].headers.get("apikey") !== null) {
+        throw new Error("Click2API key must never reach Meta hosts");
+      }
+    },
+  );
+});
+
+Deno.test("lookaside.fbsbx.com download sends no auth header when the Meta token is unset", async () => {
+  const { downloadGovernedWhatsAppMedia } = await import(
+    "./whatsappGovernedMediaFetch.ts"
+  );
+  await withEnvAndFetch({ CLICK2API_ACCESS_TOKEN: "c2a-token" }, async (seen) => {
+    await downloadGovernedWhatsAppMedia(
+      "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=2",
+      1024,
+    );
+    if (seen[0].headers.get("authorization") !== null) {
+      throw new Error("no credential may be substituted for Meta hosts");
+    }
+  });
+});
+
+Deno.test("click2api.in download keeps the Click2API headers and never gets the Meta token", async () => {
+  const { downloadGovernedWhatsAppMedia } = await import(
+    "./whatsappGovernedMediaFetch.ts"
+  );
+  await withEnvAndFetch(
+    {
+      WHATSAPP_ACCESS_TOKEN: "meta-test-token",
+      CLICK2API_API_KEY: "c2a-key",
+      CLICK2API_ACCESS_TOKEN: "c2a-token",
+    },
+    async (seen) => {
+      await downloadGovernedWhatsAppMedia(
+        "https://media.click2api.in/file/1",
+        1024,
+      );
+      const headers = seen[0].headers;
+      if (headers.get("apikey") !== "c2a-key") {
+        throw new Error("Click2API apikey header expected");
+      }
+      if (headers.get("authorization") !== "Bearer c2a-token") {
+        throw new Error("Click2API bearer expected, not the Meta token");
+      }
+    },
+  );
+});
+
+Deno.test("providerHeadersForMediaHost scopes credentials by host", async () => {
+  const { providerHeadersForMediaHost } = await import(
+    "./whatsappGovernedMediaFetch.ts"
+  );
+  await withEnvAndFetch({ WHATSAPP_ACCESS_TOKEN: "meta-test-token" }, () => {
+    if (providerHeadersForMediaHost("graph.facebook.com").Authorization !==
+      "Bearer meta-test-token") throw new Error("graph host needs Meta token");
+    if (Object.keys(providerHeadersForMediaHost("example.supabase.co")).length) {
+      throw new Error("other hosts must not receive provider credentials");
+    }
+    if (Object.keys(providerHeadersForMediaHost("evil-lookaside.fbsbx.com.example.com")).length) {
+      throw new Error("lookalike hosts must not receive the Meta token");
+    }
+    return Promise.resolve();
+  });
+});
