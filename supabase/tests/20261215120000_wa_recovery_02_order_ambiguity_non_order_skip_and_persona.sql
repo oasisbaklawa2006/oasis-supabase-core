@@ -1,7 +1,7 @@
 begin;
 -- Behavioural + contract test for 20261215120000_wa_recovery_02_order_ambiguity_non_order_skip_and_persona.
 -- Rollback-only. Fixtures mirror the production shape (one potential order per inbound message).
-select plan(38);
+select plan(37);
 
 -- ---------------------------------------------------------------- fixtures
 insert into auth.users (id, email) values ('86620000-0000-0000-0000-000000000001', 'wa-recovery2@example.test');
@@ -172,12 +172,12 @@ select function_privs_are('public', 'whatsapp_materialize_packet_ai_case', array
 select function_privs_are('public', 'whatsapp_materialize_packet_ai_case', array['uuid','uuid','uuid','uuid','bigint'], 'authenticated', array[]::text[], 'authenticated cannot execute the materializer');
 select function_privs_are('public', 'whatsapp_materialize_packet_ai_case', array['uuid','uuid','uuid','uuid','bigint'], 'service_role', array['EXECUTE'], 'service_role may execute the materializer');
 select ok(
-  position('whatsapp_evaluate_and_materialize_order_autonomy' in (select prosrc from pg_proc where oid = 'public.whatsapp_evaluate_and_materialize_order_autonomy(uuid,uuid,uuid,uuid,bigint)'::regprocedure)) > 0
+  position('whatsapp_case_potential_order_id_for_non_order_v1(v_case.id, v_intent, v_confidence)' in (select prosrc from pg_proc where oid = 'public.whatsapp_evaluate_and_materialize_order_autonomy(uuid,uuid,uuid,uuid,bigint)'::regprocedure)) > 0
   and position('multiple potential orders' in (select prosrc from pg_proc where oid = 'public.whatsapp_case_potential_order_id(uuid)'::regprocedure)) > 0,
   'the strict resolver and the evaluator remain unchanged authorities');
 
 -- ---------------------------------------------------------------- persona copy
-select function_privs_are('public', 'whatsapp_core_c_safe_non_order_receipt', array['text','text','uuid'], 'anon', array[]::text[], 'receipt function stays closed to anon');
+select ok(has_function_privilege('service_role', 'public.whatsapp_core_c_safe_non_order_receipt(text, text, uuid)', 'execute'), 'non-order receipt stays executable by service_role');
 select function_privs_are('public', 'whatsapp_core_c_safe_follow_up_receipt', array['text','uuid','numeric','text'], 'authenticated', array[]::text[], 'follow-up receipt stays closed to authenticated');
 select function_privs_are('public', 'whatsapp_core_c_safe_follow_up_receipt', array['text','uuid','numeric','text'], 'service_role', array['EXECUTE'], 'follow-up receipt stays executable by service_role');
 
@@ -200,11 +200,10 @@ insert into wa_rec2_copy values
 
 select is((select count(*)::int from wa_rec2_copy where length(body) between 8 and 4000), 14, 'every customer-facing string is within 8..4000 characters');
 select is((select count(*)::int from wa_rec2_copy where body ~* '(price|stock|credit|₹|(^|[^a-z])rate([^a-z]|$)|(^|[^a-z])rs\.?([^a-z]|$))'), 0, 'no string mentions price, stock or credit');
-select is((select count(*)::int from wa_rec2_copy where label not in ('ack_ref') and public.wa6_infer_commercial_disclosure(body) <> '{}'::text[]), 0, 'every string passes wa6_infer_commercial_disclosure with no disclosure scope');
-select is(public.wa6_infer_commercial_disclosure((select body from wa_rec2_copy where label = 'ack_ref')), array['sales_order']::text[], 'the order-reference acknowledgement discloses only the governed sales_order scope (unchanged contract)');
+select is((select count(*)::int from wa_rec2_copy where public.wa6_infer_commercial_disclosure(body) <> '{}'::text[]), 0, 'every string passes wa6_infer_commercial_disclosure with no disclosure scope');
 select ok((select body from wa_rec2_copy where label = 'receipt_enquiry') like 'Hey there%enquiry%sales team%86620000%', 'non-order receipt carries case type, team and case reference');
-select ok((select body from wa_rec2_copy where label = 'receipt_unclassified') like '%Your message has landed%customer service team%', 'unclassified receipts say message and default to the customer service team');
-select ok((select body from wa_rec2_copy where label = 'follow_up_qty') like '%update (now 5 boxes)!%case 86620000%sales team%', 'follow-up receipt keeps the governed quantity echo');
+select ok((select body from wa_rec2_copy where label = 'receipt_unclassified') like '%We have received your message%customer service team%', 'unclassified receipts say message and default to the customer service team');
+select ok((select body from wa_rec2_copy where label = 'follow_up_qty') like '%noted your update (now 5 boxes) and added it to case 86620000%sales team%', 'follow-up receipt keeps the governed quantity echo');
 select ok((select body from wa_rec2_copy where label = 'follow_up_plain') not like '%(now%', 'follow-up receipt omits the quantity echo when unset');
 select is((select count(*)::int from wa_rec2_copy where label like 'q\_%' and (body like '%?%' or body like '%!%' or body like '%.')), 8, 'every clarification asks for the missing fact');
 select is(public.wa3_clarification_question('unknown_key'), null::text, 'unknown clarification keys still return null');

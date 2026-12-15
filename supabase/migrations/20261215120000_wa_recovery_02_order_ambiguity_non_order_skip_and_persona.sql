@@ -292,7 +292,7 @@ immutable
 set search_path = pg_catalog, public
 as $$
   select format(
-    'Hey there, thanks for reaching out to Oasis Baklawa! 🍯 Your %s has landed safely and our %s team is already on it. Your case reference is %s. While you wait, tell us a little more (what you need, which products, when) and we can help even faster. A real person will reply right here!',
+    'Hey there, thanks for reaching out to Oasis Baklawa! 🍯 We have received your %s and our %s team is already on it. Your case reference is %s. While you wait, tell us a little more (what you need, which products, when) and we can help even faster. A real person will reply right here!',
     case
       when upper(btrim(coalesce(p_case_type, ''))) in ('', 'UNCLASSIFIED') then 'message'
       else lower(replace(upper(btrim(p_case_type)), '_', ' '))
@@ -314,7 +314,7 @@ immutable
 set search_path = pg_catalog, public
 as $$
   select format(
-    'Got it, thank you for the update%s! 🎉 We have added it to case %s and our %s team will take a look and reply right here. Anything else we should know? The more you tell us, the smoother it goes!',
+    'Got it, thanks a bunch! 🎉 We have noted your update%s and added it to case %s. Our %s team will take a look and reply right here. Got anything else to add? The more detail you share, the smoother it goes!',
     case
       when p_quantity is not null and p_quantity > 0 and p_quantity <= 999999
         and lower(btrim(coalesce(p_unit, ''))) in (
@@ -338,7 +338,7 @@ as $$
     when 'client_identity' then 'Quick one: which customer account or business name is this order for? Share it and we will take it from there!'
     when 'product' then 'Which product or SKU would you like? Tell us the name, flavour or pack and we will match it up!'
     when 'quantity' then 'How many would you like? Just send us the number and we will note it down!'
-    when 'unit_packaging' then 'And is that in pieces, packs, boxes or cartons? Tell us which one so nothing gets mixed up!'
+    when 'unit_packaging' then 'And is that in pieces, packs, boxes, or cartons? Tell us which one so nothing gets mixed up!'
     when 'delivery_address' then 'Where should we send this? Please share the full delivery address, including the area and pin code.'
     when 'payment_terms' then 'Which payment terms have you agreed with us for this order? A quick note is all we need!'
     when 'moq_carton' then 'Could you confirm the carton quantity for this item? We want to get the pack size just right!'
