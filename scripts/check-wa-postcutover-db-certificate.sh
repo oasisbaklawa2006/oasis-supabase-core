@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Issue (one argument) or verify (two arguments) a scoped post-cutover
 # prerequisite. Historical Indusfood Phase A certificates are unchanged.
-set -euo pipefail
+set -Eeuo pipefail
+# Report the failed guard's line without tracing commands or credentials.
+trap 'printf "WA_POSTCUTOVER_DB_CERTIFICATION_FAILED: line %s (exit %s)\n" "$LINENO" "$?" >&2' ERR
 [[ $# -eq 1 || $# -eq 2 ]]
 release_sha="$1"
 db_sha=4a204461f35db89db6c01582ca356d834d08b55f
 db_run=49574732406
+# Owner-confirmed Core Main Protection ruleset; historical Phase A is untouched.
+freeze_ruleset_id=20838928
 db_artifact=16900468776
 db_digest=1e101ef95667fba1e1f6af58133eca5ea37382cb22cf5f987f92dc23866adc0a
 predicate=https://appverse.dev/attestations/wa-postcutover-db/v1
@@ -14,13 +18,17 @@ test "$(git rev-parse HEAD)" = "$release_sha"
 git merge-base --is-ancestor "$db_sha" "$release_sha"
 git diff --quiet "$db_sha" "$release_sha" -- supabase docs/reconciliation
 bash scripts/check-indusfood-cutover-freeze.sh "$release_sha" phase-a-freeze.json
-jq -e '.updateRulesetIds | index(29482455) != null' phase-a-freeze.json >/dev/null
+if ! jq -e --argjson rule "$freeze_ruleset_id" '.updateRulesetIds | index($rule) != null' phase-a-freeze.json >/dev/null; then
+  printf 'WA_POSTCUTOVER_FREEZE_RULE_MISMATCH: expected active update restriction %s; observed IDs: ' "$freeze_ruleset_id" >&2
+  jq -c '.updateRulesetIds' phase-a-freeze.json >&2
+  exit 1
+fi
 api="repos/$GITHUB_REPOSITORY/actions"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 validate_certificate() {
-  jq -e --arg sha "$release_sha" --arg run "$1" --arg db "$db_sha" --arg digest "$db_digest" \
-    '. == {status:"WA_POSTCUTOVER_DB_CERTIFIED",releaseSha:$sha,certificationRunId:$run,projectRef:"tcxvcatsqqertcnycuop",deploymentSha:$db,deploymentRunId:"49574732406",deploymentAttempt:2,deploymentArtifactId:16900468776,deploymentArchiveSha256:$digest,canonicalCount:560,remoteCount:546,latestVersion:"20261215120000",pending:0,appliedVersions:["20261215103000","20261215120000"],schemaParity:true,contractSmoke:true,productionMutationPerformed:false,freezeRulesetId:29482455}' "$2" >/dev/null
+  jq -e --arg sha "$release_sha" --arg run "$1" --arg db "$db_sha" --arg digest "$db_digest" --argjson rule "$freeze_ruleset_id" \
+    '. == {status:"WA_POSTCUTOVER_DB_CERTIFIED",releaseSha:$sha,certificationRunId:$run,projectRef:"tcxvcatsqqertcnycuop",deploymentSha:$db,deploymentRunId:"49574732406",deploymentAttempt:2,deploymentArtifactId:16900468776,deploymentArchiveSha256:$digest,canonicalCount:560,remoteCount:546,latestVersion:"20261215120000",pending:0,appliedVersions:["20261215103000","20261215120000"],schemaParity:true,contractSmoke:true,productionMutationPerformed:false,freezeRulesetId:$rule}' "$2" >/dev/null
 }
 if [[ $# -eq 1 ]]; then
   test "$GITHUB_WORKFLOW" = 'WA post-cutover database prerequisite certification'
@@ -53,8 +61,8 @@ if [[ $# -eq 1 ]]; then
   python3 scripts/check-indusfood-phase-a-evidence.py inventory "$work/holds.json" > wa-postcutover-holds-summary.json
   ro psql "$SUPABASE_DB_URL" -X -A -t -q -v ON_ERROR_STOP=1 -c 'select version from supabase_migrations.schema_migrations order by version' > "$work/final-remote.txt"
   cmp "$work/expected-remote.txt" "$work/final-remote.txt"
-  jq -n --arg sha "$release_sha" --arg run "$GITHUB_RUN_ID" --arg db "$db_sha" --arg digest "$db_digest" \
-    '{status:"WA_POSTCUTOVER_DB_CERTIFIED",releaseSha:$sha,certificationRunId:$run,projectRef:"tcxvcatsqqertcnycuop",deploymentSha:$db,deploymentRunId:"49574732406",deploymentAttempt:2,deploymentArtifactId:16900468776,deploymentArchiveSha256:$digest,canonicalCount:560,remoteCount:546,latestVersion:"20261215120000",pending:0,appliedVersions:["20261215103000","20261215120000"],schemaParity:true,contractSmoke:true,productionMutationPerformed:false,freezeRulesetId:29482455}' > wa-postcutover-db-certificate.json
+  jq -n --arg sha "$release_sha" --arg run "$GITHUB_RUN_ID" --arg db "$db_sha" --arg digest "$db_digest" --argjson rule "$freeze_ruleset_id" \
+    '{status:"WA_POSTCUTOVER_DB_CERTIFIED",releaseSha:$sha,certificationRunId:$run,projectRef:"tcxvcatsqqertcnycuop",deploymentSha:$db,deploymentRunId:"49574732406",deploymentAttempt:2,deploymentArtifactId:16900468776,deploymentArchiveSha256:$digest,canonicalCount:560,remoteCount:546,latestVersion:"20261215120000",pending:0,appliedVersions:["20261215103000","20261215120000"],schemaParity:true,contractSmoke:true,productionMutationPerformed:false,freezeRulesetId:$rule}' > wa-postcutover-db-certificate.json
   validate_certificate "$GITHUB_RUN_ID" wa-postcutover-db-certificate.json
 else
   run="$2"
