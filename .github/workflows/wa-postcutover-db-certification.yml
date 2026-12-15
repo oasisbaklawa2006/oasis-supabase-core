@@ -1,0 +1,65 @@
+name: WA post-cutover database prerequisite certification
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact protected Core main SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+concurrency:
+  group: wa-postcutover-db-certification
+  cancel-in-progress: false
+jobs:
+  certify:
+    name: Read-only WA post-cutover database certification
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: supabase-production-readonly
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install locked CLI for local schema comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/install-locked-supabase-cli.sh 2.117.0
+          test "$(supabase --version)" = 2.117.0
+      - name: Validate pinned migration evidence and current read-only schema
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: bash scripts/check-wa-postcutover-db-certificate.sh "$RELEASE_SHA"
+      - name: Sign current database prerequisite
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: wa-postcutover-db-certificate.json
+          predicate-type: https://appverse.dev/attestations/wa-postcutover-db/v1
+          predicate-path: wa-postcutover-db-certificate.json
+      - name: Preserve immutable signed evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wa-postcutover-db-${{ inputs.release_sha }}-${{ github.run_attempt }}
+          path: |
+            wa-postcutover-db-certificate.json
+            phase-a-freeze.json
+            production-migration-ledger-report.txt
+            production-schema-semantic-diff.txt
+            wa-postcutover-holds-summary.json
+          if-no-files-found: error
+          retention-days: 90
