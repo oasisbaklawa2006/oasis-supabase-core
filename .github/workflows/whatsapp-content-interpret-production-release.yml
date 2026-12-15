@@ -71,7 +71,7 @@ concurrency:
 env:
   PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-content-interpret
-  EXPECTED_LIVE_VERSION: "29"
+  EXPECTED_LIVE_VERSION: "37"
   EXPECTED_LIVE_BUNDLE_SHA: 0ce248b7b5764ee20da602649ccbc93ff52bb2645b2ff12a45379bef4fa40b59
   CUTOVER_FREEZE_APPROVED: ${{ inputs.cutover_freeze_approved }}
   CLI_VERSION: 2.117.0
@@ -191,7 +191,7 @@ jobs:
             '.slug == $fn and .status == "ACTIVE" and .version == $v and .verify_jwt == true and .ezbr_sha256 == $h' live-after-download.json >/dev/null
           # The live bundle omits one type-only dependency. The pinned historical
           # completion requires exact downloaded bytes and an independently verified closure.
-          completion_pin="scripts/lib/whatsapp-content-interpret-v29-rollback-completion.json"
+          completion_pin="scripts/lib/whatsapp-content-interpret-v37-rollback-completion.json"
           test -f "$completion_pin"
           bash scripts/capture-live-edge-function-rollback-artifacts.sh rollback-source/supabase/functions "$FUNCTION_NAME" live-before.json live-manifest.json live-rollback.tar.gz "$completion_pin"
           jq -e '.captureMode == "live_download_with_pinned_historical_completion" and .fileCount == 6 and .completedPaths == ["whatsapp-content-interpret/types.ts"]' live-manifest.json >/dev/null

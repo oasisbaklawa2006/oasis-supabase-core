@@ -37,6 +37,8 @@ static_patterns = [
     "scripts/tests/test-wa-postcutover-db-evidence.py",
     "scripts/lib/whatsapp-packet-ai-worker-v31-rollback-completion.json",
     "scripts/lib/whatsapp-content-interpret-v29-rollback-completion.json",
+    "scripts/lib/whatsapp-content-interpret-v37-rollback-completion.json",
+    "scripts/lib/whatsapp-packet-ai-worker-v39-rollback-completion.json",
     "scripts/check-edge-function-auth-registry.sh",
     "scripts/check-edge-function-source-reconciliation.sh",
     "scripts/check-whatsapp-webhook-recertification.sh",
