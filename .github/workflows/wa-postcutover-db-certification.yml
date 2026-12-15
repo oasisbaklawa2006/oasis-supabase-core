@@ -36,6 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/install-locked-supabase-cli.sh 2.117.0
+          export PATH="$PWD/.github/supabase-cli/2.117.0/node_modules/.bin:$PATH"
           test "$(supabase --version)" = 2.117.0
       - name: Validate pinned migration evidence and current read-only schema
         shell: bash
