@@ -30,7 +30,7 @@ on:
         type: string
         default: ""
       db_prereq_run_id:
-        description: "Successful signed read-only Indusfood Phase A recovery run at release_sha"
+        description: "Successful signed WA post-cutover database certification run at release_sha"
         required: true
         type: string
       preview_uat_approved:
@@ -71,8 +71,8 @@ concurrency:
 env:
   PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-content-interpret
-  EXPECTED_LIVE_VERSION: "22"
-  EXPECTED_LIVE_BUNDLE_SHA: 0d90803e239bd9e618a9aedda1ec1d581094caece5264ee07c13fa5c76219b2d
+  EXPECTED_LIVE_VERSION: "29"
+  EXPECTED_LIVE_BUNDLE_SHA: 0ce248b7b5764ee20da602649ccbc93ff52bb2645b2ff12a45379bef4fa40b59
   CUTOVER_FREEZE_APPROVED: ${{ inputs.cutover_freeze_approved }}
   CLI_VERSION: 2.117.0
   RELEASE_SHA: ${{ inputs.release_sha }}
@@ -164,11 +164,11 @@ jobs:
             [[ "$APPROVED_ROLLBACK_SHA" =~ ^[0-9a-f]{64}$ ]]
             test "$APPROVED_RUN_ID" != "$GITHUB_RUN_ID"
           fi
-      - name: Verify signed Phase A recovery certificate
+      - name: Verify signed WA post-cutover database certificate
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$DB_PREREQ_RUN_ID"
+          bash scripts/check-wa-postcutover-db-certificate.sh "$RELEASE_SHA" "$DB_PREREQ_RUN_ID"
       - name: Install locked Supabase CLI
         shell: bash
         run: |
@@ -189,14 +189,14 @@ jobs:
           curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/$FUNCTION_NAME" > live-after-download.json
           jq -e --arg fn "$FUNCTION_NAME" --argjson v "$EXPECTED_LIVE_VERSION" --arg h "$EXPECTED_LIVE_BUNDLE_SHA" \
             '.slug == $fn and .status == "ACTIVE" and .version == $v and .verify_jwt == true and .ezbr_sha256 == $h' live-after-download.json >/dev/null
-          # The audited v22 legacy entrypoint is a single file with no relative imports.
-          # Reconfirm this exact inventory before accepting rollback material. An
-          # omitted dependency must fail closed, not be filled from current main.
-          python3 scripts/edge-function-source-manifest.py rollback-source/supabase/functions "$FUNCTION_NAME" --output live-v22-inventory.json
-          jq -e '.function == "whatsapp-content-interpret" and .fileCount == 1 and ([.files[].path] == ["whatsapp-content-interpret/index.ts"])' live-v22-inventory.json >/dev/null
-          bash scripts/capture-live-edge-function-rollback-artifacts.sh rollback-source/supabase/functions "$FUNCTION_NAME" live-before.json live-manifest.json live-rollback.tar.gz
-          jq -e '.captureMode == "live_download_closure" and .fileCount == 1 and (.completedPaths | length == 0)' live-manifest.json >/dev/null
+          # The live bundle omits one type-only dependency. The pinned historical
+          # completion requires exact downloaded bytes and an independently verified closure.
+          completion_pin="scripts/lib/whatsapp-content-interpret-v29-rollback-completion.json"
+          test -f "$completion_pin"
+          bash scripts/capture-live-edge-function-rollback-artifacts.sh rollback-source/supabase/functions "$FUNCTION_NAME" live-before.json live-manifest.json live-rollback.tar.gz "$completion_pin"
+          jq -e '.captureMode == "live_download_with_pinned_historical_completion" and .fileCount == 6 and .completedPaths == ["whatsapp-content-interpret/types.ts"]' live-manifest.json >/dev/null
           python3 scripts/edge-function-source-manifest.py supabase/functions "$FUNCTION_NAME" --output candidate-manifest.json
+          jq -e '.closureSha256 == "f66bfe516fe757a2244e2d55ab5ccccaba5566e156e06649bc22728ea1ac5e16"' candidate-manifest.json >/dev/null
           sha256sum live-rollback.tar.gz > live-rollback.sha256
           printf '%s\n' "$DB_PREREQ_RUN_ID" > db-prereq-run-id.txt
       - name: Preserve immutable preflight evidence
@@ -212,7 +212,6 @@ jobs:
             candidate-manifest.json
             db-prereq-run-id.txt
             phase-a-freeze.json
-            live-v22-inventory.json
           if-no-files-found: error
           retention-days: 90
       - name: Publish reviewable rollback identity
@@ -249,14 +248,14 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify signed Phase A recovery certificate
+      - name: Verify signed WA post-cutover database certificate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
         run: |
           set -euo pipefail
-          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"
+          bash scripts/check-wa-postcutover-db-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"
 
       - name: Bind independently reviewed read-only preflight
         shell: bash
@@ -437,14 +436,14 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify signed Phase A recovery certificate
+      - name: Verify signed WA post-cutover database certificate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
         run: |
           set -euo pipefail
-          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"
+          bash scripts/check-wa-postcutover-db-certificate.sh "$RELEASE_SHA" "$PHASE_A_RUN_ID"
 
       - name: Verify original named deployment and reviewed rollback artifact
         shell: bash
