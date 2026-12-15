@@ -1,7 +1,8 @@
 begin;
--- Contract test for 20261109100000_catalogue_typed_content_quantity_approval_v1.sql.
+-- Contract tests for 20261109100000_catalogue_typed_content_quantity_approval_v1.sql
+-- and 20261215103000_catalogue_product_class_approval.sql.
 -- Core #486: rollback-only tested typed content authority. Never run against production.
-select plan(32);
+select plan(39);
 
 select has_function('public', 'catalogue_parse_typed_content_quantity_v1', array['jsonb']);
 select ok(not has_function_privilege('anon', 'public.catalogue_parse_typed_content_quantity_v1(jsonb)', 'EXECUTE'),'anon cannot call internal quantity parser');
@@ -36,7 +37,7 @@ set local session_replication_role=origin;
 
 insert into public.catalogue_product_drafts(id,operation,payload,submitted_by) values
  ('48600000-0000-0000-0000-000000000011','create',
-  '{"identity":{"product_name":"Core486 Synthetic Six Pieces","category":"Baklawa","production_department":"arabic_sweets"},"sku_draft":{"sku":"OAS-AS-BKL-C486-BOX-0001"},"pricing":{"hsn":"1905"},"packing":{"content_quantity":{"value":6,"unit":"pcs"}}}'::jsonb,
+  '{"identity":{"product_name":"Core486 Synthetic Six Pieces","category":"Baklawa","product_class":"bulk_loose_product","production_department":"arabic_sweets"},"sku_draft":{"sku":"OAS-AS-BKL-C486-BOX-0001"},"pricing":{"hsn":"1905","gst_rate":"5","mrp":"250","b2b_price":"200"},"packing":{"content_quantity":{"value":6,"unit":"pcs"}}}'::jsonb,
   '48600000-0000-0000-0000-000000000001'),
  ('48600000-0000-0000-0000-000000000012','update',
   '{"identity":{"product_name":"Core486 Synthetic Six Pieces","category":"Baklawa"},"packing":{"content_quantity":{"value":0.5,"unit":"kg"}}}'::jsonb,
@@ -55,6 +56,11 @@ select lives_ok($$select public.approve_catalogue_product_draft(
 select is((select status from public.catalogue_product_drafts where id='48600000-0000-0000-0000-000000000011'),'approved','create approval is committed atomically');
 select is((select pcs_per_pack from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),6::numeric,'Product Master readback contains six pieces');
 select is((select net_weight_grams from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),NULL::numeric,'no inferred weight on piece-only create');
+select is((select hsn_code from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),'1905','reviewed HSN persists');
+select is((select gst_rate from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),5::numeric,'reviewed GST persists');
+select is((select mrp from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),250::numeric,'reviewed MRP persists');
+select is((select price_b2b from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),200::numeric,'reviewed B2B price persists');
+select is((select product_class from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),'bulk_loose_product','reviewed product class persists');
 reset role;
 -- Only the trusted test harness may set target_record_id; normal reviewers
 -- use the governed wrapper which reads that authority from the locked draft.
@@ -66,13 +72,14 @@ select lives_ok($$select public.approve_catalogue_product_draft(
   '48600000-0000-0000-0000-000000000012'::uuid)$$,'approved update can map an independent explicit weight');
 select is((select net_weight_grams from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),500::numeric,'approved update preserves explicit net grams');
 select is((select pcs_per_pack from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),6::numeric,'weight update does not overwrite piece count');
+select is((select product_class from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),'bulk_loose_product','update without product class preserves reviewed class');
 
 -- Reverse preservation regression: explicitly changing pieces must retain a
 -- separately reviewed existing net weight. No quantity inference is permitted.
 reset role;
 insert into public.catalogue_product_drafts(id,operation,payload,submitted_by) values
  ('48600000-0000-0000-0000-000000000014','update',
-  '{"identity":{"product_name":"Core486 Synthetic Twelve Pieces","category":"Baklawa"},"packing":{"content_quantity":{"value":12,"unit":"pcs"}}}'::jsonb,
+  '{"identity":{"product_name":"Core486 Synthetic Twelve Pieces","category":"Baklawa","product_class":"retail_ready_pack"},"packing":{"content_quantity":{"value":12,"unit":"pcs"}}}'::jsonb,
   '48600000-0000-0000-0000-000000000001');
 -- Only the privileged test harness may associate this update with its product.
 update public.catalogue_product_drafts set target_record_id=(
@@ -82,6 +89,7 @@ set local role authenticated;
 select lives_ok($$select public.approve_catalogue_product_draft(
   '48600000-0000-0000-0000-000000000014'::uuid)$$,'reviewed pieces update succeeds after weight approval');
 select is((select pcs_per_pack from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),12::numeric,'pieces update replaces explicitly reviewed piece count');
+select is((select product_class from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),'retail_ready_pack','reviewed update replaces product class');
 select is((select net_weight_grams from public.products where sku='OAS-AS-BKL-C486-BOX-0001'),500::numeric,'pieces update preserves independently reviewed net grams');
 
 select throws_ok($$select public.approve_catalogue_product_draft(
