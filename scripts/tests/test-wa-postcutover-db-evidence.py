@@ -59,6 +59,72 @@ class EvidenceTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     evidence.validate(broken.__getitem__)
 
+    def successor_fixture(self):
+        before = evidence.validate(self.fixture.__getitem__)
+        after = sorted(set(before) | {evidence.SUCCESSOR_VERSION})
+        rows = [{"version": evidence.SUCCESSOR_VERSION,
+                 "filename": "20261215140000_3pgs_p1_authority_fixes.sql",
+                 "core_commit_sha": evidence.SUCCESSOR_SHA, "originating_pr": "711"}]
+        def render(versions):
+            return "\n".join(f" {v} | {v} | timestamp" for v in versions)
+        return {
+            "production-migration-list-before.txt": render(before),
+            "production-migration-list-after.txt": render(after),
+            "production-db-push-result.txt": "Applying migration 20261215140000_3pgs_p1_authority_fixes.sql...",
+            "production-migration-provenance.json": json.dumps({
+                "status": "success", "workflow_run_id": "49617277357", "workflow_run_attempt": "1",
+                "core_commit_sha": evidence.SUCCESSOR_SHA, "production_project_ref": "tcxvcatsqqertcnycuop",
+                "previous_production_max_version": max(before), "new_production_max_version": max(after),
+                "applied_versions": rows}),
+            "production-migration-applied-versions.json": json.dumps(rows),
+            "production-migration-ledger-report.txt": "\n".join([
+                "Status: SUCCESS", "Local migration count: 561", "Remote migration count: 547",
+                "Latest remote version: 20261215140000", "Pending append-only versions:", "none"]),
+            "production-schema-semantic-diff.txt": "none\n",
+            "production-contract-smoke.txt": "BEGIN\nDO\nROLLBACK\n",
+        }
+
+    def test_successor_exact_chain(self):
+        previous = evidence.validate(self.fixture.__getitem__)
+        fixture = self.successor_fixture()
+        self.assertEqual(evidence.validate(fixture.__getitem__, successor=True, previous=previous),
+                         sorted(set(previous) | {evidence.SUCCESSOR_VERSION}))
+        with self.assertRaisesRegex(ValueError, "chain discontinuity"):
+            evidence.validate(fixture.__getitem__, successor=True, previous=None)
+        # Same counts, same maximum and same successor delta are insufficient.
+        victim = previous[0]
+        replacement = "20250101000000"
+        for name in ("production-migration-list-before.txt", "production-migration-list-after.txt"):
+            fixture[name] = fixture[name].replace(victim, replacement)
+        with self.assertRaisesRegex(ValueError, "chain discontinuity"):
+            evidence.validate(fixture.__getitem__, successor=True, previous=previous)
+
+    def test_successor_rejects_tampering(self):
+        previous = evidence.validate(self.fixture.__getitem__)
+        for name, old, new in (
+            ("production-migration-list-after.txt", "20261215140000", "20261215140001"),
+            ("production-db-push-result.txt", "20261215140000", "20261215140001"),
+            ("production-migration-provenance.json", "49617277357", "49617277358"),
+            ("production-migration-provenance.json", '"workflow_run_attempt": "1"', '"workflow_run_attempt": "2"'),
+            ("production-migration-provenance.json", evidence.SUCCESSOR_SHA, evidence.DB_SHA),
+            ("production-migration-provenance.json", "tcxvcatsqqertcnycuop", "skhpmltfjgqitntkmclb"),
+            ("production-migration-ledger-report.txt", "Local migration count: 561", "Local migration count: 560"),
+            ("production-migration-ledger-report.txt", "none", "20261215150000"),
+            ("production-schema-semantic-diff.txt", "none", "drift"),
+            ("production-contract-smoke.txt", "BEGIN\nDO\nROLLBACK\n", ""),
+        ):
+            with self.subTest(name=name, old=old):
+                broken = self.successor_fixture()
+                self.assertIn(old, broken[name])
+                broken[name] = broken[name].replace(old, new)
+                with self.assertRaises(ValueError):
+                    evidence.validate(broken.__getitem__, successor=True, previous=previous)
+        broken = self.successor_fixture()
+        for name in ("production-migration-applied-versions.json", "production-migration-provenance.json"):
+            broken[name] = broken[name].replace('"originating_pr": "711"', '"originating_pr": "710"')
+        with self.assertRaisesRegex(ValueError, "incorrect successor source identity"):
+            evidence.validate(broken.__getitem__, successor=True, previous=previous)
+
     def test_pins_and_candidate_closures(self):
         for fn, version, expected in (
             ("whatsapp-content-interpret", 29, "f66bfe516fe757a2244e2d55ab5ccccaba5566e156e06649bc22728ea1ac5e16"),
