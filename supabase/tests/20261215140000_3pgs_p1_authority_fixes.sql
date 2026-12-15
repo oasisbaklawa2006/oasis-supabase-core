@@ -27,6 +27,9 @@ begin
   return n;
 end;
 $$;
+-- The CI database revokes default PUBLIC execute, so the RLS tests (run as authenticated) need an explicit grant.
+revoke all on function pg_temp.dml_rows(text) from public;
+grant execute on function pg_temp.dml_rows(text) to authenticated;
 
 -- 1. can_manage_b2b_inventory / can_receive_b2b_inventory require an active user in an allowed role
 select is(public.can_manage_b2b_inventory('99a10000-0000-0000-0000-000000000001'), true, 'can_manage_b2b_inventory: active OPERATIONS_MANAGER allowed');
