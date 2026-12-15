@@ -1,5 +1,6 @@
 begin;
--- Contract test for 20261109100000_catalogue_typed_content_quantity_approval_v1.sql.
+-- Contract tests for 20261109100000_catalogue_typed_content_quantity_approval_v1.sql
+-- and 20261215103000_catalogue_product_class_approval.sql.
 -- Core #486: rollback-only tested typed content authority. Never run against production.
 select plan(38);
 
