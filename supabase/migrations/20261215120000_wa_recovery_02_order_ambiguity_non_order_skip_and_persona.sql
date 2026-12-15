@@ -272,6 +272,11 @@ end;
 $function$;
 
 
+revoke all on function public.whatsapp_materialize_packet_ai_case(uuid, uuid, uuid, uuid, bigint)
+  from public, anon, authenticated;
+grant execute on function public.whatsapp_materialize_packet_ai_case(uuid, uuid, uuid, uuid, bigint)
+  to service_role;
+
 -- ---------------------------------------------------------------------------------------------------
 -- Persona copy. Signatures unchanged; no commercial terms; every string is within 8..4000 characters.
 -- ---------------------------------------------------------------------------------------------------
