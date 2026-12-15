@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
       db_prereq_run_id:
-        description: "Successful signed read-only Indusfood Phase A recovery run at release_sha"
+        description: "Successful signed WA post-cutover database certification run at release_sha"
         required: false
         default: ''
         type: string
@@ -36,11 +36,11 @@ env:
   SUPABASE_CLI_VERSION: 2.117.0
   SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-packet-ai-worker
-  EXPECTED_LIVE_VERSION: "24"
-  EXPECTED_LIVE_BUNDLE_SHA: 41338f3ee07d09f35f640225c5ce31a1aa35bc22bb62aaa36f6330aaae467e69
+  EXPECTED_LIVE_VERSION: "31"
+  EXPECTED_LIVE_BUNDLE_SHA: 4d09ad1df6874cd4f8cec7aca625735c51da99372c2d92afc15717a05596dee1
   DB_PREREQ_RUN_ID: ${{ inputs.db_prereq_run_id }}
   DB_PREREQ_SHA: ${{ inputs.release_sha }}
-  DB_PREREQ_ARTIFACT: indusfood-phase-a-recovery-${{ inputs.release_sha }}
+  DB_PREREQ_ARTIFACT: wa-postcutover-db-${{ inputs.release_sha }}
   # Recovery certification for deploy run 39173974661 (live promoted to v19).
   CERTIFIED_DEPLOY_VERSION: "19"
   CERTIFIED_DEPLOY_BUNDLE_SHA: 0f505f46f0d50f96ea63145c350b94db50eb2a7e6b08373934cee8ce85d4df28
@@ -49,7 +49,7 @@ env:
   SOURCE_DEPLOY_RUN_ID: "39173974661"
   # Candidate closure is independently computed in PR #441; do not confuse
   # this with REVIEWED_SOURCE_CLOSURE_SHA256 for historical v19/v20 certification.
-  CANDIDATE_WORKER_CLOSURE_SHA256: cea81bcd1458f0f262aea7c9617a7cc06b939e0e0673ee6e57d556180e0c4566
+  CANDIDATE_WORKER_CLOSURE_SHA256: 6809b969c34a2ad886d4c6058df8962a5965a8539eed3e07150c8dfd52144906
 
 jobs:
   preflight:
@@ -143,12 +143,12 @@ jobs:
           jq -e --arg expected "$CANDIDATE_WORKER_CLOSURE_SHA256" '.closureSha256 == $expected' \
             target-source-manifest.json >/dev/null
 
-      - name: Verify signed Phase A recovery certificate
+      - name: Verify signed WA post-cutover database certificate
         shell: bash
         run: |
           set -euo pipefail
           test "$DB_PREREQ_SHA" = "$RELEASE_SHA_INPUT"
-          bash scripts/check-indusfood-phase-a-certificate.sh "$DB_PREREQ_SHA" "$DB_PREREQ_RUN_ID"
+          bash scripts/check-wa-postcutover-db-certificate.sh "$DB_PREREQ_SHA" "$DB_PREREQ_RUN_ID"
       - name: Verify production migration ledger includes PR 412 migrations
         shell: bash
         run: |
@@ -198,9 +198,8 @@ jobs:
           # type-only modules. Without one, an incomplete download fails the capture closed.
           completion_pin="scripts/lib/whatsapp-packet-ai-worker-v${EXPECTED_LIVE_VERSION}-rollback-completion.json"
           pin_args=()
-          if [[ -f "$completion_pin" ]]; then
-            pin_args=("$completion_pin")
-          fi
+          test -f "$completion_pin"
+          pin_args=("$completion_pin")
           bash scripts/capture-live-edge-function-rollback-artifacts.sh \
             "$rollback_root/supabase/functions" \
             "$FUNCTION_NAME" \
@@ -283,14 +282,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify signed Phase A recovery certificate
+      - name: Verify signed WA post-cutover database certificate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
         run: |
           set -euo pipefail
-          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA_INPUT" "$PHASE_A_RUN_ID"
+          bash scripts/check-wa-postcutover-db-certificate.sh "$RELEASE_SHA_INPUT" "$PHASE_A_RUN_ID"
 
       - name: Install locked Supabase CLI
         shell: bash
