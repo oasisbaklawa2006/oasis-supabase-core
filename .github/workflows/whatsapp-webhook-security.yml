@@ -20,6 +20,9 @@ on:
       - 'supabase/functions/_shared/logRedaction.ts'
       - 'supabase/functions/_shared/logRedaction.test.ts'
       - '.github/workflows/sync-whatsapp-edge-secrets.yml'
+      - 'scripts/verify-whatsapp-edge-secret-names.py'
+      - 'scripts/tests/test-whatsapp-edge-secret-names.py'
+      - 'scripts/detect-pr-whatsapp-webhook-security-paths.sh'
       - '.github/workflows/whatsapp-webhook-security.yml'
 
 permissions:
@@ -88,6 +91,9 @@ jobs:
           supabase/functions/_shared/logRedaction.test.ts
           supabase/functions/whatsapp-webhook/directSendGuard.test.ts
           supabase/functions/whatsapp-webhook/enumerateInboundPayload.test.ts
+      - name: Run provider-scoped secret-name regression tests (offline)
+        if: needs.path-scope.outputs.whatsapp == 'true'
+        run: python3 scripts/tests/test-whatsapp-edge-secret-names.py
       - name: Reject secret values in workflow output paths
         if: needs.path-scope.outputs.whatsapp == 'true'
         shell: bash
