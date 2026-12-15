@@ -1,0 +1,39 @@
+{
+  "description": "Rollback candidate based on read-only Production Management API metadata and byte-for-byte comparison of all retrieved files with the pre-#708 Core SHA. Fresh protected capture must independently reverify every byte and the exclusive type-only omission; historical type material is not live evidence.",
+  "function": "whatsapp-content-interpret",
+  "liveVersion": 29,
+  "liveBundleSha256": "0ce248b7b5764ee20da602649ccbc93ff52bb2645b2ff12a45379bef4fa40b59",
+  "provenanceCommit": "d69ae5d190afa71f63218eeb5f67482329b09c27",
+  "expectedClosureSha256": "fb24516526e86ee15070d9432d3d17fe0e872e1bf18ed1df83a7cf54ebcce0be",
+  "retrievedFiles": [
+    {
+      "path": "_shared/geminiProvider.ts",
+      "sha256": "78e8b59fcf0e1894ffafca0fbbe1a5a34f66ad9fe6f0ec94a1aac2ab99a7dd2d"
+    },
+    {
+      "path": "_shared/integrationRetryContract.ts",
+      "sha256": "6a73f0f0bf0476c157e39d64747e8240ac58ba0793d7c643c51e708a45b7b533"
+    },
+    {
+      "path": "_shared/whatsappGovernedMediaFetch.ts",
+      "sha256": "f6afe1ac4221b4f26d91fb6ede1b83aa61e9511948ca8f9713038249f04af38a"
+    },
+    {
+      "path": "whatsapp-content-interpret/index.ts",
+      "sha256": "e360424579c49219179815327fc50a14742842bd396748bde06cf2bb18d319c2"
+    },
+    {
+      "path": "whatsapp-content-interpret/sanitize.ts",
+      "sha256": "50f25972c3dccc28bf724fe6ad3c9383471b3453ce952e685fe36bec968aeac8"
+    }
+  ],
+  "completions": [
+    {
+      "path": "whatsapp-content-interpret/types.ts",
+      "sha256": "9ae086f43ebffd50bd17f10ac35f12d579505fac09efba0d67048c0642210a8c",
+      "gitBlob": "280a197a532802ec93ef65d89991ce6e8e8a8b8e",
+      "importedBy": "whatsapp-content-interpret/sanitize.ts",
+      "kind": "type-only"
+    }
+  ]
+}

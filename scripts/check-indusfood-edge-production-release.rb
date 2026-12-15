@@ -4,7 +4,7 @@ require "digest"
 
 BASELINES = {
   "submit-central-scan" => ["40", "000c85a6db500095794ddf3e7f90a851b6aa91602bee278a5965c5f808812a68"],
-  "whatsapp-content-interpret" => ["22", "0d90803e239bd9e618a9aedda1ec1d581094caece5264ee07c13fa5c76219b2d"],
+  "whatsapp-content-interpret" => ["29", "0ce248b7b5764ee20da602649ccbc93ff52bb2645b2ff12a45379bef4fa40b59"],
 }.freeze
 
 def gate(condition, message)
@@ -68,13 +68,13 @@ GUARD_DIGESTS = {
     },
     "preflight" => {
       "Bind exact main and explicit signoffs" => "53c80c5b6a09108afb5121335691d81bd04945ea901f9490756103eba5a9559c",
-      "Verify signed Phase A recovery certificate" => "56ff2838dfe5da9b7308d8ffc935c301a8ea0dee266a37fc251914134161deab",
+      "Verify signed WA post-cutover database certificate" => "256ce34e8e0f00f8043c21de2528a8845a3d0ff34c01384b5b94af971b97ec8c",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
-      "Pin live version and capture full rollback closure" => "91bf59b149e0b5b936008b6949add317b07a6f773a9061d2603a8cc7adacdbda",
+      "Pin live version and capture full rollback closure" => "3df204d4c8ca700f1184067cacfc9091f7e289f64d14fe6e613d4177b5eda0ea",
       "Publish reviewable rollback identity" => "c18d5ebe1859f3c87101c0fcbcb1b3a4dc5b151a20f76bbedab93cf12dbae9a2",
     },
     "deploy" => {
-      "Verify signed Phase A recovery certificate" => "e1f20bbb41e74ba3c6d7ce51d971f27fbaadcd2d916d58f877b521d0d0eeaabd",
+      "Verify signed WA post-cutover database certificate" => "378039e02de01bb8cb6edbd9281d3f5ac5d0359dffd5c21b8a453921416d3bdc",
       "Bind independently reviewed read-only preflight" => "aabaf507516e3575619edead9ec605cd7136c60fc0ae48d17a3486fc114d8f30",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
       "Recheck exact reviewed source, rollback and live baseline" => "4d0dbaae2f6f973238f8985aaf7a5680159e3c8b631747a203ea1b01a9a5b5a2",
@@ -86,7 +86,7 @@ GUARD_DIGESTS = {
       "Verify anonymous and invalid JWT rejection without business writes" => "df33b900248f2d752d6cd6d502bbde88900db5ad93281c18228aeea2244e4619",
     },
     "verify_existing" => {
-      "Verify signed Phase A recovery certificate" => "e1f20bbb41e74ba3c6d7ce51d971f27fbaadcd2d916d58f877b521d0d0eeaabd",
+      "Verify signed WA post-cutover database certificate" => "378039e02de01bb8cb6edbd9281d3f5ac5d0359dffd5c21b8a453921416d3bdc",
       "Verify original named deployment and reviewed rollback artifact" => "4cc881446bb69d4f2f24fa8bc6e7b440f1de7b4d68383128e4ffdf97680a1a05",
       "Bind recovery to exact original intent and verified rollback" => "9b2ef0b71b3d93d7c054555a2330706ce1d94990c8dbc589cb8d7b633bbbe521",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
