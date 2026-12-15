@@ -51,6 +51,7 @@ fi
 # invocation site; referenced SQL files are independently required below to be
 # explicit read-only transactions.
 declare -A ALLOWED_READONLY_PSQL_FILES=(
+  ["scripts/check-wa-postcutover-db-certificate.sh"]=1
   ["scripts/certify-indusfood-phase-a-readonly.sh"]=1
   ["scripts/verify-production-migration-ledger.sh"]=1
   ["scripts/verify-production-schema-semantic-drift.sh"]=1
@@ -199,6 +200,7 @@ done
 # legitimate non-schema uses elsewhere, e.g. edge-function secret sync, so it
 # is intentionally not scanned for here.)
 declare -A ALLOWED_PRODUCTION_DB_URL_WORKFLOWS=(
+  [".github/workflows/wa-postcutover-db-certification.yml"]=1
   [".github/workflows/production-migration-release.yml"]=1
   [".github/workflows/production-migration-drift-watch.yml"]=1
   [".github/workflows/production-gstin-index-diagnostic.yml"]=1
