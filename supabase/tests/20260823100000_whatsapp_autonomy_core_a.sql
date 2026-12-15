@@ -888,10 +888,13 @@ select public.whatsapp_materialize_packet_ai_case(
   'a1000000-0000-0000-0000-000000000831'
 ) as payload;
 
-select is(
-  (select payload->>'autonomy_outcome' from test9_res),
-  'CLARIFICATION_REQUIRED',
-  'TEST 9: Enquiry intent is not auto-order'
+select ok(
+  (select payload->>'autonomy_outcome' from test9_res) is null
+  and not exists (
+    select 1 from public.whatsapp_order_autonomy_decisions
+    where case_id = (select (payload->>'case_id')::uuid from test9_res)
+  ),
+  'TEST 9: Enquiry intent skips the order autonomy evaluator (WA-RECOVERY-02), so it is never auto-order'
 );
 select is(
   (select case_type from public.whatsapp_communication_cases where packet_id = (select packet_id from public.whatsapp_messages where id = 'a1000000-0000-0000-0000-000000000821')),

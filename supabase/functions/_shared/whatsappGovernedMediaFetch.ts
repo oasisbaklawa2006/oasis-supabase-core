@@ -110,6 +110,30 @@ const click2ApiProviderHeaders = (): Record<string, string> => {
   return providerHeaders;
 };
 
+/** Returns true for Meta-hosted media (WhatsApp Cloud CDN and Graph API). */
+export const isMetaMediaHost = (hostname: string): boolean => {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  return host === "lookaside.fbsbx.com" ||
+    host.endsWith(".lookaside.fbsbx.com") ||
+    host === "graph.facebook.com" ||
+    host.endsWith(".graph.facebook.com");
+};
+
+/** Builds the Meta bearer header; the token is only ever sent to Meta hosts. */
+const metaProviderHeaders = (): Record<string, string> => {
+  const accessToken = (Deno.env.get("WHATSAPP_ACCESS_TOKEN") ?? "").trim();
+  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+};
+
+/** Selects provider auth headers for an already-validated media host. */
+export const providerHeadersForMediaHost = (
+  hostname: string,
+): Record<string, string> => {
+  if (isClick2ApiMediaHost(hostname)) return click2ApiProviderHeaders();
+  if (isMetaMediaHost(hostname)) return metaProviderHeaders();
+  return {};
+};
+
 /**
  * Internal fetch helper. Caller must pass a URL already validated by
  * parseGovernedWhatsAppMediaUrl (HTTPS, allowlisted host, no credentials).
@@ -148,9 +172,7 @@ export const downloadGovernedWhatsAppMedia = async (
   timeoutMs: number = DEFAULT_MEDIA_FETCH_TIMEOUT_MS,
 ): Promise<GovernedMediaPayload> => {
   const parsed = parseGovernedWhatsAppMediaUrl(mediaUrl);
-  const providerHeaders = isClick2ApiMediaHost(parsed.hostname)
-    ? click2ApiProviderHeaders()
-    : {};
+  const providerHeaders = providerHeadersForMediaHost(parsed.hostname);
 
   const mediaResponse = await fetchValidatedHttpsResponse(
     parsed,
