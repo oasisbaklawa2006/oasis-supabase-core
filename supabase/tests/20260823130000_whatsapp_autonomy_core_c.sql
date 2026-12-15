@@ -153,7 +153,7 @@ select is(
 select ok(
   (select message_body from public.whatsapp_operator_reply_outbox
     where idempotency_key = 'core-c:promoted-ack:' || (select payload->>'autonomy_decision_id' from corec_promote)
-  ) like 'Thank you. We have received your order request%',
+  ) like 'Yay, your order request is in!%',
   'TEST 1: acknowledgement states only safe deterministic facts'
 );
 
