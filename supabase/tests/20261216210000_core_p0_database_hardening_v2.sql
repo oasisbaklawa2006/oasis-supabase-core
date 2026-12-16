@@ -1,6 +1,6 @@
 -- Contract coverage for 20261216210000_core_p0_database_hardening_v2.
 begin;
-select plan(48);
+select plan(51);
 
 select set_config('request.jwt.claims', json_build_object('role','service_role')::text, true);
 set local session_replication_role = replica;
@@ -146,6 +146,9 @@ select throws_ok($$select * from public.reserve_rgs_stock('P0V2-R1', null, 'a210
 -- P1-07
 select ok(pg_get_functiondef('public.buyer_product_prices_v1()'::regprocedure) like '%Asia/Kolkata%' and pg_get_functiondef('public.buyer_product_prices_v1()'::regprocedure) not ilike '%current_date%', 'buyer_product_prices_v1 validates against the IST date');
 select ok(pg_get_functiondef('public.customer_resolve_buyer_product_authority_v1(uuid,uuid)'::regprocedure) like '%Asia/Kolkata%' and pg_get_functiondef('public.customer_resolve_buyer_product_authority_v1(uuid,uuid)'::regprocedure) not ilike '%current_date%', 'customer_resolve_buyer_product_authority_v1 validates against the IST date');
+select is((select count(*)::int from regexp_matches(pg_get_functiondef('public.decide_finance_second_approval_v1(uuid,boolean,text,text,text,text,uuid)'::regprocedure), 'FROM public.finance_control_idempotency WHERE idempotency_key', 'g')), 2, 'second approval re-reads the replay key after locking the hold (overlapping retry)');
+select is((select count(*)::int from regexp_matches(pg_get_functiondef('public.release_finance_hold_v1(uuid,text,text,text,text,uuid)'::regprocedure), 'FROM public.finance_control_idempotency WHERE idempotency_key', 'g')), 2, 'release re-reads the replay key after the dispatch locks (overlapping retry)');
+select ok(pg_get_functiondef('public.buyer_product_prices_v1()'::regprocedure) like '%NOT coalesce(bm.moq_applicable, true) THEN NULL%', 'buyer price list returns NULL MOQ and increment where the B2B rule disables MOQ');
 select is(((timestamptz '2026-12-16 19:30:00+00') at time zone 'Asia/Kolkata')::date, date '2026-12-17', 'at 19:30 UTC the IST calendar date has already rolled over');
 select is(((timestamptz '2026-12-16 19:30:00+00') at time zone 'UTC')::date, date '2026-12-16', 'while the UTC calendar date has not');
 

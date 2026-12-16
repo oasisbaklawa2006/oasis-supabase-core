@@ -7,7 +7,8 @@
 -- P1-15  reserve_rgs_stock correlation replay is bound to the full request payload.
 -- P1-13  Finance second-approval / release replay is answered before terminal-state errors;
 --        decided second approvals leave the queue.
--- P1-07  Buyer price validity uses the IST calendar date (database TimeZone is UTC).
+-- P1-07  Buyer price validity uses the IST calendar date (database TimeZone is UTC); the buyer price list now
+--        returns NULL MOQ/increment where the B2B rule disables MOQ, matching the authority resolver.
 -- Deliberately untouched: get_user_role / get_my_role_keys, P0-01 and enforce_rgs_factory_line_reference_v1.
 
 -- P0-03 ------------------------------------------------------------------------------------------------
@@ -214,7 +215,17 @@ BEGIN
     RETURN;
   END IF;
   SELECT * INTO v_hold FROM public.finance_control_events WHERE id = p_pending_hold_event_id FOR UPDATE;
-  IF NOT FOUND OR v_hold.control_kind <> 'HOLD' OR v_hold.decision <> 'PENDING' THEN
+  -- Overlapping retry: the first request may have committed while this one waited for the hold lock.
+  SELECT * INTO v_existing FROM public.finance_control_idempotency WHERE idempotency_key = btrim(p_idempotency_key) FOR UPDATE;
+  IF FOUND THEN
+    IF v_existing.actor_id IS DISTINCT FROM v_actor OR v_existing.request_fingerprint IS DISTINCT FROM v_fingerprint THEN
+      RAISE EXCEPTION 'FINANCE_SECOND_APPROVAL_IDEMPOTENCY_CONFLICT' USING ERRCODE = '23505';
+    END IF;
+    RETURN QUERY SELECT (v_existing.response->>'control_event_id')::uuid, v_existing.response->>'decision', true;
+    RETURN;
+  END IF;
+  -- FOUND now reflects the replay lookup above, so test the locked row directly.
+  IF v_hold.id IS NULL OR v_hold.control_kind <> 'HOLD' OR v_hold.decision <> 'PENDING' THEN
     RAISE EXCEPTION 'FINANCE_HOLD_NOT_PENDING' USING ERRCODE = '55000';
   END IF;
   IF v_hold.actor_id = v_actor THEN
@@ -318,6 +329,15 @@ BEGIN
       PERFORM public.lock_finance_dispatch_eligibility_v1(v_lock_order_id);
     END IF;
     PERFORM public.lock_finance_dispatch_eligibility_company_v1(v_hold.company_id);
+  END IF;
+  -- Overlapping retry: the first request may have committed while this one waited for the dispatch locks.
+  SELECT * INTO v_existing FROM public.finance_control_idempotency WHERE idempotency_key = btrim(p_idempotency_key) FOR UPDATE;
+  IF FOUND THEN
+    IF v_existing.actor_id IS DISTINCT FROM v_actor OR v_existing.request_fingerprint IS DISTINCT FROM v_fingerprint THEN
+      RAISE EXCEPTION 'FINANCE_RELEASE_IDEMPOTENCY_CONFLICT' USING ERRCODE = '23505';
+    END IF;
+    RETURN QUERY SELECT (v_existing.response->>'control_event_id')::uuid, 'RELEASED'::text, true;
+    RETURN;
   END IF;
   INSERT INTO public.finance_control_events(
     company_id, order_id, final_invoice_id, control_kind, scope, blocking, amount, prior_event_id, decision,
@@ -709,6 +729,7 @@ AS $$
   ), b2b_moq AS (
     SELECT
       m.product_id,
+      coalesce(m.moq_applicable, true) AS moq_applicable,
       CASE WHEN coalesce(m.moq_applicable, true) THEN m.moq_value::numeric END AS moq_value,
       CASE WHEN coalesce(m.moq_applicable, true) THEN nullif(btrim(m.moq_uom), '') END AS moq_uom,
       CASE WHEN coalesce(m.moq_applicable, true) THEN m.increment_value::numeric END AS increment_value,
@@ -728,22 +749,22 @@ AS $$
     rp.gst_rate,
     rp.tax_inclusive,
     b.discount_percent AS applied_discount_percent,
-    coalesce(bm.moq_value, p.moq_value::numeric, p.moq_packs::numeric, p.moq::numeric) AS minimum_order_quantity,
-    coalesce(
+    CASE WHEN bm.product_id IS NOT NULL AND NOT coalesce(bm.moq_applicable, true) THEN NULL ELSE coalesce(bm.moq_value, p.moq_value::numeric, p.moq_packs::numeric, p.moq::numeric) END AS minimum_order_quantity,
+    CASE WHEN bm.product_id IS NOT NULL AND NOT coalesce(bm.moq_applicable, true) THEN NULL ELSE coalesce(
       bm.moq_uom,
       nullif(btrim(p.moq_uom), ''),
       CASE WHEN p.moq_packs IS NOT NULL THEN 'pack' END,
       nullif(btrim(p.b2b_uom), ''),
       nullif(btrim(rp.uom), '')
-    ) AS minimum_order_uom,
-    coalesce(bm.increment_value, p.increment_value::numeric, 1::numeric) AS order_increment,
-    coalesce(
+    ) END AS minimum_order_uom,
+    CASE WHEN bm.product_id IS NOT NULL AND NOT coalesce(bm.moq_applicable, true) THEN NULL ELSE coalesce(bm.increment_value, p.increment_value::numeric, 1::numeric) END AS order_increment,
+    CASE WHEN bm.product_id IS NOT NULL AND NOT coalesce(bm.moq_applicable, true) THEN NULL ELSE coalesce(
       bm.increment_uom,
       nullif(btrim(p.increment_uom), ''),
       nullif(btrim(p.moq_uom), ''),
       nullif(btrim(p.b2b_uom), ''),
       nullif(btrim(rp.uom), '')
-    ) AS order_increment_uom,
+    ) END AS order_increment_uom,
     rp.valid_from,
     rp.valid_until
   FROM ranked_prices rp
