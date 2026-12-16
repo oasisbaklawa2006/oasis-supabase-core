@@ -129,15 +129,21 @@ class EvidenceTest(unittest.TestCase):
         for fn, historical_version, version, expected in (
             ("whatsapp-content-interpret", 29, 37, "f66bfe516fe757a2244e2d55ab5ccccaba5566e156e06649bc22728ea1ac5e16"),
             ("whatsapp-packet-ai-worker", 31, 39, "6809b969c34a2ad886d4c6058df8962a5965a8539eed3e07150c8dfd52144906"),
+            ("whatsapp-packet-ai-consumer", None, 24, "738717986f1210e54484d10a3fe061c8e090af75cab3cffd6d132cd01b99333f"),
         ):
             with self.subTest(function=fn):
                 pin = ROOT / f"scripts/lib/{fn}-v{version}-rollback-completion.json"
                 data = json.loads(pin.read_text())
                 self.assertEqual(data["function"], fn)
                 self.assertEqual(data["liveVersion"], version)
-                historical = json.loads((ROOT / f"scripts/lib/{fn}-v{historical_version}-rollback-completion.json").read_text())
-                for key in ("liveBundleSha256", "provenanceCommit", "expectedClosureSha256", "retrievedFiles", "completions"):
-                    self.assertEqual(data[key], historical[key])
+                if historical_version is not None:
+                    historical = json.loads((ROOT / f"scripts/lib/{fn}-v{historical_version}-rollback-completion.json").read_text())
+                    for key in ("liveBundleSha256", "provenanceCommit", "expectedClosureSha256", "retrievedFiles", "completions"):
+                        self.assertEqual(data[key], historical[key])
+                else:
+                    self.assertEqual(data["liveBundleSha256"], "f0eb2d130beb00973ea42fca4bf968c2ed6e223c20a3d8bb21fad41b9a3edca3")
+                    self.assertEqual(data["expectedClosureSha256"], "40b47f986850a65f4bfb59d4837940d51218a75803351dce649a0e02561013cb")
+                    self.assertNotEqual(data["expectedClosureSha256"], expected)
                 with tempfile.TemporaryDirectory() as tmp:
                     temp = Path(tmp)
                     funcs = temp / "functions"
