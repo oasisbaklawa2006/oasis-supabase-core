@@ -141,7 +141,7 @@ $$;
 create or replace function public.resolve_dead_letter_v1(
   p_dead_letter_id uuid,
   p_status text,
-  p_resolution_note text
+  p_resolution_note text default null
 )
 returns void
 language plpgsql
@@ -177,8 +177,8 @@ $$;
 create or replace function public.log_cart_failure(
   _company_id uuid,
   _error_message text,
-  _error_code text,
-  _context jsonb
+  _error_code text default null,
+  _context jsonb default '{}'::jsonb
 )
 returns void
 language plpgsql
@@ -218,8 +218,8 @@ create or replace function public.connect_record_delivery_v1(
   p_idempotency_key text,
   p_resource text,
   p_response_fingerprint text,
-  p_status text,
-  p_error_category text
+  p_status text default 'success',
+  p_error_category text default null
 )
 returns jsonb
 language plpgsql
@@ -329,12 +329,12 @@ create or replace function public.submit_b2b_access_request_v2(
   p_contact_name text,
   p_contact_email text,
   p_contact_phone text,
-  p_gst_number text,
-  p_registered_address text,
-  p_preferred_dispatch text,
-  p_preferred_dispatch_other_name text,
-  p_trade_declaration boolean,
-  p_data_consent boolean
+  p_gst_number text default null,
+  p_registered_address text default null,
+  p_preferred_dispatch text default null,
+  p_preferred_dispatch_other_name text default null,
+  p_trade_declaration boolean default false,
+  p_data_consent boolean default false
 )
 returns table(application_id uuid, application_status text, duplicate boolean)
 language plpgsql
