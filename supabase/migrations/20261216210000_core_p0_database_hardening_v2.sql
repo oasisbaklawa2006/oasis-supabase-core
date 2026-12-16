@@ -870,3 +870,28 @@ as $$
   where p.id = p_product_id
     and cc.company_id is not null;
 $$;
+
+-- Grants: re-stated explicitly so they are unchanged by this migration (verified against the live ACLs).
+REVOKE ALL ON FUNCTION public.accept_production_job(uuid,text,text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.accept_production_job(uuid,text,text) TO authenticated;
+REVOKE ALL ON FUNCTION public.apply_finance_hold_v1(uuid,uuid,uuid,text,numeric,text,text,text,text,uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.apply_finance_hold_v1(uuid,uuid,uuid,text,numeric,text,text,text,text,uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.assert_inventory_store_mutation_access(uuid,text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.assert_no_blocking_finance_hold_v1(uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.assert_no_blocking_finance_hold_v1(uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.buyer_product_prices_v1() FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.buyer_product_prices_v1() TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.create_production_shortage_demand(uuid,text,text,text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.create_production_shortage_demand(uuid,text,text,text) TO authenticated;
+REVOKE ALL ON FUNCTION public.customer_resolve_buyer_product_authority_v1(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.customer_resolve_buyer_product_authority_v1(uuid,uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.decide_finance_second_approval_v1(uuid,boolean,text,text,text,text,uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.decide_finance_second_approval_v1(uuid,boolean,text,text,text,text,uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.get_finance_control_projection_v1(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_finance_control_projection_v1(uuid,uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.release_finance_hold_v1(uuid,text,text,text,text,uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.release_finance_hold_v1(uuid,text,text,text,text,uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.reserve_rgs_stock(text,uuid,uuid,text,numeric,text,text,text,text,uuid,uuid,text,text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.reserve_rgs_stock(text,uuid,uuid,text,numeric,text,text,text,text,uuid,uuid,text,text) TO authenticated;
+REVOKE ALL ON FUNCTION public.start_production_job(uuid,text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.start_production_job(uuid,text) TO authenticated;
