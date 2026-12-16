@@ -333,6 +333,80 @@ END;
 $function$;
 
 
+CREATE OR REPLACE FUNCTION public.dispatch_production_to_rgs(
+  p_job_id uuid,
+  p_dispatched_qty numeric,
+  p_correlation_id text,
+  p_destination_store_code text DEFAULT 'FINISHED_GOODS'
+)
+RETURNS public.production_rgs_transfers
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_actor_id uuid := auth.uid();
+  v_job public.production_jobs%ROWTYPE;
+  v_transfer public.production_rgs_transfers%ROWTYPE;
+  v_product_sku text;
+  v_pack numeric;
+  v_transfer_qty numeric := p_dispatched_qty;
+  v_declared_qty numeric;
+BEGIN
+  IF v_actor_id IS NULL OR NOT public.is_internal_staff(v_actor_id) THEN
+    RAISE EXCEPTION 'Not authorised' USING ERRCODE = '42501';
+  END IF;
+  IF nullif(btrim(p_correlation_id), '') IS NULL THEN
+    RAISE EXCEPTION 'A correlation id is required';
+  END IF;
+
+  SELECT * INTO v_transfer FROM public.production_rgs_transfers WHERE correlation_id = p_correlation_id;
+  IF FOUND THEN RETURN v_transfer; END IF;
+
+  SELECT * INTO v_job FROM public.production_jobs WHERE id = p_job_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Production job not found'; END IF;
+  IF v_job.status <> 'completed' OR NOT v_job.locked THEN
+    RAISE EXCEPTION 'Job must be declared ready before dispatch to RGS';
+  END IF;
+  IF p_dispatched_qty IS NULL OR p_dispatched_qty <= 0 OR p_dispatched_qty > v_job.produced_qty THEN
+    RAISE EXCEPTION 'Dispatched quantity must be positive and cannot exceed declared output';
+  END IF;
+
+  -- Governed B2B jobs are measured in kg. RGS custody is in whole
+  -- primary packs. Keep legacy jobs in their existing units.
+  SELECT (r.order_conversion_v1->>'primary_pack_net_weight_kg')::numeric
+    INTO v_pack FROM public.inventory_reservations r
+    WHERE r.id=v_job.reservation_id AND r.order_conversion_v1->>'conversion_status'='CONFIRMED';
+  v_declared_qty := v_job.produced_qty;
+  IF v_pack > 0 THEN
+    IF mod(p_dispatched_qty,v_pack) <> 0 THEN
+      RAISE EXCEPTION 'PRODUCTION_DISPATCH_REQUIRES_WHOLE_PACKS' USING ERRCODE='22023';
+    END IF;
+    v_transfer_qty := p_dispatched_qty / v_pack;
+    v_declared_qty := floor(v_job.produced_qty / v_pack);
+  END IF;
+
+  SELECT sku INTO v_product_sku FROM public.products WHERE id = v_job.product_id;
+
+  INSERT INTO public.production_rgs_transfers (
+    job_id, product_id, sku, quantity, declared_qty, batch_number, transferred_by,
+    status, destination_store_code, correlation_id
+  ) VALUES (
+    p_job_id, v_job.product_id, v_product_sku, v_transfer_qty, v_declared_qty, v_job.batch_number, v_actor_id,
+    'in_transit', p_destination_store_code, p_correlation_id
+  )
+  RETURNING * INTO v_transfer;
+
+  UPDATE public.production_jobs SET status = 'transferred', updated_at = now() WHERE id = p_job_id;
+
+  RETURN v_transfer;
+END;
+$$;
+
+
+REVOKE ALL ON FUNCTION public.dispatch_production_to_rgs(uuid,numeric,text,text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.dispatch_production_to_rgs(uuid,numeric,text,text) TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.buyer_product_prices_v1()
 RETURNS TABLE(
   product_id uuid,

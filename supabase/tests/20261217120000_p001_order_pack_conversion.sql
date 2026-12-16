@@ -36,6 +36,15 @@ SELECT throws_ok($$select public.reserve_rgs_stock('P001-R','d0010000-0000-4000-
 SELECT throws_ok($$update public.inventory_reservations set requested_qty=6 where correlation_id='p001-corr'$$,'23514','FACTORY_ORDER_LINE_BINDING_MISMATCH','six packs rejected');
 SELECT lives_ok($$select public.create_production_shortage_demand((select id from public.inventory_reservations where correlation_id='p001-corr'),'ARABIC_SWEETS','normal','p001-job')$$,'route shortage');
 SELECT is((SELECT assigned_qty FROM public.production_jobs WHERE correlation_id='p001-job'),2.5::numeric,'production receives kg');
+-- Simulate a completed job in the rollback-only fixture.
+SET LOCAL session_replication_role = replica;
+UPDATE public.production_jobs SET status='completed', locked=true, produced_qty=2.5 WHERE correlation_id='p001-job';
+SET LOCAL session_replication_role = origin;
+SELECT throws_ok($$select public.dispatch_production_to_rgs((select id from public.production_jobs where correlation_id='p001-job'),2.4,'p001-fraction')$$,
+  '22023','PRODUCTION_DISPATCH_REQUIRES_WHOLE_PACKS','fractional packs cannot enter RGS');
+SELECT lives_ok($$select public.dispatch_production_to_rgs((select id from public.production_jobs where correlation_id='p001-job'),2.5,'p001-transfer')$$,
+  'dispatch whole packs from production kg');
+SELECT is((SELECT quantity FROM public.production_rgs_transfers WHERE correlation_id='p001-transfer'),5::numeric,'transfer carries five packs');
 SELECT set_config('request.jwt.claim.sub','d0010000-0000-4000-8000-000000000002',true);
 SELECT throws_ok($$select public.reserve_rgs_stock('P001-X',null,'d0010000-0000-4000-8000-000000000011','P001-PACK',1,'B2B','p001-inactive','normal','FINISHED_GOODS',null,null,'internal',null)$$,'42501','Not authorised to reserve RGS stock','inactive staff denied');
 SELECT ok(NOT has_function_privilege('anon','public.reserve_rgs_stock(text,uuid,uuid,text,numeric,text,text,text,text,uuid,uuid,text,text)','EXECUTE'),'anon cannot reserve');
