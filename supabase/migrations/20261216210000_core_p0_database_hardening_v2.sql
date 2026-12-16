@@ -317,12 +317,7 @@ BEGIN
   IF v_hold.decision = 'PENDING' THEN
     RAISE EXCEPTION 'FINANCE_HOLD_PENDING_APPROVAL' USING ERRCODE = '55000';
   END IF;
-  IF EXISTS (
-    SELECT 1 FROM public.finance_control_events r
-     WHERE r.prior_event_id = p_hold_event_id AND r.control_kind = 'RELEASE' AND r.decision = 'RELEASED'
-  ) THEN
-    RAISE EXCEPTION 'FINANCE_HOLD_ALREADY_RELEASED' USING ERRCODE = '55000';
-  END IF;
+  
   IF v_hold.scope IN ('ORDER','DISPATCH','COMPANY','INVOICE') THEN
     v_lock_order_id := coalesce(v_hold.order_id, (SELECT fi.order_id FROM public.final_invoices fi WHERE fi.id = v_hold.final_invoice_id));
     IF v_lock_order_id IS NOT NULL THEN
@@ -338,6 +333,13 @@ BEGIN
     END IF;
     RETURN QUERY SELECT (v_existing.response->>'control_event_id')::uuid, 'RELEASED'::text, true;
     RETURN;
+  END IF;
+  -- Terminal-state check runs only after the locks and the replay recheck, so an overlapping retry replays.
+  IF EXISTS (
+    SELECT 1 FROM public.finance_control_events r
+     WHERE r.prior_event_id = p_hold_event_id AND r.control_kind = 'RELEASE' AND r.decision = 'RELEASED'
+  ) THEN
+    RAISE EXCEPTION 'FINANCE_HOLD_ALREADY_RELEASED' USING ERRCODE = '55000';
   END IF;
   INSERT INTO public.finance_control_events(
     company_id, order_id, final_invoice_id, control_kind, scope, blocking, amount, prior_event_id, decision,
