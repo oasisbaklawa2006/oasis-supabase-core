@@ -1,6 +1,6 @@
 -- Contract coverage for 20261216190000_core_security_hardening_v1.
 begin;
-select plan(37);
+select plan(44);
 
 -- ---------------------------------------------------------------- fixtures
 select set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
@@ -76,23 +76,35 @@ select lives_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-
 select is((select status from public.dead_letter_entries where id = 'a1900000-0000-4000-8000-0000000000d1'), 'resolved', 'dead letter recorded as resolved');
 select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000002')::text, true);
 set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000002';
-select throws_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','deactivated')$$, '42501', 'administrator or service role required', 'deactivated admin rejected');
+select throws_ok($select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','deactivated')$, '42501', 'administrator or service role required', 'deactivated admin rejected');
+select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000003')::text, true);
+set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000003';
+select throws_ok($select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','deleted')$, '42501', 'administrator or service role required', 'soft-deleted admin rejected');
 select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000005')::text, true);
 set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000005';
 select throws_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','support')$$, '42501', 'administrator or service role required', 'non-admin staff rejected');
 select set_config('request.jwt.claims', json_build_object('role', 'authenticated')::text, true);
 set local request.jwt.claim.sub = '';
 select throws_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','anonymous')$$, '42501', 'administrator or service role required', 'caller without a subject rejected');
--- No role claim at all must fail closed (the old `<>` comparison skipped the check on NULL).
-select set_config('request.jwt.claims', json_build_object('sub', 'a1900000-0000-4000-8000-000000000005')::text, true);
+-- Keep the active administrator subject fixed so the role claim alone causes rejection.
+select set_config('request.jwt.claims', json_build_object('sub', 'a1900000-0000-4000-8000-000000000001')::text, true);
 set local request.jwt.claim.role = '';
-set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000005';
-select throws_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','no role claim')$$, '42501', 'administrator or service role required', 'missing role claim fails closed');
+set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000001';
+select ok(auth.role() is null and public.get_user_role(auth.uid()) = 'ADMIN'
+          and not public.account_is_deactivated_v1(), 'missing role fixture is an otherwise eligible active admin');
+select throws_ok($select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','no role claim')$, '42501', 'administrator or service role required', 'active admin without role claim rejected');
+select set_config('request.jwt.claims', json_build_object('role', null::text, 'sub', 'a1900000-0000-4000-8000-000000000001')::text, true);
+select ok(auth.role() is null, 'explicit JSON null role claim resolves to SQL NULL');
+select throws_ok($select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','null role claim')$, '42501', 'administrator or service role required', 'active admin with null role claim rejected');
+select set_config('request.jwt.claims', json_build_object('role', 'anon', 'sub', 'a1900000-0000-4000-8000-000000000001')::text, true);
+select is(auth.role(), 'anon', 'unexpected role claim fixture is anon');
+select throws_ok($select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','unexpected role claim')$, '42501', 'administrator or service role required', 'active admin with unexpected role claim rejected');
 select is((select status from public.dead_letter_entries where id = 'a1900000-0000-4000-8000-0000000000d2'), 'open', 'rejected callers did not change the entry');
 select set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
 set local request.jwt.claim.role = 'service_role';
 set local request.jwt.claim.sub = '';
-select lives_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d3','discarded','service')$$, 'service_role can still resolve');
+select lives_ok($select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d3','discarded','service')$, 'service_role can still resolve');
+select is((select status from public.dead_letter_entries where id = 'a1900000-0000-4000-8000-0000000000d3'), 'discarded', 'service_role transition recorded');
 
 -- ---------------------------------------------------- log_cart_failure
 select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000005')::text, true);

@@ -10,7 +10,7 @@
 -- 2. resolve_dead_letter_v1: the role check compared get_user_role() (always upper-case)
 --    against lower-case literals, so no authenticated admin could ever pass, and
 --    `auth.role() <> 'service_role'` evaluates to NULL (check skipped) when no role claim exists.
---    The check is now upper-case, fail-closed and active-staff aware.
+--    The non-service path requires an authenticated role claim and an active administrator.
 -- 3. Unauthenticated writers get input bounds: submit_b2b_access_request_v2 (field lengths) and
 --    connect_record_delivery_v1 (p_error_category / p_resource length).
 -- 4. log_cart_failure (any authenticated caller) now requires auth.uid() and bounds what it stores.
@@ -67,7 +67,8 @@ set search_path = public, pg_temp
 as $$
 begin
   if auth.role() is distinct from 'service_role' then
-    if auth.uid() is null
+    if auth.role() is distinct from 'authenticated'
+       or auth.uid() is null
        or public.account_is_deactivated_v1()
        or coalesce(public.get_user_role(auth.uid()), '') not in ('ADMIN', 'SUPER_ADMIN') then
       raise exception 'administrator or service role required' using errcode = '42501';
