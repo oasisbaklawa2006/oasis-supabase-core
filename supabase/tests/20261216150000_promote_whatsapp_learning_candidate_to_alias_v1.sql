@@ -1,6 +1,6 @@
 -- Contract coverage for 20261216150000_promote_whatsapp_learning_candidate_to_alias_v1.
 begin;
-select plan(27);
+select plan(30);
 
 select has_function('public', 'promote_whatsapp_learning_candidate_to_alias_v1', array['uuid','uuid','text'], 'promotion RPC exists');
 select ok(not has_function_privilege('anon','public.promote_whatsapp_learning_candidate_to_alias_v1(uuid,uuid,text)','EXECUTE'), 'anon cannot promote');
@@ -16,22 +16,22 @@ insert into public.whatsapp_message_packets(id, contact_id, stitched_content, fr
   ('a1100000-0000-4000-8000-000000000002', 'a1100000-0000-4000-8000-000000000001', '{"text":"x"}'::jsonb, 1, (now() at time zone 'UTC'), (now() at time zone 'UTC'), 'open');
 insert into public.whatsapp_communication_cases(id, packet_id, case_type, status, source_channel, rule_version, accountable_team, accountability_status) values
   ('a1100000-0000-4000-8000-000000000003', 'a1100000-0000-4000-8000-000000000002', 'ENQUIRY', 'OPEN', 'WHATSAPP', 'packet-ai-b2b-v1', 'CUSTOMER_SERVICE', 'UNASSIGNED');
-insert into public.roles(id, role_key, role_name, is_active) values
-  ('a1100000-0000-4000-8000-0000000000a1', 'alias_promo_test', 'Alias promotion test', true)
-on conflict (role_key) do update set is_active = true;
+-- Real seeded roles are used so the permission path matches production. The grants are upserted defensively
+-- inside this rolled-back transaction only.
 insert into public.role_permission_grants(role_key, permission_key, effect) values
-  ('alias_promo_test', 'wa.intake.assign', 'allow')
+  ('admin', 'wa.intake.assign', 'allow'), ('support_executive', 'wa.intake.assign', 'allow')
 on conflict (role_key, permission_key) do update set effect = excluded.effect;
 insert into public.users(id, role, is_active) values
   ('a1100000-0000-4000-8000-000000000011', 'ADMIN', true),
   ('a1100000-0000-4000-8000-000000000012', 'ADMIN', false),
-  ('a1100000-0000-4000-8000-000000000013', 'PROD_FUSION', true)
+  ('a1100000-0000-4000-8000-000000000013', 'SUPPORT_EXECUTIVE', true)
 on conflict (id) do update set role = excluded.role, is_active = excluded.is_active, deleted_at = null;
 insert into public.user_role_map(user_id, role_id)
-select u.id, 'a1100000-0000-4000-8000-0000000000a1'::uuid from (values
-  ('a1100000-0000-4000-8000-000000000011'::uuid),
-  ('a1100000-0000-4000-8000-000000000012'::uuid),
-  ('a1100000-0000-4000-8000-000000000013'::uuid)) u(id)
+select u.id, r.id from (values
+  ('a1100000-0000-4000-8000-000000000011'::uuid, 'admin'),
+  ('a1100000-0000-4000-8000-000000000012'::uuid, 'admin'),
+  ('a1100000-0000-4000-8000-000000000013'::uuid, 'support_executive')
+) u(id, role_key) join public.roles r on r.role_key = u.role_key
 on conflict (user_id, role_id) do nothing;
 insert into public.products (id, name, category, sku, hsn_code, production_department, is_active) values
   ('a1100000-0000-4000-8000-0000000000b1','Promo Product A','sweets','TEST-PROMO-A','2106','fusion_sweets',true),
@@ -63,6 +63,9 @@ select is((select status from public.whatsapp_learning_candidates where id = 'a1
 
 -- Authorized caller: input and state validation.
 set local request.jwt.claim.sub = 'a1100000-0000-4000-8000-000000000011';
+select ok(public.is_internal_staff(auth.uid()), 'precondition: authorized caller is active internal staff');
+select ok(public.has_whatsapp_permission('wa.intake.assign'), 'precondition: authorized caller holds wa.intake.assign');
+select is(public.get_user_role(auth.uid()), 'ADMIN', 'precondition: authorized caller role is ADMIN');
 select throws_ok($$select public.promote_whatsapp_learning_candidate_to_alias_v1('a1100000-0000-4000-8000-0000000000c1','a1100000-0000-4000-8000-0000000000b1','no')$$,
   '22023', 'LEARNING_ALIAS_PROMOTION_REASON_REQUIRED', 'short reason rejected');
 select throws_ok($$select public.promote_whatsapp_learning_candidate_to_alias_v1('a1100000-0000-4000-8000-0000000000c1',null,'verified with ops')$$,
