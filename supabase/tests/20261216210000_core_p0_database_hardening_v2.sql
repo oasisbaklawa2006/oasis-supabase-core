@@ -35,6 +35,8 @@ on conflict (id) do nothing;
 insert into public.products (id, name, category, sku, hsn_code, production_department, is_active) values
   ('a2100000-0000-4000-8000-0000000000b1','P0v2 Product','sweets','P0V2-SKU','2106','fusion_sweets',true) on conflict (id) do nothing;
 insert into public.ols_departments(code, name) values ('P0V2','P0v2 Department');
+insert into public.wallet_opening_balance_evidence(company_id, opening_balance, opening_balance_known, source, reconciliation_key)
+values ('a2100000-0000-4000-8000-0000000000c2', 0, true, 'pgtap', 'p0v2-wallet-two') on conflict (company_id) do nothing;
 set local session_replication_role = origin;
 
 -- P0-03
