@@ -14,7 +14,7 @@ def active(step)
 end
 
 def wa_postcutover?(name)
-  %w[whatsapp-content-interpret whatsapp-packet-ai-worker].include?(name.split("/").first)
+  %w[whatsapp-content-interpret whatsapp-packet-ai-worker whatsapp-packet-ai-consumer].include?(name.split("/").first)
 end
 
 def prerequisite_step(name)
@@ -96,8 +96,8 @@ reject_mutation { phase_a(copy) }
     reject_mutation { phase_b(disabled, name) }
   end
 end
-# The two new WA lanes must use a separate, manual-only signed certification
-# workflow; the historical five Phase B prerequisite contracts remain intact.
+# The three WA lanes use a separate, manual-only signed certification
+# workflow; the other historical Phase B prerequisite contracts remain intact.
 def wa_db_contract(data)
   trigger = data.fetch("on", data[true])
   check(trigger.keys == ["workflow_dispatch"], "WA prerequisite must be manual only")
