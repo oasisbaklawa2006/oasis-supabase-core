@@ -16,7 +16,7 @@ evidence_script="scripts/whatsapp-packet-ai-consumer-release-evidence.py"
 evidence_test="scripts/tests/test-whatsapp-packet-ai-consumer-release-evidence.py"
 governance_regression_test="scripts/tests/verify-check-whatsapp-packet-ai-consumer-production-release.sh"
 rollback_capture_script="scripts/capture-live-edge-function-rollback-artifacts.sh"
-rollback_completion_pin="scripts/lib/whatsapp-packet-ai-consumer-v9-rollback-completion.json"
+rollback_completion_pin="scripts/lib/whatsapp-packet-ai-consumer-v24-rollback-completion.json"
 source_cert_script="scripts/run-deployed-edge-function-source-certification.sh"
 consumer_tests="supabase/functions/whatsapp-packet-ai-consumer/index.test.ts"
 
@@ -53,11 +53,13 @@ require_job_regex "$consumer_release" "observe" 'inputs\.observe_only == true &&
 require_job_regex "$consumer_release" "inputs-guard" 'inputs\.deploy == true && inputs\.observe_only == true' "contradictory inputs rejected"
 require_contains "$consumer_release" "SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop" "canonical production project binding"
 require_contains "$consumer_release" 'FUNCTION_NAME: whatsapp-packet-ai-consumer' "named function binding"
-require_contains "$consumer_release" 'EXPECTED_LIVE_VERSION: "9"' "known live version baseline"
-require_contains "$consumer_release" 'EXPECTED_LIVE_BUNDLE_SHA: 4ba153ed285eb4d901a937a883cae2c43de88316791731e071aeb770ed558a5c' "known live bundle baseline"
-require_contains "$consumer_release" 'CANDIDATE_CONSUMER_CLOSURE_SHA256:' "reviewed candidate closure pin"
+require_contains "$consumer_release" 'EXPECTED_LIVE_VERSION: "24"' "known live version baseline"
+require_contains "$consumer_release" 'EXPECTED_LIVE_BUNDLE_SHA: f0eb2d130beb00973ea42fca4bf968c2ed6e223c20a3d8bb21fad41b9a3edca3' "known live bundle baseline"
+require_contains "$consumer_release" 'CANDIDATE_CONSUMER_CLOSURE_SHA256: 738717986f1210e54484d10a3fe061c8e090af75cab3cffd6d132cd01b99333f' "reviewed candidate closure pin"
 require_contains "$consumer_release" "jq -e --arg expected \"\$CANDIDATE_CONSUMER_CLOSURE_SHA256\"" "candidate closure enforced"
 require_exact_count "$consumer_release" 'jq -e --arg expected "\$CANDIDATE_CONSUMER_CLOSURE_SHA256"' 2 "candidate closure enforced at preflight and again at deploy"
+require_job_regex "$consumer_release" "preflight" '^ +bash scripts/check-wa-postcutover-db-certificate[.]sh "[$]RELEASE_SHA_INPUT" "[$]PHASE_A_RUN_ID"$' "preflight requires signed WA database certificate"
+require_job_regex "$consumer_release" "deploy" '^ +bash scripts/check-wa-postcutover-db-certificate[.]sh "[$]RELEASE_SHA_INPUT" "[$]PHASE_A_RUN_ID"$' "deploy requires signed WA database certificate"
 require_contains "$consumer_release" 'release_sha:' "exact release SHA input"
 require_contains "$consumer_release" 'git merge-base --is-ancestor "$RELEASE_SHA_INPUT" origin/main' "release bound to protected main"
 require_contains "$consumer_release" '.verify_jwt == false' "verify_jwt=false metadata assertion (in-body machine secret)"
@@ -159,8 +161,8 @@ named_count="$(grep -Fc 'supabase functions deploy whatsapp-packet-ai-consumer' 
 [[ "$broad_count" -eq 1 && "$named_count" -eq 1 ]] || fail "release workflow must contain exactly one governed consumer deploy"
 
 # The pin must describe exactly the live baseline the workflow asserts.
-jq -e '.function == "whatsapp-packet-ai-consumer" and .liveVersion == 9
-       and .liveBundleSha256 == "4ba153ed285eb4d901a937a883cae2c43de88316791731e071aeb770ed558a5c"' \
+jq -e '.function == "whatsapp-packet-ai-consumer" and .liveVersion == 24
+       and .liveBundleSha256 == "f0eb2d130beb00973ea42fca4bf968c2ed6e223c20a3d8bb21fad41b9a3edca3"' \
   "$rollback_completion_pin" >/dev/null || fail "rollback completion pin does not match the pinned live baseline"
 
 # The CI regression suite must keep covering the defect and the auth boundary.

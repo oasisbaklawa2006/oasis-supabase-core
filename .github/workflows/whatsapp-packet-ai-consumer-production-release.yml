@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
       db_prereq_run_id:
-        description: "Successful signed read-only Indusfood Phase A recovery run at release_sha"
+        description: "Successful signed WA post-cutover database certification run at release_sha"
         required: true
         type: string
       release_sha:
@@ -36,11 +36,11 @@ env:
   SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-packet-ai-consumer
   # Live baseline this release replaces (Core #454). Any drift fails closed.
-  EXPECTED_LIVE_VERSION: "9"
-  EXPECTED_LIVE_BUNDLE_SHA: 4ba153ed285eb4d901a937a883cae2c43de88316791731e071aeb770ed558a5c
+  EXPECTED_LIVE_VERSION: "24"
+  EXPECTED_LIVE_BUNDLE_SHA: f0eb2d130beb00973ea42fca4bf968c2ed6e223c20a3d8bb21fad41b9a3edca3
   # Complete bundled dependency closure of the reviewed candidate (consumer, worker,
   # sanitizer, media fetch, provider, retry contract, type module), not the entrypoint alone.
-  CANDIDATE_CONSUMER_CLOSURE_SHA256: 40b47f986850a65f4bfb59d4837940d51218a75803351dce649a0e02561013cb
+  CANDIDATE_CONSUMER_CLOSURE_SHA256: 738717986f1210e54484d10a3fe061c8e090af75cab3cffd6d132cd01b99333f
   REQUIRED_HEALTHY_TICKS: "15"
   # Consumer-shaped results recorded per minute: the packet-AI and operator-reply cron jobs. Pinned because the
   # least-privilege release role cannot read the cron schema; a change needs review.
@@ -78,14 +78,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify signed Phase A recovery certificate
+      - name: Verify signed WA post-cutover database certificate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
         run: |
           set -euo pipefail
-          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA_INPUT" "$PHASE_A_RUN_ID"
+          bash scripts/check-wa-postcutover-db-certificate.sh "$RELEASE_SHA_INPUT" "$PHASE_A_RUN_ID"
 
       - name: Bind release to exact protected current main
         shell: bash
@@ -291,14 +291,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify signed Phase A recovery certificate
+      - name: Verify signed WA post-cutover database certificate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PHASE_A_RUN_ID: ${{ inputs.db_prereq_run_id }}
         run: |
           set -euo pipefail
-          bash scripts/check-indusfood-phase-a-certificate.sh "$RELEASE_SHA_INPUT" "$PHASE_A_RUN_ID"
+          bash scripts/check-wa-postcutover-db-certificate.sh "$RELEASE_SHA_INPUT" "$PHASE_A_RUN_ID"
 
       - name: Install locked Supabase CLI
         shell: bash
