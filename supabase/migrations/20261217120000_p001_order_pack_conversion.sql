@@ -635,3 +635,249 @@ REVOKE ALL ON FUNCTION public.buyer_product_prices_v1() FROM PUBLIC, anon, authe
 GRANT EXECUTE ON FUNCTION public.buyer_product_prices_v1() TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.customer_resolve_buyer_product_authority_v1(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.customer_resolve_buyer_product_authority_v1(uuid,uuid) TO service_role;
+
+-- Day-end quantities are expressed in kg, including governed pack transfers.
+CREATE OR REPLACE FUNCTION public.submit_production_day_end(
+  p_department text,
+  p_business_date date,
+  p_exception_notes text DEFAULT NULL,
+  p_corrects_signoff_id uuid DEFAULT NULL,
+  p_correlation_id text DEFAULT NULL
+)
+RETURNS public.production_day_end_signoffs
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_actor_id uuid := auth.uid();
+  v_actor_role text;
+  v_actor_dept text;
+  v_canonical_dept text;
+  v_correlation_id text := nullif(btrim(coalesce(p_correlation_id, '')), '');
+  v_existing public.production_day_end_signoffs%ROWTYPE;
+  v_corrects public.production_day_end_signoffs%ROWTYPE;
+  v_summary jsonb;
+  v_signoff public.production_day_end_signoffs%ROWTYPE;
+BEGIN
+  IF v_actor_id IS NULL OR public.is_internal_staff(v_actor_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Not authorised to submit a production day-end signoff' USING ERRCODE = '42501';
+  END IF;
+  IF v_correlation_id IS NULL THEN
+    RAISE EXCEPTION 'A correlation id is required';
+  END IF;
+  IF p_business_date IS NULL THEN
+    RAISE EXCEPTION 'A business date is required';
+  END IF;
+  IF p_business_date > current_date THEN
+    RAISE EXCEPTION 'Cannot sign off a future business date';
+  END IF;
+
+  v_canonical_dept := public.canonical_production_department(p_department);
+  IF v_canonical_dept IS NULL THEN
+    RAISE EXCEPTION 'Unknown production department %', p_department;
+  END IF;
+
+  SELECT upper(role) INTO v_actor_role FROM public.users WHERE id = v_actor_id;
+  v_actor_dept := public.role_canonical_department(v_actor_role);
+  IF v_actor_dept IS DISTINCT FROM v_canonical_dept
+     AND v_actor_role NOT IN ('SUPER_ADMIN', 'ADMIN', 'OPERATIONS_MANAGER', 'PRODUCTION_MANAGER') THEN
+    RAISE EXCEPTION 'Actor is not authorised to sign off department %', v_canonical_dept USING ERRCODE = '42501';
+  END IF;
+
+  -- Idempotent by correlation_id: a retried submission returns the same
+  -- signed record rather than creating a second one -- but only if it's
+  -- genuinely a retry of *this* department/date, not a correlation_id
+  -- accidentally reused for a different signoff (which would otherwise
+  -- silently report success against the wrong record).
+  SELECT * INTO v_existing FROM public.production_day_end_signoffs WHERE correlation_id = v_correlation_id;
+  IF FOUND THEN
+    IF v_existing.department <> v_canonical_dept OR v_existing.business_date <> p_business_date THEN
+      RAISE EXCEPTION 'correlation_id % is already in use by a different department or business date', v_correlation_id;
+    END IF;
+    RETURN v_existing;
+  END IF;
+
+  IF p_corrects_signoff_id IS NOT NULL THEN
+    SELECT * INTO v_corrects FROM public.production_day_end_signoffs WHERE id = p_corrects_signoff_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Signoff to correct % not found', p_corrects_signoff_id;
+    END IF;
+    IF v_corrects.department <> v_canonical_dept OR v_corrects.business_date <> p_business_date THEN
+      RAISE EXCEPTION 'A correction must reference a signoff for the same department and business date';
+    END IF;
+  END IF;
+
+  -- Real, non-fabricated department-wise snapshot computed live from the
+  -- existing governed schema -- never a duplicate of operational truth.
+  -- "pj.canonical_department = v_canonical_dept" everywhere below uses the
+  -- trigger-maintained, indexed column from the department-taxonomy
+  -- migration (idx_production_jobs_canonical_department) rather than
+  -- calling canonical_production_department(pj.department) per row.
+  -- production_issues has no equivalent maintained column yet, so the
+  -- escalations_open subquery below still calls the function directly
+  -- against an index built for that call shape.
+  SELECT jsonb_build_object(
+    'department', v_canonical_dept,
+    'business_date', p_business_date,
+    'opening_pending_jobs', (
+      SELECT count(*) FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.status = 'pending'
+    ),
+    'jobs_received_today', (
+      SELECT count(*) FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.created_at >= p_business_date AND pj.created_at < p_business_date + interval '1 day'
+    ),
+    'quantity_required_today', (
+      SELECT coalesce(sum(pj.assigned_qty), 0) FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.created_at >= p_business_date AND pj.created_at < p_business_date + interval '1 day'
+    ),
+    'quantity_produced_today', (
+      SELECT coalesce(sum(pjo.produced_qty), 0)
+      FROM public.production_job_outputs pjo
+      JOIN public.production_jobs pj ON pj.id = pjo.job_id
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pjo.created_at >= p_business_date AND pjo.created_at < p_business_date + interval '1 day'
+    ),
+    'wastage_today', (
+      SELECT coalesce(sum(pjo.wasted_qty), 0)
+      FROM public.production_job_outputs pjo
+      JOIN public.production_jobs pj ON pj.id = pjo.job_id
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pjo.created_at >= p_business_date AND pjo.created_at < p_business_date + interval '1 day'
+    ),
+    'batches_recorded_today', (
+      SELECT coalesce(jsonb_agg(DISTINCT pjo.batch_number), '[]'::jsonb)
+      FROM public.production_job_outputs pjo
+      JOIN public.production_jobs pj ON pj.id = pjo.job_id
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pjo.created_at >= p_business_date AND pjo.created_at < p_business_date + interval '1 day'
+        AND pjo.batch_number IS NOT NULL
+    ),
+    'completed_jobs_today', (
+      SELECT count(*) FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.status = 'completed' AND pj.completed_at >= p_business_date AND pj.completed_at < p_business_date + interval '1 day'
+    ),
+    'goods_declared_ready_today', (
+      SELECT count(*) FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.status = 'completed' AND pj.stage = 'ready' AND pj.completed_at >= p_business_date AND pj.completed_at < p_business_date + interval '1 day'
+    ),
+    'shortfall_completed_jobs', (
+      SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'job_id', pj.id, 'batch_number', pj.batch_number,
+        'assigned_qty', pj.assigned_qty, 'produced_qty', pj.produced_qty
+      )), '[]'::jsonb)
+      FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.status = 'completed' AND pj.completed_at >= p_business_date AND pj.completed_at < p_business_date + interval '1 day'
+        AND coalesce(pj.produced_qty, 0) < pj.assigned_qty
+    ),
+    'wip_jobs', (
+      SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'job_id', pj.id, 'status', pj.status, 'stage', pj.stage,
+        'assigned_qty', pj.assigned_qty, 'produced_qty', coalesce(pj.produced_qty, 0),
+        'balance_qty', pj.assigned_qty - coalesce(pj.produced_qty, 0)
+      )), '[]'::jsonb)
+      FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.status IN ('accepted', 'in_production')
+    ),
+    'paused_jobs', (
+      SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'job_id', pp.job_id, 'reason', pp.reason, 'comment', pp.comment, 'paused_at', pp.paused_at
+      )), '[]'::jsonb)
+      FROM public.production_pauses pp
+      JOIN public.production_jobs pj ON pj.id = pp.job_id
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pp.resumed_at IS NULL
+    ),
+    'material_under_department_custody', (
+      SELECT coalesce(sum(pj.assigned_qty - coalesce(pj.produced_qty, 0)), 0)
+      FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.status NOT IN ('completed', 'transferred', 'rejected')
+    ),
+    'urgent_jobs_outstanding', (
+      SELECT count(*) FROM public.production_jobs pj
+      WHERE pj.canonical_department = v_canonical_dept
+        AND pj.priority IN ('urgent', 'red')
+        AND pj.status NOT IN ('completed', 'transferred', 'rejected')
+    ),
+    'goods_handed_to_rgs_today', (
+      -- Governed transfers carry primary packs; historical transfers retain
+      -- their previous kg convention. Use the reservation's frozen weight.
+      SELECT coalesce(sum(CASE
+        WHEN r.order_conversion_v1->>'conversion_status' = 'CONFIRMED'
+          THEN prt.quantity * (r.order_conversion_v1->>'primary_pack_net_weight_kg')::numeric
+        ELSE prt.quantity
+      END), 0)
+      FROM public.production_rgs_transfers prt
+      JOIN public.production_jobs pj ON pj.id = prt.job_id
+      LEFT JOIN public.inventory_reservations r ON r.id = pj.reservation_id
+      WHERE pj.canonical_department = v_canonical_dept
+        AND prt.created_at >= p_business_date AND prt.created_at < p_business_date + interval '1 day'
+    ),
+    'handovers_awaiting_rgs_acknowledgement', (
+      SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'job_id', prt.job_id, 'status', prt.status, 'quantity', prt.quantity, 'created_at', prt.created_at
+      )), '[]'::jsonb)
+      FROM public.production_rgs_transfers prt
+      JOIN public.production_jobs pj ON pj.id = prt.job_id
+      WHERE pj.canonical_department = v_canonical_dept
+        AND prt.status NOT IN ('accepted', 'rejected', 'cancelled')
+    ),
+    'escalations_open', (
+      SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'issue_id', pi.id, 'job_id', pi.job_id, 'issue_type', pi.issue_type, 'comment', pi.comment, 'created_at', pi.created_at
+      )), '[]'::jsonb)
+      FROM public.production_issues pi
+      WHERE public.canonical_production_department(pi.department) = v_canonical_dept
+        AND pi.status = 'open'
+    )
+  ) INTO v_summary;
+
+  BEGIN
+    INSERT INTO public.production_day_end_signoffs (
+      department, business_date, summary, exception_notes, signed_by, corrects_signoff_id, correlation_id
+    ) VALUES (
+      v_canonical_dept, p_business_date, v_summary, nullif(btrim(coalesce(p_exception_notes, '')), ''),
+      v_actor_id, p_corrects_signoff_id, v_correlation_id
+    )
+    RETURNING * INTO v_signoff;
+  EXCEPTION WHEN unique_violation THEN
+    SELECT * INTO v_existing FROM public.production_day_end_signoffs WHERE correlation_id = v_correlation_id;
+    IF FOUND THEN
+      IF v_existing.department <> v_canonical_dept OR v_existing.business_date <> p_business_date THEN
+        RAISE EXCEPTION 'correlation_id % is already in use by a different department or business date', v_correlation_id;
+      END IF;
+      RETURN v_existing;
+    END IF;
+    RAISE;
+  END;
+
+  PERFORM public.append_operational_event_v1(
+    p_event_type := 'production_day_end_signed',
+    p_entity_type := 'production_day_end_signoff',
+    p_entity_id := v_signoff.id,
+    p_title := 'Production day-end signed: ' || v_canonical_dept || ' (' || p_business_date::text || ')',
+    p_source_application := 'production',
+    p_correlation_id := v_correlation_id,
+    p_actor_id := v_actor_id,
+    p_actor_department := v_canonical_dept,
+    p_severity := CASE WHEN v_signoff.exception_notes IS NOT NULL THEN 'warning' ELSE 'info' END,
+    p_message := v_signoff.exception_notes,
+    p_idempotency_key := 'production-day-end:' || v_signoff.id::text
+  );
+
+  RETURN v_signoff;
+END;
+$$;
+
+
+REVOKE ALL ON FUNCTION public.submit_production_day_end(text,date,text,uuid,text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.submit_production_day_end(text,date,text,uuid,text) TO authenticated;

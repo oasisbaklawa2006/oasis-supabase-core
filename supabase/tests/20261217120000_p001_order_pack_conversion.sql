@@ -42,9 +42,18 @@ UPDATE public.production_jobs SET status='completed', locked=true, produced_qty=
 SET LOCAL session_replication_role = origin;
 SELECT throws_ok($$select public.dispatch_production_to_rgs((select id from public.production_jobs where correlation_id='p001-job'),2.4,'p001-fraction')$$,
   '22023','PRODUCTION_DISPATCH_REQUIRES_WHOLE_PACKS','fractional packs cannot enter RGS');
+SELECT lives_ok($$select public.submit_production_day_end('ARABIC_SWEETS',current_date,null,null,'p001-day-before')$$,
+  'record baseline day-end summary');
 SELECT lives_ok($$select public.dispatch_production_to_rgs((select id from public.production_jobs where correlation_id='p001-job'),2.5,'p001-transfer')$$,
   'dispatch whole packs from production kg');
 SELECT is((SELECT quantity FROM public.production_rgs_transfers WHERE correlation_id='p001-transfer'),5::numeric,'transfer carries five packs');
+SELECT lives_ok($$select public.submit_production_day_end('ARABIC_SWEETS',current_date,'Include dispatch',
+  (select id from public.production_day_end_signoffs where correlation_id='p001-day-before'),'p001-day-after')$$,
+  'record corrected day-end summary');
+SELECT is(
+  (SELECT (summary->>'goods_handed_to_rgs_today')::numeric FROM public.production_day_end_signoffs WHERE correlation_id='p001-day-after') -
+  (SELECT (summary->>'goods_handed_to_rgs_today')::numeric FROM public.production_day_end_signoffs WHERE correlation_id='p001-day-before'),
+  2.5::numeric, 'day-end reports five half-kg packs as 2.5 kg');
 SELECT set_config('request.jwt.claim.sub','d0010000-0000-4000-8000-000000000002',true);
 SELECT throws_ok($$select public.reserve_rgs_stock('P001-X',null,'d0010000-0000-4000-8000-000000000011','P001-PACK',1,'B2B','p001-inactive','normal','FINISHED_GOODS',null,null,'internal',null)$$,'42501','Not authorised to reserve RGS stock','inactive staff denied');
 SELECT ok(NOT has_function_privilege('anon','public.reserve_rgs_stock(text,uuid,uuid,text,numeric,text,text,text,text,uuid,uuid,text,text)','EXECUTE'),'anon cannot reserve');
