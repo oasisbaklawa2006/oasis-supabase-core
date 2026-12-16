@@ -1,6 +1,6 @@
 -- Contract coverage for 20261216150000_promote_whatsapp_learning_candidate_to_alias_v1.
 begin;
-select plan(30);
+select plan(35);
 
 select has_function('public', 'promote_whatsapp_learning_candidate_to_alias_v1', array['uuid','uuid','text'], 'promotion RPC exists');
 select ok(not has_function_privilege('anon','public.promote_whatsapp_learning_candidate_to_alias_v1(uuid,uuid,text)','EXECUTE'), 'anon cannot promote');
@@ -24,7 +24,8 @@ on conflict (role_key, permission_key) do update set effect = excluded.effect;
 insert into public.users(id, role, is_active) values
   ('a1100000-0000-4000-8000-000000000011', 'ADMIN', true),
   ('a1100000-0000-4000-8000-000000000012', 'ADMIN', false),
-  ('a1100000-0000-4000-8000-000000000013', 'SUPPORT_EXECUTIVE', true)
+  ('a1100000-0000-4000-8000-000000000013', 'SUPPORT_EXECUTIVE', true),
+  ('a1100000-0000-4000-8000-000000000014', 'ADMIN', true)
 on conflict (id) do update set role = excluded.role, is_active = excluded.is_active, deleted_at = null;
 insert into public.user_role_map(user_id, role_id)
 select u.id, r.id from (values
@@ -33,6 +34,8 @@ select u.id, r.id from (values
   ('a1100000-0000-4000-8000-000000000013'::uuid, 'support_executive')
 ) u(id, role_key) join public.roles r on r.role_key = u.role_key
 on conflict (user_id, role_id) do nothing;
+-- User 14 is an active ADMIN deliberately left without any role granting wa.intake.assign.
+delete from public.user_role_map where user_id = 'a1100000-0000-4000-8000-000000000014';
 insert into public.products (id, name, category, sku, hsn_code, production_department, is_active) values
   ('a1100000-0000-4000-8000-0000000000b1','Promo Product A','sweets','TEST-PROMO-A','2106','fusion_sweets',true),
   ('a1100000-0000-4000-8000-0000000000b2','Promo Product B','sweets','TEST-PROMO-B','2106','fusion_sweets',true);
@@ -60,6 +63,17 @@ select throws_ok($$select public.promote_whatsapp_learning_candidate_to_alias_v1
   '42501', 'LEARNING_ALIAS_PROMOTION_FORBIDDEN', 'active staff holding wa.intake.assign but not ADMIN rejected');
 select is((select status from public.whatsapp_learning_candidates where id = 'a1100000-0000-4000-8000-0000000000c1'),
   'PENDING_REVIEW', 'rejected callers leave candidate pending');
+
+-- The wa.intake.assign requirement fails closed on its own: active ADMIN staff without the permission.
+set local request.jwt.claim.sub = 'a1100000-0000-4000-8000-000000000014';
+select ok(public.is_internal_staff(auth.uid()) and public.get_user_role(auth.uid()) = 'ADMIN', 'precondition: caller is active ADMIN staff');
+select ok(not public.has_whatsapp_permission('wa.intake.assign'), 'precondition: caller lacks wa.intake.assign');
+select throws_ok($$select public.promote_whatsapp_learning_candidate_to_alias_v1('a1100000-0000-4000-8000-0000000000c1','a1100000-0000-4000-8000-0000000000b1','verified with ops')$$,
+  '42501', 'LEARNING_ALIAS_PROMOTION_FORBIDDEN', 'active ADMIN without wa.intake.assign rejected');
+select ok((select status = 'PENDING_REVIEW' and promoted_object_id is null from public.whatsapp_learning_candidates where id = 'a1100000-0000-4000-8000-0000000000c1')
+  and (select count(*) = 1 from public.product_aliases)
+  and (select count(*) = 0 from public.product_alias_write_audit)
+  and (select count(*) = 0 from public.whatsapp_case_events where correlation_key like 'learning-promoted:%'), 'permission rejection changes no alias, candidate, audit or event rows');
 
 -- Authorized caller: input and state validation.
 set local request.jwt.claim.sub = 'a1100000-0000-4000-8000-000000000011';
@@ -95,6 +109,7 @@ select ok((select c.status = 'APPROVED' and c.promoted_object_type = 'product_al
 select is((select count(*) from public.product_aliases where alias_text = 'Promo Kaju Katli' and product_id = 'a1100000-0000-4000-8000-0000000000b1'), 1::bigint, 'alias row created for the named product');
 select is((select count(*) from public.product_alias_write_audit where actor_id = 'a1100000-0000-4000-8000-000000000011'), 1::bigint, 'alias write audited once');
 select is((select count(*) from public.whatsapp_case_events where correlation_key = 'learning-promoted:a1100000-0000-4000-8000-0000000000c1'), 1::bigint, 'case event recorded once');
+select ok((select not (metadata ? 'canonical_object_created') and metadata->>'promoted_object_type' = 'product_alias' from public.whatsapp_case_events where correlation_key = 'learning-promoted:a1100000-0000-4000-8000-0000000000c1'), 'case event does not claim alias creation and keeps the alias reference');
 
 -- Idempotent replay and conflicting replay.
 create temp table promo_replay on commit drop as

@@ -98,8 +98,7 @@ BEGIN
     jsonb_build_object(
       'review_reason', v_reason,
       'promoted_object_type', v_candidate.promoted_object_type,
-      'promoted_object_id', v_candidate.promoted_object_id,
-      'canonical_object_created', true
+      'promoted_object_id', v_candidate.promoted_object_id
     )
   )
   ON CONFLICT (case_id, correlation_key) DO NOTHING;
