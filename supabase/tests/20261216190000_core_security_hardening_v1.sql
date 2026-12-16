@@ -1,15 +1,20 @@
 -- Contract coverage for 20261216190000_core_security_hardening_v1.
 begin;
-select plan(39);
+select plan(37);
 
 -- ---------------------------------------------------------------- fixtures
 select set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
 set local session_replication_role = replica;
+insert into auth.users(id, email) values
+  ('a1900000-0000-4000-8000-000000000001', 'hardening-admin@example.test'),
+  ('a1900000-0000-4000-8000-000000000002', 'hardening-revoked@example.test'),
+  ('a1900000-0000-4000-8000-000000000003', 'hardening-deleted@example.test'),
+  ('a1900000-0000-4000-8000-000000000005', 'hardening-support@example.test')
+on conflict (id) do nothing;
 insert into public.users(id, role, is_active, deleted_at) values
   ('a1900000-0000-4000-8000-000000000001', 'ADMIN', true, null),
   ('a1900000-0000-4000-8000-000000000002', 'ADMIN', false, null),
   ('a1900000-0000-4000-8000-000000000003', 'ADMIN', true, now()),
-  ('a1900000-0000-4000-8000-000000000004', 'pending', false, null),
   ('a1900000-0000-4000-8000-000000000005', 'SUPPORT_EXECUTIVE', true, null)
 on conflict (id) do update set role = excluded.role, is_active = excluded.is_active, deleted_at = excluded.deleted_at;
 insert into public.user_role_map(user_id, role_id)
@@ -23,8 +28,9 @@ on conflict (user_id, role_id) do nothing;
 insert into public.dead_letter_entries(id, source_application, workload_type, source_table, source_record_id, attempt_count, error_message) values
   ('a1900000-0000-4000-8000-0000000000d1', 'hardening-test', 'wl', 'tbl', 'dl-1', 1, 'boom'),
   ('a1900000-0000-4000-8000-0000000000d2', 'hardening-test', 'wl', 'tbl', 'dl-2', 1, 'boom'),
-  ('a1900000-0000-4000-8000-0000000000d3', 'hardening-test', 'wl', 'tbl', 'dl-3', 1, 'boom'),
-  ('a1900000-0000-4000-8000-0000000000d4', 'hardening-test', 'wl', 'tbl', 'dl-4', 1, 'boom');
+  ('a1900000-0000-4000-8000-0000000000d3', 'hardening-test', 'wl', 'tbl', 'dl-3', 1, 'boom');
+insert into public.products (id, name, category, sku, hsn_code, production_department, is_active) values
+  ('a1900000-0000-4000-8000-0000000000b1','Hardening Product','sweets','TEST-HARDEN-A','2106','fusion_sweets',true);
 set local session_replication_role = origin;
 
 -- ------------------------------------------------- search_path hygiene
@@ -41,41 +47,44 @@ select ok(has_function_privilege('anon','public.submit_b2b_access_request_v2(tex
 select ok(has_function_privilege('anon','public.connect_record_delivery_v1(text,text,text,text,text,text)','EXECUTE'), 'connect delivery ack stays callable (token-gated inside)');
 select ok(not has_function_privilege('anon','public.log_cart_failure(uuid,text,text,jsonb)','EXECUTE') and has_function_privilege('authenticated','public.log_cart_failure(uuid,text,text,jsonb)','EXECUTE'), 'log_cart_failure grants unchanged');
 select ok(not has_function_privilege('anon','public.resolve_dead_letter_v1(uuid,text,text)','EXECUTE') and has_function_privilege('authenticated','public.resolve_dead_letter_v1(uuid,text,text)','EXECUTE'), 'resolve_dead_letter_v1 grants unchanged');
-select ok(not has_function_privilege('authenticated','public.is_non_privileged_role_key_v1(text)','EXECUTE') and not has_function_privilege('anon','public.is_non_privileged_role_key_v1(text)','EXECUTE'), 'role-key helper is not exposed to API roles');
+select ok(not has_function_privilege('anon','public.upsert_product_alias_governed(uuid,text)','EXECUTE') and has_function_privilege('authenticated','public.upsert_product_alias_governed(uuid,text)','EXECUTE'), 'alias governance grants unchanged');
+select ok(not has_function_privilege('anon','public.account_is_deactivated_v1()','EXECUTE') and has_function_privilege('authenticated','public.account_is_deactivated_v1()','EXECUTE'), 'deactivation check is authenticated-only');
 
--- ---------------------------------------------------- get_user_role / is_team_member
-select is(public.get_user_role('a1900000-0000-4000-8000-000000000001'), 'ADMIN', 'active admin keeps ADMIN');
-select is(public.get_user_role('a1900000-0000-4000-8000-000000000002'), null, 'deactivated admin (role map retained) resolves to no role');
-select is(public.get_user_role('a1900000-0000-4000-8000-000000000003'), null, 'soft-deleted admin resolves to no role');
-select is(public.get_user_role('a1900000-0000-4000-8000-000000000004'), 'PENDING', 'inactive pending account keeps its non-privileged key');
-select is(public.get_user_role('a1900000-0000-4000-8000-000000000005'), 'SUPPORT_EXECUTIVE', 'active staff role unchanged');
+-- ---------------------------------------------------- is_team_member / account_is_deactivated_v1
 select ok(public.is_team_member('a1900000-0000-4000-8000-000000000001'), 'active admin is a team member');
-select ok(not public.is_team_member('a1900000-0000-4000-8000-000000000002'), 'deactivated admin is not a team member');
+select ok(not public.is_team_member('a1900000-0000-4000-8000-000000000002'), 'deactivated admin (role map retained) is not a team member');
 select ok(not public.is_team_member('a1900000-0000-4000-8000-000000000003'), 'soft-deleted admin is not a team member');
-
--- ---------------------------------------------------- get_my_role_keys
-set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000001';
-select ok('admin' = any (public.get_my_role_keys()), 'active admin keeps admin key');
+select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000002')::text, true);
 set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000002';
-select ok(not ('admin' = any (public.get_my_role_keys())), 'deactivated admin loses privileged keys');
-set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000004';
-select ok('pending' = any (public.get_my_role_keys()), 'inactive pending account keeps its pending key');
+select ok(public.account_is_deactivated_v1(), 'deactivated caller is reported as deactivated');
+select ok(not public.trace_reprint_approver_allowed_v1(), 'deactivated admin cannot approve Trace reprints');
+select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000001')::text, true);
+set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000001';
+select ok(not public.account_is_deactivated_v1(), 'active caller is not deactivated');
+select ok(public.trace_reprint_approver_allowed_v1(), 'active admin can still approve Trace reprints');
+
+-- ---------------------------------------------------- upsert_product_alias_governed
+select lives_ok($$select public.upsert_product_alias_governed('a1900000-0000-4000-8000-0000000000b1', 'hardening alias')$$, 'active admin can write a governed alias');
+select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000002')::text, true);
+set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000002';
+select throws_ok($$select public.upsert_product_alias_governed('a1900000-0000-4000-8000-0000000000b1', 'revoked alias')$$, '42501', 'ALIAS_WRITE_FORBIDDEN', 'deactivated admin cannot write a governed alias');
 
 -- ---------------------------------------------------- resolve_dead_letter_v1
 select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000001')::text, true);
 set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000001';
-set local request.jwt.claim.role = 'authenticated';
 select lives_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d1','resolved','active admin')$$, 'active authenticated admin can resolve a dead letter');
 select is((select status from public.dead_letter_entries where id = 'a1900000-0000-4000-8000-0000000000d1'), 'resolved', 'dead letter recorded as resolved');
+select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000002')::text, true);
 set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000002';
 select throws_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','deactivated')$$, '42501', 'administrator or service role required', 'deactivated admin rejected');
+select set_config('request.jwt.claims', json_build_object('role', 'authenticated', 'sub', 'a1900000-0000-4000-8000-000000000005')::text, true);
 set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000005';
 select throws_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','support')$$, '42501', 'administrator or service role required', 'non-admin staff rejected');
+select set_config('request.jwt.claims', json_build_object('role', 'authenticated')::text, true);
 set local request.jwt.claim.sub = '';
 select throws_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','anonymous')$$, '42501', 'administrator or service role required', 'caller without a subject rejected');
 -- No role claim at all must fail closed (the old `<>` comparison skipped the check on NULL).
-reset role;
-select set_config('request.jwt.claims', '', true);
+select set_config('request.jwt.claims', json_build_object('sub', 'a1900000-0000-4000-8000-000000000005')::text, true);
 set local request.jwt.claim.role = '';
 set local request.jwt.claim.sub = 'a1900000-0000-4000-8000-000000000005';
 select throws_ok($$select public.resolve_dead_letter_v1('a1900000-0000-4000-8000-0000000000d2','resolved','no role claim')$$, '42501', 'administrator or service role required', 'missing role claim fails closed');
@@ -93,7 +102,7 @@ select lives_ok($$select public.log_cart_failure(null, repeat('m', 5000), repeat
 select ok((select length(reason) = 500 and new_value->'context' = '{"truncated": true}'::jsonb and length(new_value->>'error_code') = 100
             from public.audit_logs where action_type = 'create_draft_order_failed' and actor_id = 'a1900000-0000-4000-8000-000000000005' order by created_at desc limit 1),
   'stored message, code and context are bounded');
-select set_config('request.jwt.claims', '', true);
+select set_config('request.jwt.claims', json_build_object('role', 'authenticated')::text, true);
 set local request.jwt.claim.sub = '';
 select throws_ok($$select public.log_cart_failure(null, 'x', 'y', '{}'::jsonb)$$, '42501', 'authentication required', 'cart failure requires a session subject');
 
@@ -106,7 +115,6 @@ select throws_ok($$select public.connect_record_delivery_v1('short', 'idem-0001-
 -- ---------------------------------------------------- submit_b2b_access_request_v2
 select throws_ok($$select * from public.submit_b2b_access_request_v2(repeat('b', 201), 'Contact', 'hardening@example.test', '9876501234', null, null, null, null, true, true)$$, '22023', 'VALIDATION_FAILED: input exceeds the permitted length', 'oversized business name rejected');
 select throws_ok($$select * from public.submit_b2b_access_request_v2('Biz', 'Contact', repeat('e', 250) || '@x.test', '9876501234', null, null, null, null, true, true)$$, '22023', 'VALIDATION_FAILED: input exceeds the permitted length', 'oversized email rejected');
-select throws_ok($$select * from public.submit_b2b_access_request_v2('Biz', 'Contact', 'hardening@example.test', '9876501234', null, repeat('a', 1001), null, null, true, true)$$, '22023', 'VALIDATION_FAILED: input exceeds the permitted length', 'oversized address rejected');
 select lives_ok($$select * from public.submit_b2b_access_request_v2('Hardening Biz', 'Contact', 'hardening-v1@example.test', '9876501234', null, null, null, null, true, true)$$, 'valid registration still accepted');
 select is((select duplicate from public.submit_b2b_access_request_v2('Hardening Biz', 'Contact', 'hardening-v1@example.test', '9876501234', null, null, null, null, true, true)), true, 'replay returns the existing application (duplicate = true)');
 

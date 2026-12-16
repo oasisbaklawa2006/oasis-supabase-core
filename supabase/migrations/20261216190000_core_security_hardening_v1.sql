@@ -1,12 +1,12 @@
 -- Core security hardening v1 (additive, signature-preserving; no data writes).
 --
--- 1. Deactivated / soft-deleted staff no longer inherit privileged roles. Deactivation
---    (revoke_staff_user) flips users.is_active but leaves user_role_map and users.role in
---    place, and get_user_role / get_my_role_keys / is_team_member ignored is_active. Every
---    gate built on them (alias governance, WhatsApp knowledge submit/review, operator
---    decisions, Trace reprint approval) therefore kept admitting a revoked account.
---    Only an explicitly inactive (is_active = false) or deleted users row is affected;
---    non-privileged keys (buyer / pending) are still returned so onboarding is unchanged.
+-- 1. Deactivated / soft-deleted staff are rejected by the gates that trusted the role map alone.
+--    Deactivation (revoke_staff_user) flips users.is_active but leaves user_role_map and users.role
+--    in place, and these gates ignored is_active: is_team_member (WhatsApp knowledge submit/review,
+--    operator decisions), trace_reprint_approver_allowed_v1, upsert_product_alias_governed and
+--    resolve_dead_letter_v1. get_user_role / get_my_role_keys are deliberately NOT changed: widely
+--    used helpers whose callers (e.g. the Gate scan/release actor checks) already surface specific
+--    *_ACTOR_INACTIVE errors that existing contracts pin.
 -- 2. resolve_dead_letter_v1: the role check compared get_user_role() (always upper-case)
 --    against lower-case literals, so no authenticated admin could ever pass, and
 --    `auth.role() <> 'service_role'` evaluates to NULL (check skipped) when no role claim exists.
@@ -16,63 +16,21 @@
 -- 4. log_cart_failure (any authenticated caller) now requires auth.uid() and bounds what it stores.
 -- 5. The 20 older SECURITY DEFINER writers pinned to `search_path = public` get `public, pg_temp`.
 
--- Non-privileged role keys that an inactive account may keep (onboarding / buyer identity).
-create or replace function public.is_non_privileged_role_key_v1(p_role_key text)
+-- Caller-scoped check (no user-id argument, so it is not an account-status oracle).
+create or replace function public.account_is_deactivated_v1()
 returns boolean
-language sql
-immutable
-set search_path = ''
-as $$
-  select upper(coalesce(p_role_key, '')) = any (array[
-    'PENDING', 'BUYER', 'B2B_BUYER', 'CUSTOMER_USER', 'CLIENT', 'SPECIAL_BUYER', 'WHOLESALE_BUYER'
-  ]);
-$$;
-revoke all on function public.is_non_privileged_role_key_v1(text) from public, anon, authenticated;
-grant execute on function public.is_non_privileged_role_key_v1(text) to service_role;
-
-create or replace function public.get_user_role(_user_id uuid)
-returns text
 language sql
 stable
 security definer
 set search_path = public, pg_temp
 as $$
-  with resolved as (
-    select coalesce(
-      (
-        select upper(r.role_key)
-        from public.user_role_map urm
-        join public.roles r on r.id = urm.role_id
-        where urm.user_id = _user_id
-        order by
-          case upper(r.role_key)
-            when 'SUPER_ADMIN' then 1
-            when 'ADMIN' then 2
-            when 'FINANCE_HEAD' then 3
-            when 'OPERATIONS_MANAGER' then 4
-            when 'PRODUCTION_MANAGER' then 5
-            when 'FINANCE_EXEC' then 6
-            when 'DISPATCH_MANAGER' then 7
-            when 'STORE_INCHARGE' then 8
-            when 'SUPPORT_EXECUTIVE' then 9
-            when 'SALES_EXECUTIVE' then 10
-            else 99
-          end
-        limit 1
-      ),
-      (select upper(role) from public.users where id = _user_id limit 1)
-    ) as role_key
-  )
-  select case
-    when resolved.role_key is null then null
-    when exists (
-      select 1 from public.users u
-      where u.id = _user_id and (u.is_active is false or u.deleted_at is not null)
-    ) and not public.is_non_privileged_role_key_v1(resolved.role_key) then null
-    else resolved.role_key
-  end
-  from resolved;
+  select exists (
+    select 1 from public.users u
+    where u.id = auth.uid() and (u.is_active is false or u.deleted_at is not null)
+  );
 $$;
+revoke all on function public.account_is_deactivated_v1() from public, anon;
+grant execute on function public.account_is_deactivated_v1() to authenticated, service_role;
 
 create or replace function public.is_team_member(_user_id uuid)
 returns boolean
@@ -97,47 +55,6 @@ as $$
   );
 $$;
 
-create or replace function public.get_my_role_keys()
-returns text[]
-language sql
-stable
-security definer
-set search_path = public, pg_temp
-as $$
-  with caller as (
-    select exists (
-      select 1 from public.users u
-      where u.id = auth.uid() and (u.is_active is false or u.deleted_at is not null)
-    ) as inactive
-  ),
-  role_keys as (
-    select lower(r.role_key) as role_key
-    from public.user_role_map urm
-    join public.roles r on r.id = urm.role_id
-    where urm.user_id = auth.uid()
-      and coalesce(r.is_active, true) = true
-
-    union
-
-    select lower(u.role) as role_key
-    from public.users u
-    where u.id = auth.uid()
-      and u.role is not null
-
-    union
-
-    select lower(p.role) as role_key
-    from public.profiles p
-    where p.id = auth.uid()
-      and p.role is not null
-  )
-  select coalesce(array_agg(distinct role_keys.role_key), array[]::text[])
-  from role_keys
-  cross join caller
-  where role_keys.role_key is not null
-    and (not caller.inactive or public.is_non_privileged_role_key_v1(role_keys.role_key));
-$$;
-
 create or replace function public.resolve_dead_letter_v1(
   p_dead_letter_id uuid,
   p_status text,
@@ -150,7 +67,9 @@ set search_path = public, pg_temp
 as $$
 begin
   if auth.role() is distinct from 'service_role' then
-    if auth.uid() is null or coalesce(public.get_user_role(auth.uid()), '') not in ('ADMIN', 'SUPER_ADMIN') then
+    if auth.uid() is null
+       or public.account_is_deactivated_v1()
+       or coalesce(public.get_user_role(auth.uid()), '') not in ('ADMIN', 'SUPER_ADMIN') then
       raise exception 'administrator or service role required' using errcode = '42501';
     end if;
   end if;
@@ -171,6 +90,90 @@ begin
   if not found then
     raise exception 'open dead-letter entry not found';
   end if;
+end;
+$$;
+
+create or replace function public.trace_reprint_approver_allowed_v1()
+returns boolean
+language sql
+stable
+set search_path = public, pg_temp
+as $$
+  WITH roles AS (
+    SELECT upper(x) AS role
+      FROM unnest(public.get_current_user_roles()) AS x
+  )
+  SELECT auth.uid() IS NOT NULL
+     AND NOT public.account_is_deactivated_v1()
+     AND EXISTS (
+       SELECT 1
+         FROM roles
+        WHERE role IN (
+          'PACKING_SUPERVISOR',
+          'ASSEMBLY_SUPERVISOR',
+          'OPERATIONS_MANAGER',
+          'ADMIN'
+        )
+     );
+$$;
+
+create or replace function public.upsert_product_alias_governed(p_product_id uuid, p_alias text)
+returns public.product_aliases
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor uuid := auth.uid();
+  v_alias text := btrim(regexp_replace(p_alias, '[[:space:]]+', ' ', 'g'));
+  v_key text := lower(v_alias);
+  v_name text;
+  v_prior public.product_aliases;
+  v_result public.product_aliases;
+  v_count bigint;
+begin
+  if v_actor is null then
+    raise exception 'AUTH_REQUIRED' using errcode = '28000';
+  end if;
+  if public.account_is_deactivated_v1()
+     or coalesce(public.get_user_role(v_actor), '') not in ('ADMIN', 'SUPER_ADMIN') then
+    raise exception 'ALIAS_WRITE_FORBIDDEN' using errcode = '42501';
+  end if;
+  if p_product_id is null or v_alias is null or char_length(v_alias) not between 1 and 160 then
+    raise exception 'INVALID_PRODUCT_ALIAS' using errcode = '22023';
+  end if;
+
+  -- Serialize governed alias writes against existing table writers during cutover.
+  lock table public.product_aliases in share row exclusive mode;
+  select p.name into v_name from public.products p where p.id = p_product_id for key share;
+  if not found then
+    raise exception 'PRODUCT_NOT_FOUND' using errcode = 'P0002';
+  end if;
+  select count(*) into v_count from public.product_aliases a
+    where lower(btrim(regexp_replace(a.alias_text, '[[:space:]]+', ' ', 'g'))) = v_key;
+  if v_count > 1 then
+    raise exception 'PRODUCT_ALIAS_COLLISION' using errcode = '23505';
+  end if;
+  select * into v_prior from public.product_aliases a
+    where lower(btrim(regexp_replace(a.alias_text, '[[:space:]]+', ' ', 'g'))) = v_key;
+  if found then
+    if v_prior.product_id is distinct from p_product_id then
+      raise exception 'PRODUCT_ALIAS_COLLISION' using errcode = '23505';
+    end if;
+    if v_prior.alias_text = v_alias and v_prior.canonical_name = v_name then
+      return v_prior;
+    end if;
+    update public.product_aliases a set alias_text = v_alias, canonical_name = v_name
+      where a.id = v_prior.id returning * into v_result;
+  else
+    insert into public.product_aliases (alias_text, canonical_name, product_id)
+      values (v_alias, v_name, p_product_id) returning * into v_result;
+  end if;
+
+  insert into public.product_alias_write_audit (actor_id, alias_id, action, before_value, after_value)
+    values (v_actor, v_result.id, case when v_prior.id is null then 'insert' else 'update' end,
+      case when v_prior.id is not null then to_jsonb(v_prior) end, to_jsonb(v_result));
+  return v_result;
 end;
 $$;
 
