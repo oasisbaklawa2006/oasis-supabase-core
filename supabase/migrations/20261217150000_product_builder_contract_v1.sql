@@ -72,32 +72,34 @@ ALTER TABLE public.product_media
   ADD CONSTRAINT product_media_slot_type_check
     CHECK (slot_type IS NULL OR slot_type IN ('bateel_hero', 'b2b_descriptive', 'label_proof', 'vendor_quote'));
 
+-- Existing behaviour is preserved for writers that do not know about audience: the default
+-- keeps approved media public exactly as before (status still gates anon). Proof/label/quote/
+-- raw/vendor-like media is never public, so the trigger pins those types to internal_only.
 CREATE OR REPLACE FUNCTION public.product_media_default_audience_v1()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_audience text;
   v_slot text;
 BEGIN
-  IF NEW.audience IS NULL THEN
-    SELECT c.audience, c.slot_type INTO v_audience, v_slot
-    FROM public.product_media_classify_v1(NEW.status, NEW.type) c;
-    NEW.audience := coalesce(NEW.audience, v_audience);
-    NEW.slot_type := coalesce(NEW.slot_type, v_slot);
+  IF coalesce(lower(NEW.type), '') ~ '(proof|label|quote|raw|draft|vendor)' THEN
+    NEW.audience := 'internal_only';
+  END IF;
+  IF NEW.slot_type IS NULL THEN
+    SELECT c.slot_type INTO v_slot FROM public.product_media_classify_v1(NEW.status, NEW.type) c;
+    NEW.slot_type := v_slot;
   END IF;
   RETURN NEW;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.product_media_default_audience_v1() FROM PUBLIC, anon, authenticated;
 
--- BEFORE INSERT triggers run before NOT NULL is checked, so writers that do not know about
--- audience yet get a fail-closed classification instead of an error.
-CREATE TRIGGER trg_product_media_default_audience_v1
-  BEFORE INSERT ON public.product_media
-  FOR EACH ROW EXECUTE FUNCTION public.product_media_default_audience_v1();
+ALTER TABLE public.product_media ALTER COLUMN audience SET DEFAULT 'consumer_catalogue';
 ALTER TABLE public.product_media ALTER COLUMN audience SET NOT NULL;
+CREATE TRIGGER trg_product_media_default_audience_v1
+  BEFORE INSERT OR UPDATE OF audience, type ON public.product_media
+  FOR EACH ROW EXECUTE FUNCTION public.product_media_default_audience_v1();
 
 -- A row can never be public while unapproved or internal_only, even if an admin edits it.
 CREATE INDEX IF NOT EXISTS product_media_audience_status_idx

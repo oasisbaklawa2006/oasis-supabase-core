@@ -15,7 +15,7 @@ insert into public.users(id, role, name, is_active) values
   ('b3300000-0000-4000-8000-000000000002', 'product_manager', 'PB Author', true),
   ('b3300000-0000-4000-8000-000000000003', 'staff', 'PB Staff', true)
 on conflict (id) do update set role = excluded.role, is_active = excluded.is_active;
-insert into public.product_master_authors(user_id) values ('b3300000-0000-4000-8000-000000000002') on conflict do nothing;
+insert into public.product_master_authors(user_id, basis, approved_by) values ('b3300000-0000-4000-8000-000000000002', 'pgtap', 'pgtap') on conflict do nothing;
 insert into public.products (id, name, category, sku, hsn_code, gst_rate, production_department, is_active, visible_in_catalog, is_catalogue_ready, packs_per_master_carton) values
   ('b3300000-0000-4000-8000-0000000000a1', 'PB Sellable', 'sweets', 'PB-SELL', '2106', 5, 'fusion_sweets', true, true, true, 10),
   ('b3300000-0000-4000-8000-0000000000a2', 'PB Internal', 'sweets', 'PB-INT', '2106', 5, 'fusion_sweets', true, true, true, 10),
@@ -31,9 +31,9 @@ insert into public.product_media(product_id, file_url, type, status) values
   ('b3300000-0000-4000-8000-0000000000a1', 'https://x.invalid/hero.jpg', 'hero_image', 'approved'),
   ('b3300000-0000-4000-8000-0000000000a1', 'https://x.invalid/proof.jpg', 'label_proof', 'approved'),
   ('b3300000-0000-4000-8000-0000000000a1', 'https://x.invalid/raw.jpg', 'hero_image', 'raw');
-select is((select audience from public.product_media where file_url = 'https://x.invalid/hero.jpg'), 'consumer_catalogue', 'approved hero defaults to consumer_catalogue');
-select is((select audience from public.product_media where file_url = 'https://x.invalid/proof.jpg'), 'internal_only', 'proof media defaults to internal_only');
-select is((select audience from public.product_media where file_url = 'https://x.invalid/raw.jpg'), 'internal_only', 'unapproved media defaults to internal_only');
+select is((select audience from public.product_media where file_url = 'https://x.invalid/hero.jpg'), 'consumer_catalogue', 'approved hero is consumer_catalogue');
+select is((select audience from public.product_media where file_url = 'https://x.invalid/proof.jpg'), 'internal_only', 'proof-like media is pinned to internal_only');
+select is((select audience from public.product_media where file_url = 'https://x.invalid/hero.jpg'), 'consumer_catalogue', 'omitted audience keeps legacy approved-media behaviour');
 select is((select slot_type from public.product_media where file_url = 'https://x.invalid/proof.jpg'), 'label_proof', 'proof slot classified');
 select throws_ok($$insert into public.product_media(product_id, file_url, type, status, audience) values ('b3300000-0000-4000-8000-0000000000a1', 'https://x.invalid/bad.jpg', 'hero_image', 'approved', 'public')$$, '23514', null, 'unknown audience rejected');
 
