@@ -116,8 +116,8 @@ select is((select audience from public.product_media where file_url = 'https://x
 -- unknown component GST must never be hidden behind a partial max
 reset role;
 set local session_replication_role = replica;
-insert into public.products (id, name, category, sku, production_department, is_active, visible_in_catalog, is_catalogue_ready)
-values ('b3300000-0000-4000-8000-0000000000a5', 'PB No GST', 'decor', 'PB-NOGST', 'fusion_sweets', true, false, false)
+insert into public.products (id, name, category, sku, hsn_code, production_department, is_active, visible_in_catalog, is_catalogue_ready)
+values ('b3300000-0000-4000-8000-0000000000a5', 'PB No GST', 'decor', 'PB-NOGST', '9999', 'fusion_sweets', true, false, false)
 on conflict (id) do nothing;
 set local session_replication_role = origin;
 update public.products set gst_rate = null, gst_percentage = null where sku = 'PB-NOGST';
