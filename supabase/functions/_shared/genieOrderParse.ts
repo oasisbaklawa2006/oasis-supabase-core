@@ -77,7 +77,8 @@ export function genieParserTargetAllowsBuyer(
  */
 export const GENIE_MAX_TEXT_CHARS = 12000;
 export const GENIE_MAX_FILE_BASE64_CHARS = 14 * 1024 * 1024;
-export const GENIE_MAX_FILE_BYTES = Math.floor(GENIE_MAX_FILE_BASE64_CHARS / 4) * 3;
+export const GENIE_MAX_FILE_BYTES =
+  Math.floor(GENIE_MAX_FILE_BASE64_CHARS / 4) * 3;
 
 const MAX_TEXT = GENIE_MAX_TEXT_CHARS;
 const MAX_FILE_BASE64 = GENIE_MAX_FILE_BASE64_CHARS;
@@ -458,7 +459,12 @@ export const genieOrderJsonSchema = {
           text: { type: "string", minLength: 1, maxLength: 180 },
           reason: {
             type: "string",
-            enum: ["missing_quantity", "unclear_product", "unclear_unit", "other"],
+            enum: [
+              "missing_quantity",
+              "unclear_product",
+              "unclear_unit",
+              "other",
+            ],
           },
         },
         required: ["text", "reason"],
@@ -525,7 +531,10 @@ export type GenieUnresolvedReason =
   | "other";
 
 /** A requested line that could not become a safe order line; shown to the buyer for clarification. */
-export type GenieUnresolvedLine = { text: string; reason: GenieUnresolvedReason };
+export type GenieUnresolvedLine = {
+  text: string;
+  reason: GenieUnresolvedReason;
+};
 
 const UNRESOLVED_REASONS: ReadonlySet<string> = new Set([
   "missing_quantity",
@@ -558,11 +567,15 @@ export function validateGenieOrderResult(
       throw new Error(`invalid order line ${index + 1}`);
     }
     const line = raw as Record<string, unknown>;
-    const productName = typeof line.productName === "string" ? line.productName.trim() : "";
+    const productName = typeof line.productName === "string"
+      ? line.productName.trim()
+      : "";
     if (!productName || productName.length > 180) {
       throw new Error(`invalid productName at line ${index + 1}`);
     }
-    const quantity = typeof line.quantity === "number" ? line.quantity : Number.NaN;
+    const quantity = typeof line.quantity === "number"
+      ? line.quantity
+      : Number.NaN;
     const uom = typeof line.uom === "string" ? line.uom.trim() : "";
     if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 1000000) {
       unresolvedLines.push({ text: productName, reason: "missing_quantity" });
@@ -575,15 +588,20 @@ export function validateGenieOrderResult(
     lines.push({ productName, quantity, uom });
   });
 
-  const reported = Array.isArray(record.unresolvedLines) ? record.unresolvedLines : [];
+  const reported = Array.isArray(record.unresolvedLines)
+    ? record.unresolvedLines
+    : [];
   for (const raw of reported) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const item = raw as Record<string, unknown>;
-    const text = typeof item.text === "string" ? item.text.trim().slice(0, 180) : "";
+    const text = typeof item.text === "string"
+      ? item.text.trim().slice(0, 180)
+      : "";
     if (!text) continue;
-    const reason = typeof item.reason === "string" && UNRESOLVED_REASONS.has(item.reason)
-      ? (item.reason as GenieUnresolvedReason)
-      : "other";
+    const reason =
+      typeof item.reason === "string" && UNRESOLVED_REASONS.has(item.reason)
+        ? (item.reason as GenieUnresolvedReason)
+        : "other";
     unresolvedLines.push({ text, reason });
   }
   if (unresolvedLines.length > 50) unresolvedLines.length = 50;

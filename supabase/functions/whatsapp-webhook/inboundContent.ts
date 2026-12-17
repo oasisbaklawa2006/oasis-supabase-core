@@ -7,7 +7,9 @@
 type Dict = Record<string, unknown>;
 
 function asDict(value: unknown): Dict | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Dict) : null;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Dict)
+    : null;
 }
 
 function asNonEmptyString(value: unknown): string | null {
@@ -27,7 +29,9 @@ export interface NormalizedMetaContent {
   mediaMime: string | null;
 }
 
-export function normalizeMetaMessageContent(message: unknown): NormalizedMetaContent {
+export function normalizeMetaMessageContent(
+  message: unknown,
+): NormalizedMetaContent {
   const msg = asDict(message) ?? {};
   const textField = msg.text;
   const text = typeof textField === "string"
@@ -36,7 +40,9 @@ export function normalizeMetaMessageContent(message: unknown): NormalizedMetaCon
 
   // Prefer the media object that matches the declared type, then any present one.
   const declared = typeof msg.type === "string" ? msg.type.toLowerCase() : "";
-  const order = META_MEDIA_KINDS.filter((k) => k === declared).concat(META_MEDIA_KINDS.filter((k) => k !== declared));
+  const order = META_MEDIA_KINDS.filter((k) => k === declared).concat(
+    META_MEDIA_KINDS.filter((k) => k !== declared),
+  );
   let mediaKind: NormalizedMetaContent["mediaKind"] = null;
   let media: Dict | null = null;
   for (const kind of order) {
@@ -48,13 +54,15 @@ export function normalizeMetaMessageContent(message: unknown): NormalizedMetaCon
     }
   }
 
-  const caption = asNonEmptyString(media?.caption) ?? asNonEmptyString(msg.caption) ?? "";
+  const caption = asNonEmptyString(media?.caption) ??
+    asNonEmptyString(msg.caption) ?? "";
   const inlineKinds = new Set(["image", "document", "video"]);
   const mediaUrl = media && mediaKind && inlineKinds.has(mediaKind)
     ? asNonEmptyString(media.url) ?? asNonEmptyString(media.link)
     : null;
   const mediaReference = media
-    ? asNonEmptyString(media.id) ?? asNonEmptyString(media.url) ?? asNonEmptyString(media.link)
+    ? asNonEmptyString(media.id) ?? asNonEmptyString(media.url) ??
+      asNonEmptyString(media.link)
     : null;
   const mediaMime = media ? asNonEmptyString(media.mime_type) : null;
 
@@ -86,7 +94,9 @@ export function extractPayloadFields(payload: any) {
       // Provider media id (Meta delivers nested media by id, not by URL). Counts as content so an
       // audio-only or id-only image/document message is not discarded as an empty body.
       mediaReference: content.mediaReference,
-      mediaCount: [msg?.image, msg?.document, msg?.video, msg?.audio].filter(Boolean).length,
+      mediaCount:
+        [msg?.image, msg?.document, msg?.video, msg?.audio].filter(Boolean)
+          .length,
       messageId: msg?.id || null,
       profileName: contact?.profile?.name || null,
       timestampSec: msg?.timestamp ?? null,
@@ -94,53 +104,78 @@ export function extractPayloadFields(payload: any) {
     };
   }
 
-  const m91 =
-    payload?.payload?.message ? payload.payload :
-    payload?.data?.payload?.message ? payload.data.payload :
-    payload?.payload && (payload.payload?.mobile || payload.payload?.from || payload.payload?.sender) ? payload.payload :
-    null;
+  const m91 = payload?.payload?.message
+    ? payload.payload
+    : payload?.data?.payload?.message
+    ? payload.data.payload
+    : payload?.payload &&
+        (payload.payload?.mobile || payload.payload?.from ||
+          payload.payload?.sender)
+    ? payload.payload
+    : null;
   if (m91) {
     const message = m91.message || {};
-    const media = message.media || message.image || message.document || message.video || null;
-    const text =
-      message.text?.body || message.text || message.caption || media?.caption || m91.text || "";
+    const media = message.media || message.image || message.document ||
+      message.video || null;
+    const text = message.text?.body || message.text || message.caption ||
+      media?.caption || m91.text || "";
     return {
-      senderPhone: m91.mobile || m91.from || m91.sender || m91.contact?.wa_id || "",
+      senderPhone: m91.mobile || m91.from || m91.sender || m91.contact?.wa_id ||
+        "",
       messageBody: typeof text === "string" ? text : (text?.body || ""),
       messageType: message.type || m91.type || (media ? "image" : "text"),
       mediaUrl: media?.url || media?.link || media?.media_url || null,
       mediaMime: media?.mime_type || media?.mimeType || "image/jpeg",
       mediaReference: null as string | null,
-      mediaCount: Array.isArray(message?.attachments) ? message.attachments.length : (media ? 1 : 0),
+      mediaCount: Array.isArray(message?.attachments)
+        ? message.attachments.length
+        : (media ? 1 : 0),
       messageId: m91._id || m91.id || m91.message_id || message.id || null,
-      profileName: m91.sender_name || m91.name || m91.contact?.profile?.name || null,
+      profileName: m91.sender_name || m91.name || m91.contact?.profile?.name ||
+        null,
       timestampSec: m91.timestamp ?? message.timestamp ?? null,
-      conversationKey: message?.context?.id || m91?.context?.id || m91?.reply_to_message_id || null,
+      conversationKey: message?.context?.id || m91?.context?.id ||
+        m91?.reply_to_message_id || null,
     };
   }
 
-  const fallbackMessage =
-    typeof payload?.body === "string" ? payload.body :
-    typeof payload?.data?.body === "string" ? payload.data.body :
-    typeof payload?.text?.body === "string" ? payload.text.body :
-    typeof payload?.text === "string" ? payload.text :
-    typeof payload?.message === "string" ? payload.message :
-    "";
+  const fallbackMessage = typeof payload?.body === "string"
+    ? payload.body
+    : typeof payload?.data?.body === "string"
+    ? payload.data.body
+    : typeof payload?.text?.body === "string"
+    ? payload.text.body
+    : typeof payload?.text === "string"
+    ? payload.text
+    : typeof payload?.message === "string"
+    ? payload.message
+    : "";
   return {
-    senderPhone: payload?.from || payload?.sender || payload?.mobile || payload?.data?.from || payload?.contact?.wa_id || payload?.waId || "",
+    senderPhone: payload?.from || payload?.sender || payload?.mobile ||
+      payload?.data?.from || payload?.contact?.wa_id || payload?.waId || "",
     messageBody: typeof fallbackMessage === "string" ? fallbackMessage : "",
-    messageType: payload?.messageType || payload?.type || payload?.data?.type || "text",
-    mediaUrl: payload?.mediaUrl || payload?.media_url || payload?.data?.media_url ||
-      payload?.image?.url || payload?.document?.url || payload?.data?.image?.url || null,
+    messageType: payload?.messageType || payload?.type || payload?.data?.type ||
+      "text",
+    mediaUrl: payload?.mediaUrl || payload?.media_url ||
+      payload?.data?.media_url ||
+      payload?.image?.url || payload?.document?.url ||
+      payload?.data?.image?.url || null,
     mediaMime: payload?.mediaMimeType || payload?.media_mime_type ||
       payload?.image?.mime_type || payload?.document?.mime_type || "image/jpeg",
     mediaReference: null as string | null,
-    mediaCount: Array.isArray(payload?.attachments) ? payload.attachments.length :
-      Array.isArray(payload?.data?.attachments) ? payload.data.attachments.length :
-      (payload?.mediaUrl || payload?.media_url || payload?.image || payload?.document ? 1 : 0),
+    mediaCount: Array.isArray(payload?.attachments)
+      ? payload.attachments.length
+      : Array.isArray(payload?.data?.attachments)
+      ? payload.data.attachments.length
+      : (payload?.mediaUrl || payload?.media_url || payload?.image ||
+          payload?.document
+        ? 1
+        : 0),
     messageId: payload?.messageId || payload?.id || payload?.message_id || null,
-    profileName: payload?.pushName || payload?.profileName || payload?.contact?.name || payload?.sender_name || null,
+    profileName: payload?.pushName || payload?.profileName ||
+      payload?.contact?.name || payload?.sender_name || null,
     timestampSec: payload?.timestamp ?? payload?.data?.timestamp ?? null,
-    conversationKey: payload?.context?.id || payload?.reply_to_message_id || payload?.data?.context?.id || null,
+    conversationKey: payload?.context?.id || payload?.reply_to_message_id ||
+      payload?.data?.context?.id || null,
   };
 }

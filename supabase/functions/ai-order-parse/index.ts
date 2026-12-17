@@ -323,7 +323,9 @@ export async function handleGenieOrderRequest(
       qaWav ? now : undefined,
       qaWav ? requestStartedAt + QA_WAV_REQUEST_BUDGET_MS : undefined,
     );
-    const { lines, unresolvedLines } = validateGenieOrderResult(JSON.parse(raw));
+    const { lines, unresolvedLines } = validateGenieOrderResult(
+      JSON.parse(raw),
+    );
     return json(
       {
         ok: true,
@@ -331,7 +333,8 @@ export async function handleGenieOrderRequest(
         // Lines that could not become a safe order line (no quantity, unclear product/unit).
         // The client must resolve or remove them before submit; they are never dropped silently.
         unresolved_lines: unresolvedLines,
-        human_clarification_required: lines.length === 0 || unresolvedLines.length > 0,
+        human_clarification_required: lines.length === 0 ||
+          unresolvedLines.length > 0,
         generated_at: new Date().toISOString(),
       },
       200,

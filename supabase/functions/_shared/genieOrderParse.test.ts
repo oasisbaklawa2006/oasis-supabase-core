@@ -1,14 +1,14 @@
 import {
   buildGenieTextPrompt,
+  extractResponsesText,
   GENIE_MAX_FILE_BASE64_CHARS,
   GENIE_MAX_FILE_BYTES,
   GENIE_MAX_TEXT_CHARS,
-  validateGenieOrderResult,
-  extractResponsesText,
   genieParserTargetAllowsBuyer,
   normalizeGenieMimeType,
   parseGenieOrderRequest,
   validateGenieOrderLines,
+  validateGenieOrderResult,
 } from "./genieOrderParse.ts";
 
 Deno.test("parseGenieOrderRequest accepts governed text", () => {
@@ -716,13 +716,23 @@ Deno.test("QA access rejects malformed buyer IDs with bounded UUID validation", 
 
 Deno.test("exported Genie limits are the documented constants", () => {
   if (GENIE_MAX_TEXT_CHARS !== 12000) throw new Error("text limit changed");
-  if (GENIE_MAX_FILE_BASE64_CHARS !== 14680064) throw new Error("base64 limit changed");
-  if (GENIE_MAX_FILE_BYTES !== 11010048) throw new Error("decoded byte limit changed");
+  if (GENIE_MAX_FILE_BASE64_CHARS !== 14680064) {
+    throw new Error("base64 limit changed");
+  }
+  if (GENIE_MAX_FILE_BYTES !== 11010048) {
+    throw new Error("decoded byte limit changed");
+  }
   // A request at exactly the text limit is accepted; one character more is rejected.
-  parseGenieOrderRequest({ mode: "text", text: "a".repeat(GENIE_MAX_TEXT_CHARS) });
+  parseGenieOrderRequest({
+    mode: "text",
+    text: "a".repeat(GENIE_MAX_TEXT_CHARS),
+  });
   let threw = false;
   try {
-    parseGenieOrderRequest({ mode: "text", text: "a".repeat(GENIE_MAX_TEXT_CHARS + 1) });
+    parseGenieOrderRequest({
+      mode: "text",
+      text: "a".repeat(GENIE_MAX_TEXT_CHARS + 1),
+    });
   } catch {
     threw = true;
   }
@@ -737,10 +747,13 @@ Deno.test("validateGenieOrderResult moves missing-quantity and unit-less lines t
       { productName: "Besan Ladoo", quantity: 2, uom: "" },
     ],
   });
-  if (result.lines.length !== 1 || result.lines[0].productName !== "Kaju Katli") {
+  if (
+    result.lines.length !== 1 || result.lines[0].productName !== "Kaju Katli"
+  ) {
     throw new Error("only the fully specified line is resolved");
   }
-  const reasons = result.unresolvedLines.map((u) => `${u.text}:${u.reason}`).join("|");
+  const reasons = result.unresolvedLines.map((u) => `${u.text}:${u.reason}`)
+    .join("|");
   if (reasons !== "Pista Roll:missing_quantity|Besan Ladoo:unclear_unit") {
     throw new Error(`unexpected unresolved bucket: ${reasons}`);
   }
@@ -756,19 +769,35 @@ Deno.test("validateGenieOrderResult normalises model-reported unresolved lines",
       "junk",
     ],
   });
-  if (result.unresolvedLines.length !== 2) throw new Error("blank and non-object entries are skipped");
-  if (result.unresolvedLines[0].text !== "mix mithai" || result.unresolvedLines[0].reason !== "unclear_product") {
+  if (result.unresolvedLines.length !== 2) {
+    throw new Error("blank and non-object entries are skipped");
+  }
+  if (
+    result.unresolvedLines[0].text !== "mix mithai" ||
+    result.unresolvedLines[0].reason !== "unclear_product"
+  ) {
     throw new Error("text must be trimmed and a valid reason kept");
   }
-  if (result.unresolvedLines[1].text.length !== 180 || result.unresolvedLines[1].reason !== "other") {
+  if (
+    result.unresolvedLines[1].text.length !== 180 ||
+    result.unresolvedLines[1].reason !== "other"
+  ) {
     throw new Error("long text is bounded and an unknown reason becomes other");
   }
 });
 
 Deno.test("validateGenieOrderResult is backward compatible and still rejects structural garbage", () => {
-  const plain = validateGenieOrderResult({ lines: [{ productName: "A", quantity: 1, uom: "box" }] });
-  if (plain.lines.length !== 1 || plain.unresolvedLines.length !== 0) throw new Error("plain output unchanged");
-  for (const bad of [null, [], { lines: "x" }, { lines: [null] }, { lines: [{ productName: "", quantity: 1, uom: "kg" }] }]) {
+  const plain = validateGenieOrderResult({
+    lines: [{ productName: "A", quantity: 1, uom: "box" }],
+  });
+  if (plain.lines.length !== 1 || plain.unresolvedLines.length !== 0) {
+    throw new Error("plain output unchanged");
+  }
+  for (
+    const bad of [null, [], { lines: "x" }, { lines: [null] }, {
+      lines: [{ productName: "", quantity: 1, uom: "kg" }],
+    }]
+  ) {
     let threw = false;
     try {
       validateGenieOrderResult(bad);
@@ -781,10 +810,19 @@ Deno.test("validateGenieOrderResult is backward compatible and still rejects str
 
 Deno.test("prompt tells the model to report unresolved lines instead of silently omitting them", () => {
   const prompt = buildGenieTextPrompt({ text: "kaju katli", locale: "en-IN" });
-  if (!prompt.includes("unresolvedLines") || !prompt.includes("missing_quantity")) {
-    throw new Error("prompt must route missing-quantity lines to unresolvedLines");
+  if (
+    !prompt.includes("unresolvedLines") || !prompt.includes("missing_quantity")
+  ) {
+    throw new Error(
+      "prompt must route missing-quantity lines to unresolvedLines",
+    );
   }
-  if (!buildGenieTextPrompt({ text: "x", locale: "en-IN", mode: "audio" }).includes("unclear_product")) {
-    throw new Error("audio prompt must route unclear product names to unresolvedLines");
+  if (
+    !buildGenieTextPrompt({ text: "x", locale: "en-IN", mode: "audio" })
+      .includes("unclear_product")
+  ) {
+    throw new Error(
+      "audio prompt must route unclear product names to unresolvedLines",
+    );
   }
 });
