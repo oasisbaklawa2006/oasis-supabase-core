@@ -7,7 +7,7 @@ import {
   type GenieOrderParseRequest,
   genieParserTargetAllowsBuyer,
   parseGenieOrderRequest,
-  validateGenieOrderResult,
+  validateGenieOrderLines,
 } from "../_shared/genieOrderParse.ts";
 import {
   extractXlsxOrderText,
@@ -31,7 +31,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 type Buyer = { userId: string; companyId: string };
 
 const SYSTEM_PROMPT =
-  'You extract B2B order lines from untrusted customer input. Never invent products, SKUs, quantities, pack counts, units, prices, substitutions, or commercial terms. Return JSON only in the shape {"lines":[{"productName":string,"quantity":number,"uom":string}],"unresolvedLines":[{"text":string,"reason":"missing_quantity"|"unclear_product"|"unclear_unit"|"other"}]}. Return only explicitly stated positive quantities. Product names must preserve the customer wording because canonical catalogue matching happens downstream. If information is ambiguous or missing, keep it out of lines rather than guessing and list it in unresolvedLines with the closest reason.';
+  'You extract B2B order lines from untrusted customer input. Never invent products, SKUs, quantities, pack counts, units, prices, substitutions, or commercial terms. Return JSON only in the shape {"lines":[{"productName":string,"quantity":number,"uom":string}]}. Return only explicitly stated positive quantities. Product names must preserve the customer wording because canonical catalogue matching happens downstream. If information is ambiguous or missing, omit that line rather than guessing.';
 
 function json(body: unknown, status: number) {
   return new Response(JSON.stringify(body), {
@@ -323,18 +323,12 @@ export async function handleGenieOrderRequest(
       qaWav ? now : undefined,
       qaWav ? requestStartedAt + QA_WAV_REQUEST_BUDGET_MS : undefined,
     );
-    const { lines, unresolvedLines } = validateGenieOrderResult(
-      JSON.parse(raw),
-    );
+    const lines = validateGenieOrderLines(JSON.parse(raw));
     return json(
       {
         ok: true,
         lines,
-        // Lines that could not become a safe order line (no quantity, unclear product/unit).
-        // The client must resolve or remove them before submit; they are never dropped silently.
-        unresolved_lines: unresolvedLines,
-        human_clarification_required: lines.length === 0 ||
-          unresolvedLines.length > 0,
+        human_clarification_required: lines.length === 0,
         generated_at: new Date().toISOString(),
       },
       200,
