@@ -69,8 +69,18 @@ export function genieParserTargetAllowsBuyer(
   }
 }
 
-const MAX_TEXT = 12000;
-const MAX_FILE_BASE64 = 14 * 1024 * 1024;
+/**
+ * Request limits, exported so clients (oasis-baklawa `genie-intake`) mirror them exactly.
+ * - text / transcript: at most 12,000 characters (UTF-16 code units, as measured by String.length).
+ * - file evidence: at most 14 MiB of Base64 text (14,680,064 characters), i.e. at most 11,010,048
+ *   decoded bytes (Base64 expands 3 bytes to 4 characters).
+ */
+export const GENIE_MAX_TEXT_CHARS = 12000;
+export const GENIE_MAX_FILE_BASE64_CHARS = 14 * 1024 * 1024;
+export const GENIE_MAX_FILE_BYTES = Math.floor(GENIE_MAX_FILE_BASE64_CHARS / 4) * 3;
+
+const MAX_TEXT = GENIE_MAX_TEXT_CHARS;
+const MAX_FILE_BASE64 = GENIE_MAX_FILE_BASE64_CHARS;
 
 const IMAGE_MIME_TYPES = new Set([
   "image/png",
@@ -437,6 +447,23 @@ export const genieOrderJsonSchema = {
         required: ["productName", "quantity", "uom"],
       },
     },
+    // Lines the model could not turn into a safe order line. Optional so older outputs still validate.
+    unresolvedLines: {
+      type: "array",
+      maxItems: 50,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          text: { type: "string", minLength: 1, maxLength: 180 },
+          reason: {
+            type: "string",
+            enum: ["missing_quantity", "unclear_product", "unclear_unit", "other"],
+          },
+        },
+        required: ["text", "reason"],
+      },
+    },
   },
   required: ["lines"],
 } as const;
@@ -491,18 +518,90 @@ export function validateGenieOrderLines(value: unknown): GenieOrderLine[] {
   });
 }
 
+export type GenieUnresolvedReason =
+  | "missing_quantity"
+  | "unclear_product"
+  | "unclear_unit"
+  | "other";
+
+/** A requested line that could not become a safe order line; shown to the buyer for clarification. */
+export type GenieUnresolvedLine = { text: string; reason: GenieUnresolvedReason };
+
+const UNRESOLVED_REASONS: ReadonlySet<string> = new Set([
+  "missing_quantity",
+  "unclear_product",
+  "unclear_unit",
+  "other",
+]);
+
+/**
+ * Like validateGenieOrderLines, but nothing the model reported is silently dropped:
+ * - a line with a readable product name but no positive quantity (or no unit) is moved to
+ *   `unresolvedLines` (reason missing_quantity / unclear_unit) instead of failing the whole parse;
+ * - model-reported `unresolvedLines` are normalised (trimmed, bounded, unknown reason -> "other").
+ * Structurally invalid output (non-object lines, no product name) still throws.
+ */
+export function validateGenieOrderResult(
+  value: unknown,
+): { lines: GenieOrderLine[]; unresolvedLines: GenieUnresolvedLine[] } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("invalid model output");
+  }
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.lines)) throw new Error("invalid model output");
+  if (record.lines.length > 50) throw new Error("too many order lines");
+
+  const lines: GenieOrderLine[] = [];
+  const unresolvedLines: GenieUnresolvedLine[] = [];
+  record.lines.forEach((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error(`invalid order line ${index + 1}`);
+    }
+    const line = raw as Record<string, unknown>;
+    const productName = typeof line.productName === "string" ? line.productName.trim() : "";
+    if (!productName || productName.length > 180) {
+      throw new Error(`invalid productName at line ${index + 1}`);
+    }
+    const quantity = typeof line.quantity === "number" ? line.quantity : Number.NaN;
+    const uom = typeof line.uom === "string" ? line.uom.trim() : "";
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 1000000) {
+      unresolvedLines.push({ text: productName, reason: "missing_quantity" });
+      return;
+    }
+    if (!uom || uom.length > 40) {
+      unresolvedLines.push({ text: productName, reason: "unclear_unit" });
+      return;
+    }
+    lines.push({ productName, quantity, uom });
+  });
+
+  const reported = Array.isArray(record.unresolvedLines) ? record.unresolvedLines : [];
+  for (const raw of reported) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const text = typeof item.text === "string" ? item.text.trim().slice(0, 180) : "";
+    if (!text) continue;
+    const reason = typeof item.reason === "string" && UNRESOLVED_REASONS.has(item.reason)
+      ? (item.reason as GenieUnresolvedReason)
+      : "other";
+    unresolvedLines.push({ text, reason });
+  }
+  if (unresolvedLines.length > 50) unresolvedLines.length = 50;
+  return { lines, unresolvedLines };
+}
+
 export function buildGenieTextPrompt(
   input: { text: string; locale: string; mode?: GenieParseMode },
 ): string {
   return [
     "Extract only explicit purchasable order lines from the customer request below.",
     "Never invent a product, SKU, quantity, pack count, unit, price, or substitution.",
-    "If a requested line has no explicit positive quantity, omit it so the app can ask for clarification.",
+    "If a requested line has no explicit positive quantity, do not put it in lines; report it in unresolvedLines with reason missing_quantity so the app can ask for clarification.",
     "Preserve the customer wording for productName; downstream governed catalogue resolution will decide the canonical product.",
     ...(input.mode === "audio"
       ? [
         "Listen to the attached audio and transcribe each product name exactly as spoken, including every word in a multi-word name.",
-        "Do not guess unclear words, replace them with similar-sounding words, or correct the name to a familiar product. If any word in the product name is unclear, omit the line for clarification.",
+        "Do not guess unclear words, replace them with similar-sounding words, or correct the name to a familiar product. If any word in the product name is unclear, omit the line for clarification and report what you heard in unresolvedLines with reason unclear_product.",
       ]
       : []),
     `Locale hint: ${input.locale}`,
