@@ -1,6 +1,6 @@
 -- Contract coverage for 20261217150000_product_builder_contract_v1.
 begin;
-select plan(28);
+select plan(33);
 
 -- fixtures (service role, triggers relaxed only for seeding)
 select set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
@@ -87,6 +87,11 @@ select is((select status from public.decide_carton_fitment_v1((select id from pu
 reset role;
 select is((select carton_fitment_id from public.products where sku = 'PB-SELL'), (select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 2), 'approval moves pinned SKUs to the new version');
 
+-- review hardening
+select throws_ok($$select public.decide_carton_fitment_v1((select id from public.carton_fitments where fitment_code = 'FIT-1' limit 1), null)$$, '22023', 'DECISION_REQUIRED', 'NULL fitment decision is rejected');
+select throws_ok($$select public.add_product_taxonomy_option_v1('pack_code', 'A-1', 'bad')$$, '22023', 'TAXONOMY_PACK_CODE_FORMAT', 'pack_code taxonomy values must match fitment format');
+select is((select value from public.add_product_taxonomy_option_v1('pack_code', ' z9 ', 'Z9')), 'Z9', 'pack_code is normalised');
+select is((select (public.compute_gross_carton_weight_kg_v1(1, 0.0004, 0)) > 0), true, 'tiny positive carton weight is not rounded to zero');
 -- gross carton weight: 10 * 1.2 + 0.7 = 12.7
 reset role;
 update public.products set gross_weight_per_pack_kg = 1.2 where sku = 'PB-SELL';
@@ -103,6 +108,10 @@ update public.products set hamper_billing_mode = 'combined_single_line' where sk
 set local role authenticated;
 select ok((select gst_rate = 18 and warning = 'COMBINED_SINGLE_LINE_APPLIES_HIGHEST_GST' from public.hamper_billing_summary_v1('b3300000-0000-4000-8000-0000000000a3')), 'combined single line applies highest rate with warning');
 reset role;
+
+update public.product_media set audience = 'internal_only' where file_url = 'https://x.invalid/raw.jpg';
+update public.product_media set status = 'approved' where file_url = 'https://x.invalid/raw.jpg';
+select is((select audience from public.product_media where file_url = 'https://x.invalid/raw.jpg'), 'consumer_catalogue', 'legacy status-only approval publishes non-sensitive media');
 
 select * from finish();
 rollback;

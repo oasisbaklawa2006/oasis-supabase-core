@@ -85,6 +85,12 @@ DECLARE
 BEGIN
   IF coalesce(lower(NEW.type), '') ~ '(proof|label|quote|raw|draft|vendor)' THEN
     NEW.audience := 'internal_only';
+  ELSIF TG_OP = 'UPDATE'
+    AND NEW.status = 'approved' AND OLD.status IS DISTINCT FROM 'approved'
+    AND OLD.audience = 'internal_only' AND NEW.audience = 'internal_only' THEN
+    -- Legacy approval path (status only) must publish non-sensitive media as it did before
+    -- audience existed; backfilled-unapproved rows would otherwise stay hidden after approval.
+    NEW.audience := 'consumer_catalogue';
   END IF;
   IF NEW.slot_type IS NULL THEN
     SELECT c.slot_type INTO v_slot FROM public.product_media_classify_v1(NEW.status, NEW.type) c;
@@ -98,7 +104,7 @@ REVOKE ALL ON FUNCTION public.product_media_default_audience_v1() FROM PUBLIC, a
 ALTER TABLE public.product_media ALTER COLUMN audience SET DEFAULT 'consumer_catalogue';
 ALTER TABLE public.product_media ALTER COLUMN audience SET NOT NULL;
 CREATE TRIGGER trg_product_media_default_audience_v1
-  BEFORE INSERT OR UPDATE OF audience, type ON public.product_media
+  BEFORE INSERT OR UPDATE OF audience, type, status ON public.product_media
   FOR EACH ROW EXECUTE FUNCTION public.product_media_default_audience_v1();
 
 -- A row can never be public while unapproved or internal_only, even if an admin edits it.
@@ -250,6 +256,12 @@ BEGIN
     RAISE EXCEPTION 'TAXONOMY_WRITE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   v_admin := public.is_product_builder_admin_v1();
+  IF p_kind = 'pack_code' THEN
+    p_value := upper(btrim(p_value));
+    IF p_value IS NULL OR p_value !~ '^[A-Z0-9_]{1,12}$' THEN
+      RAISE EXCEPTION 'TAXONOMY_PACK_CODE_FORMAT' USING ERRCODE = '22023';
+    END IF;
+  END IF;
   INSERT INTO public.product_taxonomy_options (kind, value, label, status, created_by, decided_by, decided_at)
   VALUES (
     p_kind, btrim(p_value), coalesce(nullif(btrim(p_label), ''), btrim(p_value)),
@@ -277,6 +289,9 @@ DECLARE
 BEGIN
   IF auth.uid() IS NULL OR NOT public.is_product_builder_admin_v1() THEN
     RAISE EXCEPTION 'TAXONOMY_DECISION_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF p_approve IS NULL THEN
+    RAISE EXCEPTION 'DECISION_REQUIRED' USING ERRCODE = '22023';
   END IF;
   UPDATE public.product_taxonomy_options
   SET status = CASE WHEN p_approve THEN 'active' ELSE 'rejected' END,
@@ -366,6 +381,7 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_prev public.carton_fitments;
+  v_active_id uuid;
   v_row public.carton_fitments;
   v_code text := btrim(p_fitment_code);
 BEGIN
@@ -381,6 +397,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('carton_fitment:' || v_code, 0));
   SELECT * INTO v_prev FROM public.carton_fitments
   WHERE fitment_code = v_code ORDER BY version DESC LIMIT 1;
+  SELECT f.id INTO v_active_id FROM public.carton_fitments f WHERE f.fitment_code = v_code AND f.status = 'active';
   IF v_prev.id IS NOT NULL AND EXISTS (
     SELECT 1 FROM public.carton_fitments WHERE fitment_code = v_code AND status = 'pending_approval'
   ) THEN
@@ -392,7 +409,7 @@ BEGIN
   ) VALUES (
     v_code, coalesce(v_prev.version, 0) + 1, btrim(p_label), p_length_cm, p_width_cm, p_height_cm,
     coalesce(p_empty_carton_weight_kg, 0), p_cartons_per_pallet, upper(btrim(p_pack_code)),
-    'pending_approval', v_prev.id, auth.uid()
+    'pending_approval', v_active_id, auth.uid()
   ) RETURNING * INTO v_row;
   RETURN v_row;
 END;
@@ -410,9 +427,13 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_row public.carton_fitments;
+  v_active_id uuid;
 BEGIN
   IF auth.uid() IS NULL OR NOT public.is_product_builder_admin_v1() THEN
     RAISE EXCEPTION 'FITMENT_DECISION_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF p_approve IS NULL THEN
+    RAISE EXCEPTION 'DECISION_REQUIRED' USING ERRCODE = '22023';
   END IF;
   SELECT * INTO v_row FROM public.carton_fitments WHERE id = p_fitment_id FOR UPDATE;
   IF v_row.id IS NULL OR v_row.status <> 'pending_approval' THEN
@@ -423,14 +444,17 @@ BEGIN
     WHERE id = v_row.id RETURNING * INTO v_row;
     RETURN v_row;
   END IF;
-  IF v_row.supersedes_id IS NOT NULL THEN
+  -- The replacement target is whichever version is active now, not the proposal's snapshot.
+  SELECT f.id INTO v_active_id FROM public.carton_fitments f
+  WHERE f.fitment_code = v_row.fitment_code AND f.status = 'active' FOR UPDATE;
+  IF v_active_id IS NOT NULL THEN
     UPDATE public.carton_fitments SET status = 'superseded', decided_at = coalesce(decided_at, now())
-    WHERE id = v_row.supersedes_id AND status = 'active';
+    WHERE id = v_active_id;
   END IF;
   UPDATE public.carton_fitments SET status = 'active', decided_by = auth.uid(), decided_at = now()
   WHERE id = v_row.id RETURNING * INTO v_row;
-  IF v_row.supersedes_id IS NOT NULL THEN
-    UPDATE public.products SET carton_fitment_id = v_row.id WHERE carton_fitment_id = v_row.supersedes_id;
+  IF v_active_id IS NOT NULL THEN
+    UPDATE public.products SET carton_fitment_id = v_row.id WHERE carton_fitment_id = v_active_id;
   END IF;
   RETURN v_row;
 END;
@@ -500,7 +524,7 @@ SET search_path = public, pg_temp
 AS $$
   SELECT CASE
     WHEN p_carton_qty IS NULL OR p_carton_qty <= 0 OR p_gross_weight_per_pack_kg IS NULL THEN NULL
-    ELSE round(p_carton_qty * p_gross_weight_per_pack_kg + coalesce(p_empty_carton_weight_kg, 0), 3)
+    ELSE round(p_carton_qty * p_gross_weight_per_pack_kg + coalesce(p_empty_carton_weight_kg, 0), 6)
   END;
 $$;
 REVOKE ALL ON FUNCTION public.compute_gross_carton_weight_kg_v1(numeric, numeric, numeric) FROM PUBLIC, anon;
@@ -527,7 +551,7 @@ $$;
 REVOKE ALL ON FUNCTION public.products_sync_gross_carton_weight_v1() FROM PUBLIC, anon, authenticated;
 CREATE TRIGGER trg_products_sync_gross_carton_weight_v1
   BEFORE INSERT OR UPDATE OF packs_per_master_carton, gross_weight_per_pack_kg, carton_fitment_id,
-    gross_carton_weight_overridden ON public.products
+    gross_carton_weight_overridden, gross_carton_weight_kg ON public.products
   FOR EACH ROW EXECUTE FUNCTION public.products_sync_gross_carton_weight_v1();
 
 -- Per-mode shelf life / temperature range / handling.
@@ -567,6 +591,26 @@ CREATE TRIGGER trg_product_storage_spec_mode_guard_v1
   BEFORE INSERT OR UPDATE OF mode, product_id ON public.product_storage_mode_specs
   FOR EACH ROW EXECUTE FUNCTION public.product_storage_spec_mode_guard_v1();
 
+CREATE OR REPLACE FUNCTION public.product_storage_modes_spec_guard_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public.product_storage_mode_specs s
+    WHERE s.product_id = NEW.id AND NOT (s.mode = ANY (NEW.storage_modes))
+  ) THEN
+    RAISE EXCEPTION 'STORAGE_MODE_HAS_SPEC' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.product_storage_modes_spec_guard_v1() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER trg_product_storage_modes_spec_guard_v1
+  BEFORE UPDATE OF storage_modes ON public.products
+  FOR EACH ROW EXECUTE FUNCTION public.product_storage_modes_spec_guard_v1();
+
 -- Backfill (existing columns stay authoritative for legacy readers; these are copies).
 UPDATE public.products
 SET order_moq_value = moq_value, order_moq_uom = btrim(moq_uom)
@@ -578,11 +622,15 @@ WHERE frozen_shelf_life_days IS NOT NULL
    OR coalesce(storage_type, '') ~* 'frozen'
    OR coalesce(temperature_requirement, '') ~* '(frozen|-\s?18)';
 
--- vegetarian only for clearly edible families; composites (hampers), goldware and
--- packaging/decoration material stay NULL rather than guessing.
+-- vegetarian only with positive evidence of an edible family; everything else stays NULL
+-- (unclassified, composites such as hampers, goldware, packaging/decoration material).
 UPDATE public.products
 SET dietary_type = 'vegetarian'
 WHERE dietary_type IS NULL
+  AND (
+    coalesce(product_family, '') IN ('bulk_sweets', 'retail_pack')
+    OR coalesce(category, '') ~* '(baklawa|baklava|sweet|nut|dessert|mithai|pastry|ready pack|semi-prepared)'
+  )
   AND coalesce(product_family, '') NOT IN ('goldware', 'hampers')
   AND coalesce(category, '') !~* '(packag|decorat|material|gift|hamper)'
   AND coalesce(product_type, '') !~* '(material|packag|hamper)';
@@ -629,6 +677,15 @@ BEGIN
   SELECT p.hamper_billing_mode INTO v_mode FROM public.products p WHERE p.id = p_hamper_product_id;
   IF v_mode IS NULL THEN
     RAISE EXCEPTION 'HAMPER_NOT_FOUND' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_mode = 'combined_single_line' AND EXISTS (
+    SELECT 1 FROM public.product_bom b
+    JOIN public.products c ON c.id = b.component_product_id
+    WHERE b.product_id = p_hamper_product_id
+      AND coalesce(b.tax_gst_rate_override, CASE WHEN b.is_primary_food_pack THEN 5::numeric END, c.gst_rate, c.gst_percentage) IS NULL
+  ) THEN
+    RAISE EXCEPTION 'HAMPER_COMPONENT_GST_UNKNOWN' USING ERRCODE = '22023';
   END IF;
 
   RETURN QUERY
