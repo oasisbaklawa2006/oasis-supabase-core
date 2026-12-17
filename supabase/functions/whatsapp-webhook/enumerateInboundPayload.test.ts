@@ -15,8 +15,16 @@ Deno.test("payloadContainsInboundMessages detects nested Meta messages", () => {
   const payload = {
     entry: [{
       changes: [
-        { value: { statuses: [{ id: "wamid.FAKE_OUT_1", status: "delivered" }] } },
-        { value: { messages: [{ id: "wamid.FAKE_IN_1", from: "000000000000" }] } },
+        {
+          value: {
+            statuses: [{ id: "wamid.FAKE_OUT_1", status: "delivered" }],
+          },
+        },
+        {
+          value: {
+            messages: [{ id: "wamid.FAKE_IN_1", from: "000000000000" }],
+          },
+        },
       ],
     }],
   };
@@ -35,7 +43,11 @@ Deno.test("enumerateInboundPayloads isolates each entry/change/message for extra
           field: "messages",
           value: {
             messages: [
-              { id: "wamid.FAKE_IN_A1", from: "000000000001", text: { body: "alpha" } },
+              {
+                id: "wamid.FAKE_IN_A1",
+                from: "000000000001",
+                text: { body: "alpha" },
+              },
             ],
             contacts: [{ wa_id: "000000000001", profile: { name: "A" } }],
             statuses: [{ id: "wamid.FAKE_OUT_A", status: "sent" }],
@@ -45,12 +57,24 @@ Deno.test("enumerateInboundPayloads isolates each entry/change/message for extra
       {
         id: "ENTRY_B",
         changes: [
-          { value: { statuses: [{ id: "wamid.FAKE_OUT_B", status: "delivered" }] } },
+          {
+            value: {
+              statuses: [{ id: "wamid.FAKE_OUT_B", status: "delivered" }],
+            },
+          },
           {
             value: {
               messages: [
-                { id: "wamid.FAKE_IN_B1", from: "000000000002", text: { body: "bravo-one" } },
-                { id: "wamid.FAKE_IN_B2", from: "000000000002", text: { body: "bravo-two" } },
+                {
+                  id: "wamid.FAKE_IN_B1",
+                  from: "000000000002",
+                  text: { body: "bravo-one" },
+                },
+                {
+                  id: "wamid.FAKE_IN_B2",
+                  from: "000000000002",
+                  text: { body: "bravo-two" },
+                },
               ],
               contacts: [{ wa_id: "000000000002", profile: { name: "B" } }],
             },
@@ -61,7 +85,9 @@ Deno.test("enumerateInboundPayloads isolates each entry/change/message for extra
   };
 
   const singles = enumerateInboundPayloads(payload);
-  if (singles.length !== 3) throw new Error(`expected 3 singles, got ${singles.length}`);
+  if (singles.length !== 3) {
+    throw new Error(`expected 3 singles, got ${singles.length}`);
+  }
 
   const ids = singles.map(messageIdFromSingle);
   if (ids.join(",") !== "wamid.FAKE_IN_A1,wamid.FAKE_IN_B1,wamid.FAKE_IN_B2") {
@@ -70,38 +96,58 @@ Deno.test("enumerateInboundPayloads isolates each entry/change/message for extra
 
   for (const single of singles) {
     const root = single as { entry: unknown[] };
-    if (root.entry.length !== 1) throw new Error("synthetic payload must contain exactly one entry");
-    const entry = root.entry[0] as { changes: { value: Record<string, unknown> }[] };
-    if (entry.changes.length !== 1) throw new Error("synthetic payload must contain exactly one change");
+    if (root.entry.length !== 1) {
+      throw new Error("synthetic payload must contain exactly one entry");
+    }
+    const entry = root.entry[0] as {
+      changes: { value: Record<string, unknown> }[];
+    };
+    if (entry.changes.length !== 1) {
+      throw new Error("synthetic payload must contain exactly one change");
+    }
     const value = entry.changes[0].value;
     if (!Array.isArray(value.messages) || value.messages.length !== 1) {
       throw new Error("synthetic payload must contain exactly one message");
     }
     if (Array.isArray(value.statuses)) {
-      throw new Error("statuses must be stripped from inbound-only synthetic payloads");
+      throw new Error(
+        "statuses must be stripped from inbound-only synthetic payloads",
+      );
     }
   }
 });
 
-
 Deno.test("enumerateInboundPayloads never inherits another sender's contact profile", () => {
   const payload = {
-    entry: [{ changes: [{ value: {
-      messages: [
-        { id: "wamid.FAKE_A", from: "000000000001", text: { body: "alpha" } },
-        { id: "wamid.FAKE_B", from: "000000000002", text: { body: "bravo" } },
-      ],
-      contacts: [
-        { wa_id: "000000000001", profile: { name: "Sender A" } },
-        { wa_id: "000000000003", profile: { name: "Unrelated C" } },
-      ],
-    } }] }],
+    entry: [{
+      changes: [{
+        value: {
+          messages: [
+            {
+              id: "wamid.FAKE_A",
+              from: "000000000001",
+              text: { body: "alpha" },
+            },
+            {
+              id: "wamid.FAKE_B",
+              from: "000000000002",
+              text: { body: "bravo" },
+            },
+          ],
+          contacts: [
+            { wa_id: "000000000001", profile: { name: "Sender A" } },
+            { wa_id: "000000000003", profile: { name: "Unrelated C" } },
+          ],
+        },
+      }],
+    }],
   };
   const slices = enumerateInboundPayloads(payload);
   if (slices.length !== 2) throw new Error("expected two isolated messages");
-  const contactsFor = (s: unknown) => (s as {
-    entry: { changes: { value: { contacts: { wa_id: string }[] } }[] }[];
-  }).entry[0].changes[0].value.contacts;
+  const contactsFor = (s: unknown) =>
+    (s as {
+      entry: { changes: { value: { contacts: { wa_id: string }[] } }[] }[];
+    }).entry[0].changes[0].value.contacts;
   const a = contactsFor(slices[0]);
   const b = contactsFor(slices[1]);
   if (a.length !== 1 || a[0].wa_id !== "000000000001") {
@@ -172,5 +218,35 @@ Deno.test("nested text, image and document are normalized before empty detection
     doc.messageType !== "document"
   ) {
     throw new Error("nested content normalization failed");
+  }
+});
+
+Deno.test("empty or sender-only outer envelope does not hide a nested message", () => {
+  for (const payload of [{}, { message: {} }, { mobile: "910000000002" }]) {
+    const result = extractPayloadFields({
+      payload,
+      data: {
+        payload: { mobile: "910000000001", message: { text: "nested" } },
+      },
+    });
+    if (
+      result.messageBody !== "nested" || result.senderPhone !== "910000000001"
+    ) {
+      throw new Error("nested envelope was lost");
+    }
+  }
+});
+
+Deno.test("generic media remains available when no typed media is present", () => {
+  const result = extractPayloadFields({
+    payload: {
+      message: { media: { id: "audio-id", mime_type: "audio/ogg" } },
+    },
+  });
+  if (
+    !result.hasMedia || result.messageType !== "audio" ||
+    result.mediaCount !== 1
+  ) {
+    throw new Error("generic audio evidence was lost");
   }
 });

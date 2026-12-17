@@ -548,18 +548,21 @@ export function validateGenieOrderResult(value: unknown): {
       const name = typeof candidate?.productName === "string"
         ? candidate.productName.trim().slice(0, 180)
         : "";
+      const quantity = candidate?.quantity;
+      const hasQuantity = typeof quantity === "number" &&
+        Number.isFinite(quantity) && quantity > 0 && quantity <= 1_000_000;
+      const uom = typeof candidate?.uom === "string"
+        ? candidate.uom.trim()
+        : "";
+      const validUom = uom.length <= 40 ? uom : "";
       let reason: GenieUnresolvedReason = "unclear_line";
       if (!name) reason = "unclear_product";
-      else if (
-        typeof candidate?.quantity !== "number" ||
-        !Number.isFinite(candidate.quantity) ||
-        candidate.quantity <= 0 || candidate.quantity > 1_000_000
-      ) reason = "missing_quantity";
-      else if (typeof candidate.uom !== "string" || !candidate.uom.trim()) {
-        reason = "missing_uom";
-      }
+      else if (!hasQuantity) reason = "missing_quantity";
+      else if (!validUom) reason = "missing_uom";
+      const sourceText = [name, hasQuantity ? String(quantity) : "", validUom]
+        .filter(Boolean).join(" ");
       unresolvedLines.push({
-        sourceText: name || "[Unclear order line]",
+        sourceText: sourceText.slice(0, 500) || "[Unclear order line]",
         reason,
       });
     }
