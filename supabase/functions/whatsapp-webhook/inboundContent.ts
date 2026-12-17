@@ -87,8 +87,7 @@ export function isEmptyInbound(fields: {
 
 // The webhook payload is untrusted and provider-shaped; fields are read defensively below.
 // deno-lint-ignore no-explicit-any
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function extractPayloadFields(payload: any) {
+export function extractPayloadFields(payload: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
   const entry = payload?.entry?.[0]?.changes?.[0]?.value;
   if (entry) {
     const msg = entry?.messages?.[0];
