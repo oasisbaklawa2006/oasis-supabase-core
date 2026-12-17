@@ -111,7 +111,7 @@ reset role;
 
 update public.product_media set audience = 'internal_only' where file_url = 'https://x.invalid/raw.jpg';
 update public.product_media set status = 'approved' where file_url = 'https://x.invalid/raw.jpg';
-select is((select audience from public.product_media where file_url = 'https://x.invalid/raw.jpg'), 'consumer_catalogue', 'legacy status-only approval publishes non-sensitive media');
+select is((select audience from public.product_media where file_url = 'https://x.invalid/raw.jpg'), 'internal_only', 'status-only approval never promotes internal_only media (superseded by the no-promotion fix)');
 
 -- unknown component GST must never be hidden behind a partial max
 reset role;
