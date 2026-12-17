@@ -45,8 +45,15 @@ export function normalizeMetaMessageContent(
   );
   let mediaKind: NormalizedMetaContent["mediaKind"] = null;
   let media: Dict | null = null;
+  // A fixed lookup (no dynamic property access on untrusted input).
+  const candidates = new Map<(typeof META_MEDIA_KINDS)[number], Dict | null>([
+    ["image", asDict(msg.image)],
+    ["document", asDict(msg.document)],
+    ["video", asDict(msg.video)],
+    ["audio", asDict(msg.audio)],
+  ]);
   for (const kind of order) {
-    const candidate = asDict(msg[kind]);
+    const candidate = candidates.get(kind) ?? null;
     if (candidate) {
       mediaKind = kind;
       media = candidate;
@@ -78,7 +85,9 @@ export function isEmptyInbound(fields: {
   return !fields.messageBody && !fields.mediaUrl && !fields.mediaReference;
 }
 
+// The webhook payload is untrusted and provider-shaped; fields are read defensively below.
 // deno-lint-ignore no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function extractPayloadFields(payload: any) {
   const entry = payload?.entry?.[0]?.changes?.[0]?.value;
   if (entry) {
