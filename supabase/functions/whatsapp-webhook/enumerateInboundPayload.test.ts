@@ -1,5 +1,6 @@
 import {
   enumerateInboundPayloads,
+  extractPayloadFields,
   payloadContainsInboundMessages,
 } from "./inboundPayloadUtils.ts";
 
@@ -108,5 +109,68 @@ Deno.test("enumerateInboundPayloads never inherits another sender's contact prof
   }
   if (b.length !== 0) {
     throw new Error("sender B inherited unrelated sender profile metadata");
+  }
+});
+
+Deno.test("nested Meta and MSG91 audio-only messages retain media evidence", () => {
+  const meta = extractPayloadFields({
+    entry: [{
+      changes: [{
+        value: {
+          messages: [{
+            from: "910000000000",
+            id: "audio-1",
+            type: "audio",
+            audio: { id: "media-1" },
+          }],
+        },
+      }],
+    }],
+  });
+  const msg91 = extractPayloadFields({
+    data: {
+      payload: {
+        mobile: "910000000000",
+        message: {
+          audio: { link: "https://example.test/voice", mime_type: "audio/ogg" },
+        },
+      },
+    },
+  });
+  for (const item of [meta, msg91]) {
+    if (
+      !item.hasMedia || item.mediaCount !== 1 || item.messageType !== "audio" ||
+      item.messageBody !== ""
+    ) {
+      throw new Error("audio-only payload lost its media evidence");
+    }
+  }
+  if (
+    meta.mediaUrl !== null || msg91.mediaUrl !== "https://example.test/voice"
+  ) {
+    throw new Error("provider media ID must not become a download URL");
+  }
+});
+
+Deno.test("nested text, image and document are normalized before empty detection", () => {
+  const text = extractPayloadFields({
+    data: { message: { text: { body: " hello " } } },
+  });
+  const image = extractPayloadFields({
+    message: {
+      image: { url: "https://example.test/image", caption: "image caption" },
+    },
+  });
+  const doc = extractPayloadFields({
+    payload: {
+      message: { document: { id: "doc-1", mime_type: "application/pdf" } },
+    },
+  });
+  if (
+    text.messageBody !== "hello" || image.messageBody !== "image caption" ||
+    image.messageType !== "image" || !doc.hasMedia ||
+    doc.messageType !== "document"
+  ) {
+    throw new Error("nested content normalization failed");
   }
 });

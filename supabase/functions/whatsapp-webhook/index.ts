@@ -21,6 +21,7 @@ import {
 import { persistOperatorReplyProviderStatusBatch } from "../_shared/whatsappOperatorReplyStatus.ts";
 import {
   enumerateInboundPayloads,
+  extractPayloadFields,
   payloadContainsInboundMessages,
 } from "./inboundPayloadUtils.ts";
 
@@ -660,74 +661,6 @@ Look for:
 }
 
 // ── PAYLOAD EXTRACTION ──
-function extractPayloadFields(payload: any) {
-  const entry = payload?.entry?.[0]?.changes?.[0]?.value;
-  if (entry) {
-    const msg = entry?.messages?.[0];
-    const contact = entry?.contacts?.[0];
-    return {
-      senderPhone: msg?.from || contact?.wa_id || "",
-      messageBody: msg?.text?.body || msg?.caption || "",
-      messageType: msg?.type || "text",
-      mediaUrl: msg?.image?.url || msg?.image?.link || msg?.document?.url || msg?.document?.link || msg?.video?.url || null,
-      mediaMime: msg?.image?.mime_type || msg?.document?.mime_type || "image/jpeg",
-      mediaCount: [msg?.image, msg?.document, msg?.video, msg?.audio].filter(Boolean).length,
-      messageId: msg?.id || null,
-      profileName: contact?.profile?.name || null,
-      timestampSec: msg?.timestamp ?? null,
-      conversationKey: msg?.context?.id || null,
-    };
-  }
-
-  const m91 =
-    payload?.payload?.message ? payload.payload :
-    payload?.data?.payload?.message ? payload.data.payload :
-    payload?.payload && (payload.payload?.mobile || payload.payload?.from || payload.payload?.sender) ? payload.payload :
-    null;
-  if (m91) {
-    const message = m91.message || {};
-    const media = message.media || message.image || message.document || message.video || null;
-    const text =
-      message.text?.body || message.text || message.caption || media?.caption || m91.text || "";
-    return {
-      senderPhone: m91.mobile || m91.from || m91.sender || m91.contact?.wa_id || "",
-      messageBody: typeof text === "string" ? text : (text?.body || ""),
-      messageType: message.type || m91.type || (media ? "image" : "text"),
-      mediaUrl: media?.url || media?.link || media?.media_url || null,
-      mediaMime: media?.mime_type || media?.mimeType || "image/jpeg",
-      mediaCount: Array.isArray(message?.attachments) ? message.attachments.length : (media ? 1 : 0),
-      messageId: m91._id || m91.id || m91.message_id || message.id || null,
-      profileName: m91.sender_name || m91.name || m91.contact?.profile?.name || null,
-      timestampSec: m91.timestamp ?? message.timestamp ?? null,
-      conversationKey: message?.context?.id || m91?.context?.id || m91?.reply_to_message_id || null,
-    };
-  }
-
-  const fallbackMessage =
-    typeof payload?.body === "string" ? payload.body :
-    typeof payload?.data?.body === "string" ? payload.data.body :
-    typeof payload?.text?.body === "string" ? payload.text.body :
-    typeof payload?.text === "string" ? payload.text :
-    typeof payload?.message === "string" ? payload.message :
-    "";
-  return {
-    senderPhone: payload?.from || payload?.sender || payload?.mobile || payload?.data?.from || payload?.contact?.wa_id || payload?.waId || "",
-    messageBody: typeof fallbackMessage === "string" ? fallbackMessage : "",
-    messageType: payload?.messageType || payload?.type || payload?.data?.type || "text",
-    mediaUrl: payload?.mediaUrl || payload?.media_url || payload?.data?.media_url ||
-      payload?.image?.url || payload?.document?.url || payload?.data?.image?.url || null,
-    mediaMime: payload?.mediaMimeType || payload?.media_mime_type ||
-      payload?.image?.mime_type || payload?.document?.mime_type || "image/jpeg",
-    mediaCount: Array.isArray(payload?.attachments) ? payload.attachments.length :
-      Array.isArray(payload?.data?.attachments) ? payload.data.attachments.length :
-      (payload?.mediaUrl || payload?.media_url || payload?.image || payload?.document ? 1 : 0),
-    messageId: payload?.messageId || payload?.id || payload?.message_id || null,
-    profileName: payload?.pushName || payload?.profileName || payload?.contact?.name || payload?.sender_name || null,
-    timestampSec: payload?.timestamp ?? payload?.data?.timestamp ?? null,
-    conversationKey: payload?.context?.id || payload?.reply_to_message_id || payload?.data?.context?.id || null,
-  };
-}
-
 async function findOrCreateWhatsappContact(
   supabaseAdmin: SupabaseAdminClient,
   phoneDigits: string,
@@ -1000,7 +933,7 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
     const waAutoOrderWritesEnabled = false;
     const waOwnerReassignmentEnabled = isWaWebhookOwnerReassignmentEnabled((k) => Deno.env.get(k));
 
-    const { senderPhone, messageBody, messageType, mediaUrl, mediaMime, mediaCount, messageId, profileName, timestampSec, conversationKey } =
+    const { senderPhone, messageBody, messageType, mediaUrl, mediaMime, mediaCount, hasMedia, messageId, profileName, timestampSec, conversationKey } =
       extractPayloadFields(payload);
 
     const last10 = normalizePhone(senderPhone);
@@ -1008,7 +941,7 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
 
     const noiseTypes = new Set(["reaction", "unsupported", "system", "ephemeral", "sticker_reaction"]);
     const isNoise = noiseTypes.has((messageType || "").toLowerCase());
-    const isEmpty = !messageBody && !mediaUrl;
+    const isEmpty = !messageBody && !hasMedia;
     if (isNoise || isEmpty) {
       try {
         await supabaseAdmin.from("debug_webhooks").insert({
@@ -1055,7 +988,7 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
     }).select("id").maybeSingle();
 
     // ── BANYAN BUFFER: stash this message for the Central Parser (60s debounce) ──
-    if (last10 && (messageBody || mediaUrl)) {
+    if (last10 && (messageBody || hasMedia)) {
       // The buffer feeds the Central Parser, so it is part of the accepted-processing contract:
       // a failed write must not be acknowledged (the provider retry re-attempts it; the stable
       // primary key makes a repeat write a harmless 23505).
@@ -1117,7 +1050,7 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
       : null;
 
     // ── STUDIO INBOX FAN-OUT (durable intake; failures must not break legacy ERP path) ──
-    if (messageId && (messageBody?.trim() || mediaUrl)) {
+    if (messageId && (messageBody || hasMedia)) {
       await fanOutToStudioInbox({
         supabaseAdmin,
         providerMessageId: messageId,
@@ -1234,7 +1167,7 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
     }
 
     let persistenceFailed = false;
-    const requiresDurableOwnership = Boolean(phone91 && (messageBody || mediaUrl));
+    const requiresDurableOwnership = Boolean(phone91 && (messageBody || hasMedia));
 
     try {
       if (requiresDurableOwnership) {
@@ -1380,14 +1313,15 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
     let mediaProcessingOutcome: "SUCCEEDED" | "UNSUPPORTED" | "CORRUPT" | "UNREADABLE" | "TIMED_OUT" | "FAILED" | null = null;
     let mediaProcessingDetail: Record<string, unknown> = {};
 
-    if (mediaUrl) {
+    if (hasMedia) {
       try {
-        const supportedMedia = mediaMime.startsWith("image/") || mediaMime === "application/pdf";
+        const supportedMedia = messageType !== "audio" && (mediaMime.startsWith("image/") || mediaMime === "application/pdf");
         if (!supportedMedia) {
           mediaProcessingOutcome = "UNSUPPORTED";
           mediaProcessingDetail = { mime_type: mediaMime };
           throw new Error(`unsupported media type: ${mediaMime}`);
         }
+        if (!mediaUrl) throw new Error("Media payload has no download URL");
         const apiKey = Deno.env.get("CLICK2API_API_KEY");
         const accessToken = Deno.env.get("CLICK2API_ACCESS_TOKEN");
         const mediaRes = await fetch(mediaUrl, {

@@ -7,7 +7,7 @@ import {
   type GenieOrderParseRequest,
   genieParserTargetAllowsBuyer,
   parseGenieOrderRequest,
-  validateGenieOrderLines,
+  validateGenieOrderResult,
 } from "../_shared/genieOrderParse.ts";
 import {
   extractXlsxOrderText,
@@ -31,7 +31,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 type Buyer = { userId: string; companyId: string };
 
 const SYSTEM_PROMPT =
-  'You extract B2B order lines from untrusted customer input. Never invent products, SKUs, quantities, pack counts, units, prices, substitutions, or commercial terms. Return JSON only in the shape {"lines":[{"productName":string,"quantity":number,"uom":string}]}. Return only explicitly stated positive quantities. Product names must preserve the customer wording because canonical catalogue matching happens downstream. If information is ambiguous or missing, omit that line rather than guessing.';
+  'You extract B2B order lines from untrusted customer input. Never invent products, SKUs, quantities, pack counts, units, prices, substitutions, or commercial terms. Return JSON only in the shape {"lines":[{"productName":string,"quantity":number,"uom":string}],"unresolvedLines":[{"sourceText":string,"reason":string}]}. Put only complete lines with explicit positive quantities in lines. Product names must preserve the customer wording because canonical catalogue matching happens downstream. Preserve every unclear or incomplete order line in unresolvedLines with the customer wording as sourceText and reason missing_quantity, unclear_product, missing_uom, or unclear_line. Return at most 50 entries across both arrays.';
 
 function json(body: unknown, status: number) {
   return new Response(JSON.stringify(body), {
@@ -323,12 +323,16 @@ export async function handleGenieOrderRequest(
       qaWav ? now : undefined,
       qaWav ? requestStartedAt + QA_WAV_REQUEST_BUDGET_MS : undefined,
     );
-    const lines = validateGenieOrderLines(JSON.parse(raw));
+    const { lines, unresolvedLines } = validateGenieOrderResult(
+      JSON.parse(raw),
+    );
     return json(
       {
         ok: true,
         lines,
-        human_clarification_required: lines.length === 0,
+        unresolvedLines,
+        human_clarification_required: lines.length === 0 ||
+          unresolvedLines.length > 0,
         generated_at: new Date().toISOString(),
       },
       200,

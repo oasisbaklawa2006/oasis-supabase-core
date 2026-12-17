@@ -1,10 +1,14 @@
 import {
   buildGenieTextPrompt,
   extractResponsesText,
+  GENIE_MAX_FILE_BASE64_CHARS,
+  GENIE_MAX_FILE_BYTES,
+  GENIE_MAX_TEXT_CHARS,
   genieParserTargetAllowsBuyer,
   normalizeGenieMimeType,
   parseGenieOrderRequest,
   validateGenieOrderLines,
+  validateGenieOrderResult,
 } from "./genieOrderParse.ts";
 
 Deno.test("parseGenieOrderRequest accepts governed text", () => {
@@ -572,7 +576,7 @@ Deno.test("word-for-word audio guidance applies only to audio prompts", () => {
       "exactly as spoken",
       "every word in a multi-word name",
       "similar-sounding words",
-      "omit the line for clarification",
+      "reason unclear_product",
     ]
   ) {
     if (!audioPrompt.includes(rule)) {
@@ -708,4 +712,48 @@ Deno.test("QA access rejects malformed buyer IDs with bounded UUID validation", 
       throw new Error("malformed allowlist identity accepted");
     }
   }
+});
+
+Deno.test("Genie retains missing quantities and unclear lines alongside valid lines", () => {
+  const result = validateGenieOrderResult({
+    lines: [
+      { productName: "Baklawa", quantity: 2, uom: "box" },
+      { productName: "Pistachio rolls", uom: "box" },
+    ],
+    unresolvedLines: [{
+      sourceText: "unclear audio",
+      reason: "unclear_product",
+    }],
+  });
+  if (
+    result.lines.length !== 1 || result.unresolvedLines.length !== 2 ||
+    result.unresolvedLines[0].sourceText !== "Pistachio rolls" ||
+    result.unresolvedLines[0].reason !== "missing_quantity" ||
+    result.unresolvedLines[1].reason !== "unclear_product"
+  ) {
+    throw new Error("missing clarification evidence");
+  }
+});
+
+Deno.test("Genie consumer limits match request validation", () => {
+  if (
+    GENIE_MAX_FILE_BASE64_CHARS !== 14_680_064 ||
+    GENIE_MAX_FILE_BYTES !== 11_010_048
+  ) {
+    throw new Error("media limit changed");
+  }
+  parseGenieOrderRequest({
+    mode: "text",
+    text: "x".repeat(GENIE_MAX_TEXT_CHARS),
+  });
+  let threw = false;
+  try {
+    parseGenieOrderRequest({
+      mode: "text",
+      text: "x".repeat(GENIE_MAX_TEXT_CHARS + 1),
+    });
+  } catch {
+    threw = true;
+  }
+  if (!threw) throw new Error("oversized text accepted");
 });
