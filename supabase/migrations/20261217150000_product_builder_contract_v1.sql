@@ -217,7 +217,11 @@ CREATE POLICY "Active taxonomy options readable by staff" ON public.product_taxo
   FOR SELECT TO authenticated
   USING (
     public.is_internal_staff(auth.uid()) IS TRUE
-    AND (status = 'active' OR public.can_write_product_master() OR public.is_catalogue_reviewer())
+    AND (
+      status = 'active'
+      OR public.has_catalogue_permission('catalogue.products.submit')
+      OR public.is_product_builder_admin_v1()
+    )
   );
 CREATE POLICY "Service role manages taxonomy options" ON public.product_taxonomy_options
   FOR ALL TO service_role USING (true) WITH CHECK (true);

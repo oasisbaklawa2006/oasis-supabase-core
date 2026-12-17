@@ -86,7 +86,6 @@ set local role authenticated;
 select is((select status from public.decide_carton_fitment_v1((select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 2), true)), 'active', 'admin approves v2');
 reset role;
 select is((select carton_fitment_id from public.products where sku = 'PB-SELL'), (select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 2), 'approval moves pinned SKUs to the new version');
-  and (select carton_fitment_id from public.products where sku = 'PB-SELL') = (select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 2), 'approval moves pinned SKUs to the new version');
 
 -- gross carton weight: 10 * 1.2 + 0.7 = 12.7
 reset role;
