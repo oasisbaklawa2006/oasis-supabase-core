@@ -1,6 +1,6 @@
 -- Contract coverage for 20261217150000_product_builder_contract_v1.
 begin;
-select plan(27);
+select plan(28);
 
 -- fixtures (service role, triggers relaxed only for seeding)
 select set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
@@ -12,10 +12,18 @@ insert into auth.users(id, email) values
 on conflict (id) do nothing;
 insert into public.users(id, role, name, is_active) values
   ('b3300000-0000-4000-8000-000000000001', 'admin', 'PB Admin', true),
-  ('b3300000-0000-4000-8000-000000000002', 'product_manager', 'PB Author', true),
+  ('b3300000-0000-4000-8000-000000000002', 'catalogue_contributor', 'PB Author', true),
   ('b3300000-0000-4000-8000-000000000003', 'staff', 'PB Staff', true)
 on conflict (id) do update set role = excluded.role, is_active = excluded.is_active;
-insert into public.product_master_authors(user_id, basis, approved_by) values ('b3300000-0000-4000-8000-000000000002', 'pgtap', 'pgtap') on conflict do nothing;
+insert into public.permissions (id, permission_key, module_name, permission_name)
+values ('b3300000-0000-0000-0000-000000000201', 'catalogue.products.submit', 'catalogue', 'Submit product drafts')
+on conflict (permission_key) do nothing;
+insert into public.roles (id, role_key, role_name, is_active)
+values ('b3300000-0000-0000-0000-000000000202', 'catalogue_contributor', 'Catalogue contributor', true)
+on conflict (role_key) do update set is_active = true;
+insert into public.role_permission_map (role_id, permission_id)
+select r.id, p.id from public.roles r join public.permissions p on p.permission_key = 'catalogue.products.submit'
+where r.role_key = 'catalogue_contributor' on conflict (role_id, permission_id) do nothing;
 insert into public.products (id, name, category, sku, hsn_code, gst_rate, production_department, is_active, visible_in_catalog, is_catalogue_ready, packs_per_master_carton) values
   ('b3300000-0000-4000-8000-0000000000a1', 'PB Sellable', 'sweets', 'PB-SELL', '2106', 5, 'fusion_sweets', true, true, true, 10),
   ('b3300000-0000-4000-8000-0000000000a2', 'PB Internal', 'sweets', 'PB-INT', '2106', 5, 'fusion_sweets', true, true, true, 10),
@@ -75,7 +83,9 @@ select is((select status from public.propose_carton_fitment_v1('FIT-1', 'Fit 1 l
 reset role;
 select is((select carton_fitment_id from public.products where sku = 'PB-SELL'), (select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 1), 'SKU stays on the old version until approval');
 set local role authenticated;
-select ok((select status from public.decide_carton_fitment_v1((select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 2), true)) = 'active'
+select is((select status from public.decide_carton_fitment_v1((select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 2), true)), 'active', 'admin approves v2');
+reset role;
+select is((select carton_fitment_id from public.products where sku = 'PB-SELL'), (select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 2), 'approval moves pinned SKUs to the new version');
   and (select carton_fitment_id from public.products where sku = 'PB-SELL') = (select id from public.carton_fitments where fitment_code = 'FIT-1' and version = 2), 'approval moves pinned SKUs to the new version');
 
 -- gross carton weight: 10 * 1.2 + 0.7 = 12.7

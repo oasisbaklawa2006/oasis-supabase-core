@@ -242,7 +242,7 @@ DECLARE
   v_row public.product_taxonomy_options;
   v_admin boolean;
 BEGIN
-  IF auth.uid() IS NULL OR public.account_is_deactivated_v1() OR NOT public.can_write_product_master() THEN
+  IF auth.uid() IS NULL OR public.account_is_deactivated_v1() OR NOT (public.has_catalogue_permission('catalogue.products.submit') OR public.is_product_builder_admin_v1()) THEN
     RAISE EXCEPTION 'TAXONOMY_WRITE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   v_admin := public.is_product_builder_admin_v1();
@@ -365,7 +365,7 @@ DECLARE
   v_row public.carton_fitments;
   v_code text := btrim(p_fitment_code);
 BEGIN
-  IF auth.uid() IS NULL OR public.account_is_deactivated_v1() OR NOT public.can_write_product_master() THEN
+  IF auth.uid() IS NULL OR public.account_is_deactivated_v1() OR NOT (public.has_catalogue_permission('catalogue.products.submit') OR public.is_product_builder_admin_v1()) THEN
     RAISE EXCEPTION 'FITMENT_WRITE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF NOT EXISTS (
