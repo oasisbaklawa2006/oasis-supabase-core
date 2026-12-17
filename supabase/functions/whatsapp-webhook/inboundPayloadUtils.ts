@@ -15,7 +15,9 @@ export function payloadContainsInboundMessages(payload: unknown): boolean {
   });
 }
 
-function copyTopLevelFields(root: Record<string, unknown>): Record<string, unknown> {
+function copyTopLevelFields(
+  root: Record<string, unknown>,
+): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(root)) {
     if (key !== "entry") copy[key] = value;
@@ -43,7 +45,11 @@ export function enumerateInboundPayloads(payload: unknown): unknown[] {
       const value = change.value as Record<string, unknown> | undefined;
       const messages = value?.messages;
       if (!Array.isArray(messages) || messages.length === 0) continue;
-      for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+      for (
+        let messageIndex = 0;
+        messageIndex < messages.length;
+        messageIndex++
+      ) {
         const message = messages[messageIndex] as Record<string, unknown>;
         const isolatedValue: Record<string, unknown> = {};
         if (value) {
@@ -55,8 +61,8 @@ export function enumerateInboundPayloads(payload: unknown): unknown[] {
         isolatedValue.messages = [message];
         const sender = typeof message.from === "string" ? message.from : null;
         if (Array.isArray(value?.contacts)) {
-          const contacts = (value.contacts as Record<string, unknown>[]).filter((contact) =>
-            sender && contact.wa_id === sender
+          const contacts = (value.contacts as Record<string, unknown>[]).filter(
+            (contact) => sender && contact.wa_id === sender,
           );
           // Never inherit the first contact's profile for a different message sender.
           isolatedValue.contacts = contacts;
@@ -92,6 +98,11 @@ function firstText(...values: unknown[]): string {
   return "";
 }
 
+function firstMedia(...values: unknown[]): Record<string, unknown> {
+  return values.map(asObject).find((value) => Object.keys(value).length > 0) ??
+    {};
+}
+
 export function extractPayloadFields(payload: unknown) {
   const root = asObject(payload);
   const data = asObject(root.data);
@@ -100,11 +111,14 @@ export function extractPayloadFields(payload: unknown) {
     Array.isArray(entry.changes) ? entry.changes[0] : null,
   );
   const meta = asObject(change.value);
-  const envelope = asObject(root.payload ?? data.payload);
+  const envelopes = [asObject(root.payload), asObject(data.payload)];
   const container =
-    envelope.message || envelope.mobile || envelope.from || envelope.sender
-      ? envelope
-      : data;
+    envelopes.find(({ message }) =>
+      firstText(message) !== "" || Object.keys(asObject(message)).length > 0
+    ) ??
+      envelopes.find(({ mobile, from, sender }) =>
+        firstText(mobile, from, sender) !== ""
+      ) ?? data;
   const rawMessage = Array.isArray(meta.messages)
     ? meta.messages[0]
     : container.message ?? root.message;
@@ -113,21 +127,35 @@ export function extractPayloadFields(payload: unknown) {
     (Array.isArray(meta.contacts) ? meta.contacts[0] : null) ??
       container.contact ?? root.contact,
   );
-  const mediaTypes = ["audio", "image", "document", "video"];
   const explicitType = firstText(
     message.type,
     root.messageType,
     container.type,
     root.type,
   ).toLowerCase();
-  const typedMedia = mediaTypes.map((type) => ({
-    type,
-    value: asObject(message[type] ?? container[type] ?? root[type]),
-  })).filter(({ value }) => Object.keys(value).length > 0);
+  const typedMedia = [
+    {
+      type: "audio",
+      value: firstMedia(message.audio, container.audio, root.audio),
+    },
+    {
+      type: "image",
+      value: firstMedia(message.image, container.image, root.image),
+    },
+    {
+      type: "document",
+      value: firstMedia(message.document, container.document, root.document),
+    },
+    {
+      type: "video",
+      value: firstMedia(message.video, container.video, root.video),
+    },
+  ].filter(({ value }) => Object.keys(value).length > 0);
   const selected = typedMedia.find(({ type }) => type === explicitType) ??
-    typedMedia[0];
-  const genericMedia = asObject(message.media ?? container.media ?? root.media);
-  const media = selected?.value ?? genericMedia;
+    typedMedia.at(0);
+  const media = selected
+    ? selected.value
+    : firstMedia(message.media, container.media, root.media);
   const mediaUrl = firstText(
     media.url,
     media.link,
@@ -143,8 +171,9 @@ export function extractPayloadFields(payload: unknown) {
     root.media_mime_type,
     container.media_mime_type,
   );
-  const inferredType = selected?.type ??
-    (mediaMime.startsWith("audio/")
+  const inferredType = selected
+    ? selected.type
+    : (mediaMime.startsWith("audio/")
       ? "audio"
       : mediaMime === "application/pdf"
       ? "document"

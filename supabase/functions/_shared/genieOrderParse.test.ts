@@ -719,6 +719,7 @@ Deno.test("Genie retains missing quantities and unclear lines alongside valid li
     lines: [
       { productName: "Baklawa", quantity: 2, uom: "box" },
       { productName: "Pistachio rolls", uom: "box" },
+      { productName: "Baklawa", quantity: 12 },
     ],
     unresolvedLines: [{
       sourceText: "unclear audio",
@@ -726,10 +727,12 @@ Deno.test("Genie retains missing quantities and unclear lines alongside valid li
     }],
   });
   if (
-    result.lines.length !== 1 || result.unresolvedLines.length !== 2 ||
-    result.unresolvedLines[0].sourceText !== "Pistachio rolls" ||
+    result.lines.length !== 1 || result.unresolvedLines.length !== 3 ||
+    result.unresolvedLines[0].sourceText !== "Pistachio rolls box" ||
     result.unresolvedLines[0].reason !== "missing_quantity" ||
-    result.unresolvedLines[1].reason !== "unclear_product"
+    result.unresolvedLines[1].sourceText !== "Baklawa 12" ||
+    result.unresolvedLines[1].reason !== "missing_uom" ||
+    result.unresolvedLines[2].reason !== "unclear_product"
   ) {
     throw new Error("missing clarification evidence");
   }
