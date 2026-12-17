@@ -69,8 +69,11 @@ export function genieParserTargetAllowsBuyer(
   }
 }
 
-const MAX_TEXT = 12000;
-const MAX_FILE_BASE64 = 14 * 1024 * 1024;
+// Trimmed JavaScript string lengths (UTF-16 code units). Base64 whitespace
+// counts toward the limit before normalization. The decoded maximum is in bytes.
+export const GENIE_MAX_TEXT_CHARS = 12_000;
+export const GENIE_MAX_FILE_BASE64_CHARS = 14 * 1024 * 1024;
+export const GENIE_MAX_FILE_BYTES = GENIE_MAX_FILE_BASE64_CHARS / 4 * 3;
 
 const IMAGE_MIME_TYPES = new Set([
   "image/png",
@@ -376,12 +379,12 @@ export function parseGenieOrderRequest(value: unknown): GenieOrderParseRequest {
     throw new Error("invalid mode");
   }
   const locale = cleanText(input.locale, 24) ?? "en-IN";
-  const text = cleanText(input.text, MAX_TEXT);
+  const text = cleanText(input.text, GENIE_MAX_TEXT_CHARS);
   const rawMimeType = cleanText(input.mime_type ?? input.mimeType, 120);
   const fileName = cleanText(input.file_name ?? input.fileName, 180);
   const rawContentBase64 = cleanText(
     input.content_base64 ?? input.contentBase64,
-    MAX_FILE_BASE64,
+    GENIE_MAX_FILE_BASE64_CHARS,
   );
 
   if (mode === "text" && !text) throw new Error("text is required");
@@ -423,6 +426,27 @@ export const genieOrderJsonSchema = {
   type: "object",
   additionalProperties: false,
   properties: {
+    unresolvedLines: {
+      type: "array",
+      maxItems: 50,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          sourceText: { type: "string", minLength: 1, maxLength: 500 },
+          reason: {
+            type: "string",
+            enum: [
+              "missing_quantity",
+              "unclear_product",
+              "missing_uom",
+              "unclear_line",
+            ],
+          },
+        },
+        required: ["sourceText", "reason"],
+      },
+    },
     lines: {
       type: "array",
       maxItems: 50,
@@ -438,7 +462,7 @@ export const genieOrderJsonSchema = {
       },
     },
   },
-  required: ["lines"],
+  required: ["lines", "unresolvedLines"],
 } as const;
 
 export function extractResponsesText(value: unknown): string {
@@ -491,18 +515,84 @@ export function validateGenieOrderLines(value: unknown): GenieOrderLine[] {
   });
 }
 
+export type GenieUnresolvedReason =
+  | "missing_quantity"
+  | "unclear_product"
+  | "missing_uom"
+  | "unclear_line";
+
+export type GenieUnresolvedLine = {
+  sourceText: string;
+  reason: GenieUnresolvedReason;
+};
+
+export function validateGenieOrderResult(value: unknown): {
+  lines: GenieOrderLine[];
+  unresolvedLines: GenieUnresolvedLine[];
+} {
+  const record = value as { lines?: unknown; unresolvedLines?: unknown } | null;
+  const unresolved = record?.unresolvedLines ?? [];
+  if (
+    !Array.isArray(record?.lines) || !Array.isArray(unresolved) ||
+    record.lines.length + unresolved.length > 50
+  ) {
+    throw new Error("invalid model output or too many order lines");
+  }
+  const lines: GenieOrderLine[] = [];
+  const unresolvedLines: GenieUnresolvedLine[] = [];
+  for (const raw of record.lines) {
+    try {
+      lines.push(...validateGenieOrderLines({ lines: [raw] }));
+    } catch {
+      const candidate = raw as Partial<GenieOrderLine> | null;
+      const name = typeof candidate?.productName === "string"
+        ? candidate.productName.trim().slice(0, 180)
+        : "";
+      let reason: GenieUnresolvedReason = "unclear_line";
+      if (!name) reason = "unclear_product";
+      else if (
+        typeof candidate?.quantity !== "number" ||
+        !Number.isFinite(candidate.quantity) ||
+        candidate.quantity <= 0 || candidate.quantity > 1_000_000
+      ) reason = "missing_quantity";
+      else if (typeof candidate.uom !== "string" || !candidate.uom.trim()) {
+        reason = "missing_uom";
+      }
+      unresolvedLines.push({
+        sourceText: name || "[Unclear order line]",
+        reason,
+      });
+    }
+  }
+  for (const raw of unresolved) {
+    const item = raw as Partial<GenieUnresolvedLine> | null;
+    const sourceText = typeof item?.sourceText === "string"
+      ? item.sourceText.trim().slice(0, 500)
+      : "";
+    const reason = item?.reason;
+    unresolvedLines.push({
+      sourceText: sourceText || "[Unclear order line]",
+      reason: reason === "missing_quantity" || reason === "unclear_product" ||
+          reason === "missing_uom"
+        ? reason
+        : "unclear_line",
+    });
+  }
+  return { lines, unresolvedLines };
+}
+
 export function buildGenieTextPrompt(
   input: { text: string; locale: string; mode?: GenieParseMode },
 ): string {
   return [
     "Extract only explicit purchasable order lines from the customer request below.",
     "Never invent a product, SKU, quantity, pack count, unit, price, or substitution.",
-    "If a requested line has no explicit positive quantity, omit it so the app can ask for clarification.",
+    "If a requested line has no explicit positive quantity, put it in unresolvedLines with reason missing_quantity.",
     "Preserve the customer wording for productName; downstream governed catalogue resolution will decide the canonical product.",
     ...(input.mode === "audio"
       ? [
         "Listen to the attached audio and transcribe each product name exactly as spoken, including every word in a multi-word name.",
-        "Do not guess unclear words, replace them with similar-sounding words, or correct the name to a familiar product. If any word in the product name is unclear, omit the line for clarification.",
+        "Do not guess unclear words, replace them with similar-sounding words, or correct the name to a familiar product. If any word in the product name is unclear, put the line in unresolvedLines with reason unclear_product.",
       ]
       : []),
     `Locale hint: ${input.locale}`,

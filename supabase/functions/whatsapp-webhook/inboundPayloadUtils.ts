@@ -77,3 +77,144 @@ export function enumerateInboundPayloads(payload: unknown): unknown[] {
   }
   return singles.length > 0 ? singles : [payload];
 }
+
+function asObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    const text = typeof value === "string" ? value : asObject(value).body;
+    if (typeof text === "string" && text.trim()) return text.trim();
+  }
+  return "";
+}
+
+export function extractPayloadFields(payload: unknown) {
+  const root = asObject(payload);
+  const data = asObject(root.data);
+  const entry = asObject(Array.isArray(root.entry) ? root.entry[0] : null);
+  const change = asObject(
+    Array.isArray(entry.changes) ? entry.changes[0] : null,
+  );
+  const meta = asObject(change.value);
+  const envelope = asObject(root.payload ?? data.payload);
+  const container =
+    envelope.message || envelope.mobile || envelope.from || envelope.sender
+      ? envelope
+      : data;
+  const rawMessage = Array.isArray(meta.messages)
+    ? meta.messages[0]
+    : container.message ?? root.message;
+  const message = asObject(rawMessage);
+  const contact = asObject(
+    (Array.isArray(meta.contacts) ? meta.contacts[0] : null) ??
+      container.contact ?? root.contact,
+  );
+  const mediaTypes = ["audio", "image", "document", "video"];
+  const explicitType = firstText(
+    message.type,
+    root.messageType,
+    container.type,
+    root.type,
+  ).toLowerCase();
+  const typedMedia = mediaTypes.map((type) => ({
+    type,
+    value: asObject(message[type] ?? container[type] ?? root[type]),
+  })).filter(({ value }) => Object.keys(value).length > 0);
+  const selected = typedMedia.find(({ type }) => type === explicitType) ??
+    typedMedia[0];
+  const genericMedia = asObject(message.media ?? container.media ?? root.media);
+  const media = selected?.value ?? genericMedia;
+  const mediaUrl = firstText(
+    media.url,
+    media.link,
+    media.media_url,
+    root.mediaUrl,
+    root.media_url,
+    container.media_url,
+  ) || null;
+  const mediaMime = firstText(
+    media.mime_type,
+    media.mimeType,
+    root.mediaMimeType,
+    root.media_mime_type,
+    container.media_mime_type,
+  );
+  const inferredType = selected?.type ??
+    (mediaMime.startsWith("audio/")
+      ? "audio"
+      : mediaMime === "application/pdf"
+      ? "document"
+      : "image");
+  const hasMedia = Boolean(mediaUrl || firstText(media.id));
+  const attachments = message.attachments ?? container.attachments ??
+    root.attachments;
+  const mediaCount = Math.max(
+    typedMedia.length,
+    Array.isArray(attachments) ? attachments.length : 0,
+    Number(hasMedia),
+  );
+  const messageType = explicitType || (hasMedia ? inferredType : "text");
+  const timestamp = message.timestamp ?? container.timestamp ?? root.timestamp;
+  return {
+    senderPhone: firstText(
+      message.from,
+      container.mobile,
+      container.from,
+      container.sender,
+      root.from,
+      root.sender,
+      root.mobile,
+      contact.wa_id,
+      root.waId,
+    ),
+    messageBody: firstText(
+      message.text,
+      message.body,
+      message.caption,
+      media.caption,
+      container.text,
+      container.body,
+      root.text,
+      root.body,
+      rawMessage,
+    ),
+    messageType,
+    mediaUrl,
+    mediaMime: mediaMime ||
+      (messageType === "audio" ? "audio/ogg" : "image/jpeg"),
+    mediaCount,
+    hasMedia,
+    messageId: firstText(
+      container._id,
+      container.id,
+      container.message_id,
+      message.id,
+      root.messageId,
+      root.id,
+      root.message_id,
+    ) || null,
+    profileName: firstText(
+      asObject(contact.profile).name,
+      container.sender_name,
+      container.name,
+      root.pushName,
+      root.profileName,
+      contact.name,
+      root.sender_name,
+    ) || null,
+    timestampSec: typeof timestamp === "number" || typeof timestamp === "string"
+      ? timestamp
+      : null,
+    conversationKey: firstText(
+      asObject(message.context).id,
+      asObject(container.context).id,
+      asObject(root.context).id,
+      container.reply_to_message_id,
+      root.reply_to_message_id,
+    ) || null,
+  };
+}
