@@ -1,6 +1,6 @@
 -- Contract coverage for 20261217150000_product_builder_contract_v1.
 begin;
-select plan(33);
+select plan(34);
 
 -- fixtures (service role, triggers relaxed only for seeding)
 select set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
@@ -112,6 +112,20 @@ reset role;
 update public.product_media set audience = 'internal_only' where file_url = 'https://x.invalid/raw.jpg';
 update public.product_media set status = 'approved' where file_url = 'https://x.invalid/raw.jpg';
 select is((select audience from public.product_media where file_url = 'https://x.invalid/raw.jpg'), 'consumer_catalogue', 'legacy status-only approval publishes non-sensitive media');
+
+-- unknown component GST must never be hidden behind a partial max
+reset role;
+set local session_replication_role = replica;
+insert into public.products (id, name, category, sku, production_department, is_active, visible_in_catalog, is_catalogue_ready)
+values ('b3300000-0000-4000-8000-0000000000a5', 'PB No GST', 'decor', 'PB-NOGST', 'fusion_sweets', true, false, false)
+on conflict (id) do nothing;
+set local session_replication_role = origin;
+update public.products set gst_rate = null, gst_percentage = null where sku = 'PB-NOGST';
+insert into public.product_bom(product_id, component_product_id, component_name, quantity_per_unit)
+values ('b3300000-0000-4000-8000-0000000000a3', 'b3300000-0000-4000-8000-0000000000a5', 'PB No GST', 1);
+set local role authenticated;
+select ok((select gst_rate is null and warning = 'INCOMPLETE_COMPONENT_GST_RATE' from public.hamper_billing_summary_v1('b3300000-0000-4000-8000-0000000000a3')), 'combined mode with an unknown component rate returns NULL rate and INCOMPLETE_COMPONENT_GST_RATE');
+reset role;
 
 select * from finish();
 rollback;

@@ -679,15 +679,6 @@ BEGIN
     RAISE EXCEPTION 'HAMPER_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
 
-  IF v_mode = 'combined_single_line' AND EXISTS (
-    SELECT 1 FROM public.product_bom b
-    JOIN public.products c ON c.id = b.component_product_id
-    WHERE b.product_id = p_hamper_product_id
-      AND coalesce(b.tax_gst_rate_override, CASE WHEN b.is_primary_food_pack THEN 5::numeric END, c.gst_rate, c.gst_percentage) IS NULL
-  ) THEN
-    RAISE EXCEPTION 'HAMPER_COMPONENT_GST_UNKNOWN' USING ERRCODE = '22023';
-  END IF;
-
   RETURN QUERY
   WITH comp AS (
     SELECT
@@ -705,9 +696,15 @@ BEGIN
   FROM (SELECT rate, hsn, count(*) AS n FROM comp GROUP BY rate, hsn) g
   WHERE v_mode = 'itemized_by_gst'
   UNION ALL
-  SELECT v_mode, (SELECT max(rate) FROM comp), NULL::text, (SELECT count(*)::integer FROM comp),
-         'COMBINED_SINGLE_LINE_APPLIES_HIGHEST_GST'
-  WHERE v_mode = 'combined_single_line'
+  SELECT v_mode,
+         CASE WHEN count(*) = 0 OR count(*) FILTER (WHERE rate IS NULL) > 0 THEN NULL ELSE max(rate) END,
+         NULL::text,
+         count(*)::integer,
+         CASE WHEN count(*) = 0 OR count(*) FILTER (WHERE rate IS NULL) > 0
+              THEN 'INCOMPLETE_COMPONENT_GST_RATE'
+              ELSE 'COMBINED_SINGLE_LINE_APPLIES_HIGHEST_GST' END
+  FROM comp
+  HAVING v_mode = 'combined_single_line'
   ORDER BY 2 NULLS LAST, 3 NULLS LAST;
 END;
 $$;
