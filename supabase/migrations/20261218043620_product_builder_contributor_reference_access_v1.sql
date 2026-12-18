@@ -24,9 +24,10 @@ CREATE POLICY "Contributors read active fitments" ON public.carton_fitments
   FOR SELECT TO authenticated
   USING (status = 'active' AND (SELECT public.can_read_product_builder_reference_v1()));
 
-CREATE POLICY "Contributors read internal SKUs" ON public.products
-  FOR SELECT TO authenticated
-  USING (usage_scope = 'internal_only' AND (SELECT public.can_read_product_builder_reference_v1()));
+-- Preserve the existing policy name used by the Product Master contract.
+ALTER POLICY "Internal staff read products" ON public.products
+  USING (public.is_internal_staff(auth.uid()) OR
+    (usage_scope = 'internal_only' AND (SELECT public.can_read_product_builder_reference_v1())));
 
 -- The Studio dropdown calls this RPC rather than querying the table directly.
 CREATE OR REPLACE FUNCTION public.product_taxonomy_active_options_v1(p_kind text DEFAULT NULL)
