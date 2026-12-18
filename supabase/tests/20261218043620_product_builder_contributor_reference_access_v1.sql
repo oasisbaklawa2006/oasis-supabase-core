@@ -70,7 +70,7 @@ SELECT ok(NOT public.can_read_product_builder_reference_v1(),'unprivileged accou
 SELECT is((SELECT count(*)::int FROM public.products WHERE sku='PB-RLS-INT'),0,'unprivileged account cannot read internal SKU');
 RESET ROLE;
 SET LOCAL ROLE anon;
-SELECT is((SELECT count(*)::int FROM public.products WHERE sku='PB-RLS-INT'),0,'anonymous cannot read internal SKU');
+SELECT ok(NOT has_table_privilege('anon','public.products','SELECT'),'anonymous has no direct product table read');
 RESET ROLE;
 SELECT * FROM finish();
 ROLLBACK;
