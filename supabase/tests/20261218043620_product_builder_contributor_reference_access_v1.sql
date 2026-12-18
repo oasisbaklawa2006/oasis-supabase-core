@@ -1,3 +1,4 @@
+-- Contract for migration 20261218043620_product_builder_contributor_reference_access_v1.sql
 BEGIN;
 SELECT plan(17);
 
