@@ -1,3 +1,4 @@
+-- Contract test for 20261219193000_p1_users_companies_rls_containment_port.sql (20261219193000)
 -- Verification suite for:
 --   supabase/migrations/20260721150000_p1_users_companies_rls_containment.sql
 --   supabase/migrations/20260721160000_p1_users_self_insert_authority_pin.sql
