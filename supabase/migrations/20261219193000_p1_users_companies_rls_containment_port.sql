@@ -59,6 +59,8 @@ GRANT EXECUTE ON FUNCTION public.users_self_update_authority_unchanged(
   text, uuid, boolean, boolean, numeric, text, timestamptz
 ) TO authenticated;
 
+-- Remove the older permissive self-update policy before installing the pinned check.
+DROP POLICY IF EXISTS "Users update self or admins update all" ON public.users;
 DROP POLICY IF EXISTS "users_self_update_no_authority_change" ON public.users;
 CREATE POLICY "users_self_update_no_authority_change"
   ON public.users

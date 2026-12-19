@@ -4,6 +4,20 @@
 BEGIN;
 SELECT plan(27);
 
+-- Allows a DELETE rejected by table privileges or filtered by RLS, but never
+-- treats an unrelated exception as a successful security check.
+CREATE FUNCTION pg_temp.delete_blocked(statement text) RETURNS boolean
+LANGUAGE plpgsql SECURITY INVOKER AS $
+DECLARE affected bigint;
+BEGIN
+  EXECUTE statement;
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  RETURN affected = 0;
+EXCEPTION WHEN insufficient_privilege THEN
+  RETURN true;
+END;
+$;
+
 -- Suppress application triggers only while installing synthetic fixtures.
 SET LOCAL session_replication_role = replica;
 INSERT INTO auth.users (id, email) VALUES
@@ -33,7 +47,7 @@ JOIN public.roles r ON upper(r.role_key) = v.role_key
 ON CONFLICT (user_id, role_id) DO NOTHING;
 SET LOCAL session_replication_role = origin;
 
-SELECT ok(NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname='public' AND ((tablename='users' AND policyname IN ('OASIS_ADMIN_FULL_CONTROL','Admins can update users')) OR (tablename='companies' AND policyname='OASIS_AUTH_INSERT_BYPASS'))), 'vulnerable policies removed');
+SELECT ok(NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname='public' AND ((tablename='users' AND policyname IN ('OASIS_ADMIN_FULL_CONTROL','Admins can update users','Users update self or admins update all')) OR (tablename='companies' AND policyname='OASIS_AUTH_INSERT_BYPASS'))), 'vulnerable policies removed');
 SELECT ok(NOT has_function_privilege('anon','public.users_self_update_authority_unchanged(text,uuid,boolean,boolean,numeric,text,timestamptz)','EXECUTE'), 'anonymous cannot execute helper');
 SELECT ok(has_function_privilege('authenticated','public.users_self_update_authority_unchanged(text,uuid,boolean,boolean,numeric,text,timestamptz)','EXECUTE'), 'authenticated can execute helper');
 SELECT ok(to_regprocedure('public.users_self_update_authority_unchanged(uuid,text,uuid,boolean,boolean,numeric,text,timestamptz)') IS NULL, 'old target-id overload removed');
@@ -42,6 +56,11 @@ SELECT set_config('request.jwt.claim.sub', 'b7320000-0000-4000-8000-000000000001
 SELECT set_config('request.jwt.claims', '{"sub":"b7320000-0000-4000-8000-000000000001","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
 WITH changed AS (UPDATE public.users SET is_active=false WHERE id='b7320000-0000-4000-8000-000000000002' RETURNING 1) SELECT is(count(*)::int, 0, 'N1 cannot update another user') FROM changed;
+-- Test the policy independently of the pre-existing privilege trigger.
+-- The DDL and all fixtures are rolled back with this test transaction.
+RESET ROLE;
+ALTER TABLE public.users DISABLE TRIGGER trg_protect_user_privilege_fields;
+SET LOCAL ROLE authenticated;
 SELECT throws_ok($q$UPDATE public.users SET role='SUPER_ADMIN' WHERE id='b7320000-0000-4000-8000-000000000001'$q$, '42501', NULL, 'N2 rejects authority change');
 SELECT throws_ok($q$UPDATE public.users SET company_id=gen_random_uuid() WHERE id='b7320000-0000-4000-8000-000000000001'$q$, '42501', NULL, 'N3a rejects authority change');
 SELECT throws_ok($q$UPDATE public.users SET is_active=NOT is_active WHERE id='b7320000-0000-4000-8000-000000000001'$q$, '42501', NULL, 'N3b rejects authority change');
@@ -49,7 +68,10 @@ SELECT throws_ok($q$UPDATE public.users SET is_sales_executive=(is_sales_executi
 SELECT throws_ok($q$UPDATE public.users SET commission_rate_percentage=CASE WHEN commission_rate_percentage=99 THEN 98 ELSE 99 END WHERE id='b7320000-0000-4000-8000-000000000001'$q$, '42501', NULL, 'N3d rejects authority change');
 SELECT throws_ok($q$UPDATE public.users SET invite_status=CASE WHEN invite_status='accepted' THEN 'active' ELSE 'accepted' END WHERE id='b7320000-0000-4000-8000-000000000001'$q$, '42501', NULL, 'N3e rejects authority change');
 SELECT throws_ok($q$UPDATE public.users SET deleted_at=now() WHERE id='b7320000-0000-4000-8000-000000000001'$q$, '42501', NULL, 'N3f rejects authority change');
-WITH changed AS (DELETE FROM public.users WHERE id='b7320000-0000-4000-8000-000000000001' RETURNING 1) SELECT is(count(*)::int, 0, 'N4 cannot delete own user') FROM changed;
+SELECT ok(pg_temp.delete_blocked($q$DELETE FROM public.users WHERE id='b7320000-0000-4000-8000-000000000001'$q$), 'N4 cannot delete own user');
+RESET ROLE;
+ALTER TABLE public.users ENABLE TRIGGER trg_protect_user_privilege_fields;
+SET LOCAL ROLE authenticated;
 SELECT throws_ok($q$INSERT INTO public.companies(name) VALUES ('P1 forbidden buyer')$q$, '42501', NULL, 'N5 buyer cannot create company');
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'b7320000-0000-4000-8000-000000000006', true);
