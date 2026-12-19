@@ -42,12 +42,17 @@ select is(
   'no critical master table retains unrestricted authenticated ALL access'
 );
 
-select is(
-  (select count(*)::integer from pg_policies where schemaname='public' and tablename='users' and policyname in (
-    'Users read self or admins read all','Users update self or admins update all','Admins insert users','Admins delete users'
-  )),
-  4,
-  'users has four scoped policies'
+select ok(
+  exists (select 1 from pg_policies where schemaname='public' and tablename='users'
+    and policyname='Users read self or admins read all' and cmd='SELECT')
+  and exists (select 1 from pg_policies where schemaname='public' and tablename='users'
+    and policyname='users_self_update_no_authority_change' and cmd='UPDATE'
+    and with_check ilike '%users_self_update_authority_unchanged%')
+  and exists (select 1 from pg_policies where schemaname='public' and tablename='users'
+    and policyname='users_admin_full_management' and cmd='ALL')
+  and not exists (select 1 from pg_policies where schemaname='public' and tablename='users'
+    and policyname='Users update self or admins update all'),
+  'users has scoped read, pinned self-update and admin policies without the legacy update bypass'
 );
 
 select is(
