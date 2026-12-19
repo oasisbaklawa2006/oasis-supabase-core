@@ -7,7 +7,7 @@ SELECT plan(27);
 -- Allows a DELETE rejected by table privileges or filtered by RLS, but never
 -- treats an unrelated exception as a successful security check.
 CREATE FUNCTION pg_temp.delete_blocked(statement text) RETURNS boolean
-LANGUAGE plpgsql SECURITY INVOKER AS $
+LANGUAGE plpgsql SECURITY INVOKER AS $$
 DECLARE affected bigint;
 BEGIN
   EXECUTE statement;
@@ -16,7 +16,7 @@ BEGIN
 EXCEPTION WHEN insufficient_privilege THEN
   RETURN true;
 END;
-$;
+$$;
 
 -- Suppress application triggers only while installing synthetic fixtures.
 SET LOCAL session_replication_role = replica;

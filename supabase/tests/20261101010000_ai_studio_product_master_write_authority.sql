@@ -122,7 +122,7 @@ SELECT is(
   (SELECT count(*)::integer FROM pg_policies
    WHERE schemaname = 'public'
      AND (COALESCE(qual, '') || COALESCE(with_check, '')) LIKE '%is_admin(%'),
-  14, 'A20 remaining policies on global is_admin() = 22 production policies minus eight migrated');
+  13, 'A20 remaining global is_admin() policies after product-master and P1 user-policy migrations');
 
 SELECT ok((SELECT relrowsecurity FROM pg_class WHERE oid = 'public.product_master_authors'::regclass),
   'A21 author allowlist has RLS enabled');
@@ -407,7 +407,7 @@ SELECT is(
   (SELECT count(*)::integer FROM pg_policies
    WHERE schemaname = 'public'
      AND (COALESCE(qual, '') || COALESCE(with_check, '')) LIKE '%is_admin(%'),
-  22, 'E03 rollback restores the original 22 is_admin() policies');
+  21, 'E03 rollback restores product-master policies; P1 user-policy replacement remains in effect');
 SELECT is(
   (SELECT p || '/' || m || '/' || v FROM (
      SELECT (SELECT count(*) FROM public.products WHERE name LIKE 'c407-rb-%') p,
