@@ -17,6 +17,7 @@ EXCEPTION WHEN insufficient_privilege THEN
   RETURN true;
 END;
 $$;
+GRANT EXECUTE ON FUNCTION pg_temp.delete_blocked(text) TO authenticated;
 
 -- Suppress application triggers only while installing synthetic fixtures.
 SET LOCAL session_replication_role = replica;
