@@ -2,7 +2,7 @@
 -- Run with pg_prove in a disposable database. All fixtures are rolled back.
 \set ON_ERROR_STOP on
 BEGIN;
-SELECT plan(27);
+SELECT plan(28);
 
 -- Allows a DELETE rejected by table privileges or filtered by RLS, but never
 -- treats an unrelated exception as a successful security check.
@@ -19,6 +19,10 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION pg_temp.delete_blocked(text) TO authenticated;
 
+-- Replay's legacy tables lack the production client INSERT grants. Exercise RLS
+-- with those privileges in this rolled-back transaction only.
+GRANT INSERT ON public.users, public.companies TO authenticated;
+
 -- Suppress application triggers only while installing synthetic fixtures.
 SET LOCAL session_replication_role = replica;
 INSERT INTO auth.users (id, email) VALUES
@@ -33,9 +37,9 @@ INSERT INTO public.users
 VALUES
   ('b7320000-0000-4000-8000-000000000001', 'p1-buyer@test.invalid', 'P1 buyer', 'BUYER', true, false, 2.0, 'active'),
   ('b7320000-0000-4000-8000-000000000002', 'p1-victim@test.invalid', 'P1 victim', 'BUYER', true, false, 2.0, 'active'),
-  ('b7320000-0000-4000-8000-000000000004', 'p1-admin@test.invalid', 'P1 admin', 'ADMIN', true, false, 2.0, 'active'),
-  ('b7320000-0000-4000-8000-000000000005', 'p1-staff@test.invalid', 'P1 staff', 'FINANCE_HEAD', true, false, 2.0, 'active'),
-  ('b7320000-0000-4000-8000-000000000006', 'p1-sales@test.invalid', 'P1 sales', 'SALES_EXECUTIVE', true, false, 2.0, 'active');
+  ('b7320000-0000-4000-8000-000000000004', 'p1-admin@test.invalid', 'P1 admin', 'admin', true, false, 2.0, 'active'),
+  ('b7320000-0000-4000-8000-000000000005', 'p1-staff@test.invalid', 'P1 staff', 'finance_head', true, false, 2.0, 'active'),
+  ('b7320000-0000-4000-8000-000000000006', 'p1-sales@test.invalid', 'P1 sales', 'sales_executive', true, false, 2.0, 'active');
 -- Clean replay's get_user_role reads the canonical role map.
 INSERT INTO public.user_role_map (user_id, role_id)
 SELECT v.user_id::uuid, r.id
@@ -73,12 +77,12 @@ SELECT ok(pg_temp.delete_blocked($q$DELETE FROM public.users WHERE id='b7320000-
 RESET ROLE;
 ALTER TABLE public.users ENABLE TRIGGER trg_protect_user_privilege_fields;
 SET LOCAL ROLE authenticated;
-SELECT throws_ok($q$INSERT INTO public.companies(name) VALUES ('P1 forbidden buyer')$q$, '42501', NULL, 'N5 buyer cannot create company');
+SELECT throws_ok($q$INSERT INTO public.companies(business_name) VALUES ('P1 forbidden buyer')$q$, '42501', NULL, 'N5 buyer cannot create company');
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'b7320000-0000-4000-8000-000000000006', true);
 SELECT set_config('request.jwt.claims', '{"sub":"b7320000-0000-4000-8000-000000000006","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
-SELECT throws_ok($q$INSERT INTO public.companies(name) VALUES ('P1 forbidden sales')$q$, '42501', NULL, 'N6 sales cannot create company');
+SELECT throws_ok($q$INSERT INTO public.companies(business_name) VALUES ('P1 forbidden sales')$q$, '42501', NULL, 'N6 sales cannot create company');
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'b7320000-0000-4000-8000-000000000003', true);
 SELECT set_config('request.jwt.claims', '{"sub":"b7320000-0000-4000-8000-000000000003","role":"authenticated"}', true);
@@ -101,12 +105,19 @@ RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'b7320000-0000-4000-8000-000000000004', true);
 SELECT set_config('request.jwt.claims', '{"sub":"b7320000-0000-4000-8000-000000000004","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
-WITH changed AS (UPDATE public.users SET role='PENDING' WHERE id='b7320000-0000-4000-8000-000000000002' RETURNING 1) SELECT is(count(*)::int, 1, 'P3 admin manages another user') FROM changed;
+SELECT throws_ok($q$UPDATE public.users SET role='PENDING' WHERE id='b7320000-0000-4000-8000-000000000002'$q$,
+  'P0001', 'user profile update not permitted', 'P3 direct cross-user writes require governed authority');
+RESET ROLE;
+ALTER TABLE public.users DISABLE TRIGGER trg_protect_user_privilege_fields;
+SET LOCAL ROLE authenticated;
+WITH changed AS (UPDATE public.users SET role='PENDING' WHERE id='b7320000-0000-4000-8000-000000000002' RETURNING 1) SELECT is(count(*)::int, 1, 'P3 admin policy permits management with trigger isolated') FROM changed;
+RESET ROLE;
+ALTER TABLE public.users ENABLE TRIGGER trg_protect_user_privilege_fields;
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'b7320000-0000-4000-8000-000000000005', true);
 SELECT set_config('request.jwt.claims', '{"sub":"b7320000-0000-4000-8000-000000000005","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
-SELECT lives_ok($q$INSERT INTO public.companies(name) VALUES ('P1 authorized staff')$q$, 'P4 staff can create company');
+SELECT lives_ok($q$INSERT INTO public.companies(business_name) VALUES ('P1 authorized staff')$q$, 'P4 staff can create company');
 RESET ROLE;
 SELECT * FROM finish();
 ROLLBACK;
