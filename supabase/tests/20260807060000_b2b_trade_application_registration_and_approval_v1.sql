@@ -52,14 +52,16 @@ select ok(
   'unrestricted companies INSERT bypass (WITH CHECK true) is removed'
 );
 
-select is(
-  (
-    select count(*)::integer from pg_policies
+select ok(
+  exists (
+    select 1 from pg_policies
     where schemaname = 'public' and tablename = 'companies'
-      and cmd = 'INSERT'
+      and policyname = 'companies_staff_insert' and cmd = 'INSERT'
+      and with_check ilike '%is_internal_staff%'
+      and with_check ilike '%get_user_role%'
+      and with_check ilike '%SALES_EXECUTIVE%'
   ),
-  0,
-  'no INSERT policy remains on companies for self-serve callers — creation is RPC-only'
+  'companies INSERT is restricted to eligible internal staff'
 );
 
 select ok(

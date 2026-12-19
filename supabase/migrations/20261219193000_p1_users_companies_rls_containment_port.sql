@@ -53,7 +53,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.users_self_update_authority_unchanged(
   text, uuid, boolean, boolean, numeric, text, timestamptz
-) FROM PUBLIC;
+) FROM PUBLIC, anon;
 
 GRANT EXECUTE ON FUNCTION public.users_self_update_authority_unchanged(
   text, uuid, boolean, boolean, numeric, text, timestamptz
