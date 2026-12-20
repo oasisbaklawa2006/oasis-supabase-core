@@ -1,6 +1,6 @@
 -- Contract coverage for 20261220120000_published_products_audience_scope_projection_v1.
 begin;
-select plan(14);
+select plan(13);
 
 select has_function('public', 'published_products_v1', array[]::text[], 'published_products_v1 still exists');
 select ok(lower(pg_get_function_result('public.published_products_v1()'::regprocedure)) like '%hero_media_audience text%'
