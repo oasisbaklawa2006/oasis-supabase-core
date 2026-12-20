@@ -39,7 +39,9 @@ CREATE TABLE public.customer_document_artifacts (
   UNIQUE (bucket_id, object_path)
 );
 ALTER TABLE public.customer_document_artifacts ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.customer_document_artifacts FROM PUBLIC, anon, authenticated;
+-- Supabase default privileges grant service_role every right on new public tables; strip them so the
+-- table is append-only (SELECT, INSERT) for the writer.
+REVOKE ALL ON TABLE public.customer_document_artifacts FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT ON TABLE public.customer_document_artifacts TO service_role;
 CREATE POLICY "Service role writes document artifacts" ON public.customer_document_artifacts
   FOR ALL TO service_role USING (true) WITH CHECK (true);
@@ -184,17 +186,28 @@ GRANT EXECUTE ON FUNCTION public.customer_documents_v1() TO authenticated;
 COMMENT ON FUNCTION public.customer_documents_v1() IS
   'Buyer-company scoped document facts. Exposes immutable issued SO/PI/final-invoice identities and safe preparing/unavailable states, plus download_grant_url: the owner-scoped authenticated Storage route for an issued document PDF (NULL when none exists). Never exposes document_reference, raw bucket listings, audit metadata or predicted numbers.';
 
+-- Storage policy subqueries run with the caller's privileges, and clients have no grants on
+-- customer_document_artifacts, so the ownership test lives in a SECURITY DEFINER predicate.
+CREATE FUNCTION public.customer_document_object_readable_v1(p_bucket_id text, p_object_name text)
+RETURNS boolean
+LANGUAGE sql
+STABLE SECURITY DEFINER
+SET search_path TO 'pg_catalog', 'public'
+AS $$
+  SELECT p_bucket_id IN ('final-invoices', 'proforma-invoices')
+    AND EXISTS (
+      SELECT 1 FROM public.customer_document_artifacts a
+      WHERE a.bucket_id = p_bucket_id
+        AND a.object_path = p_object_name
+        AND a.company_id = public.customer_buyer_eligible_company_id()
+        AND public.customer_document_download_grant_url_v1(a.company_id, a.document_type, a.document_id) IS NOT NULL
+    );
+$$;
+REVOKE ALL ON FUNCTION public.customer_document_object_readable_v1(text, text) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.customer_document_object_readable_v1(text, text) TO authenticated;
+
 -- Owner-scoped read of the private document buckets: the caller's eligible buyer company must own an
 -- artifact row pointing at exactly this object, and the document must still be issued.
 CREATE POLICY "customer_document_read_owner_v1" ON storage.objects
   FOR SELECT TO authenticated
-  USING (
-    bucket_id IN ('final-invoices', 'proforma-invoices')
-    AND EXISTS (
-      SELECT 1 FROM public.customer_document_artifacts a
-      WHERE a.bucket_id = storage.objects.bucket_id
-        AND a.object_path = storage.objects.name
-        AND a.company_id = public.customer_buyer_eligible_company_id()
-        AND public.customer_document_download_grant_url_v1(a.company_id, a.document_type, a.document_id) IS NOT NULL
-    )
-  );
+  USING (public.customer_document_object_readable_v1(bucket_id, name));
