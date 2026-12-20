@@ -40,7 +40,7 @@ Production ledger evidence (when Phase A is accepted) expects **latest** `202612
 | `20261218050758` | `catalogue_contributor_media_submit_v1.sql` | Contributor media submit |
 | `20261219193000` | `p1_users_companies_rls_containment_port.sql` | Users/companies RLS (#732) |
 
-**Count:** 16 versions after `20261214074500`. Full canonical tree on `main` is **559** migration files (including post-`5237011` #732).
+**Count:** 16 versions after `20261214074500`. At commit `e261b34`, `supabase/migrations` holds **574** committed `*.sql` files (verify: `git ls-tree -r --name-only e261b34a25057989a9c7ba80c43c1e69f59388ca -- supabase/migrations | awk '/\.sql$/ { n++ } END { print n+0 }'`). The Indusfood Phase A recovery invariant uses **558** canonical candidates for the 525→544 apply bundle (`INDUSFOOD_2027_PRODUCTION_CUTOVER.md` §A) — not the same figure as the full migration tree on `main`.
 
 ### Staging apply-time check (no separate staging project)
 
