@@ -1,6 +1,6 @@
 -- Contract coverage for 20261220130000_customer_documents_download_grant_contract_v1.
 begin;
-select plan(17);
+select plan(16);
 
 select has_function('public', 'customer_documents_v1', array[]::text[], 'customer_documents_v1 exists');
 select ok(lower(pg_get_function_result('public.customer_documents_v1()'::regprocedure)) like '%availability_state text, download_grant_url text)', 'download_grant_url is appended after the existing ten columns');
