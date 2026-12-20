@@ -43,3 +43,60 @@ Stop the sequence; preserve freeze, failed run, original immutable pre-write int
 ## Closeout
 
 Archive all seven run URLs, release SHA, preflight/rollback IDs and digests, active versions, bundle hashes, source evidence, negative probes and post-cutover SQL/operational holds. Obtain separate final owner acceptance. Only then lift freeze; no auto-merge, OTA, finance/provider activation or Trace closure is implied.
+
+---
+
+## Stage 1 appendix — Apply-time check for migrations **after** `20261214074500`
+
+Use this checklist when preparing a **subsequent** protected database release once Phase A is accepted (ledger max `20261214074500`, count **544** per recovery certificate). It reconciles the post-ceiling train with [#525](https://github.com/oasisbaklawa2006/oasis-supabase-core/issues/525) **release-collision** rules (open PRs blocking only when touching migrations ≤ release ceiling).
+
+**Authoritative train table and issue mapping:** `docs/runbooks/STAGE_1_CORE_RECONCILIATION.md` §05a.
+
+### Preconditions
+
+1. Phase A recovery certificate accepted; no pending append-only versions through `20261214074500` on production.
+2. Release SHA frozen on Core `main`; `scripts/check-no-open-migration-prs.sh` passes for that SHA’s ceiling.
+3. No agent or automation dispatches `deploy=true` without owner approval in the governing conversation.
+
+### Disposable local apply-time (mandatory)
+
+On the **exact** release commit:
+
+```bash
+git checkout <RELEASE_SHA>
+bash scripts/verify-local-schema-release-readiness.sh
+```
+
+Success proves zero-state replay of **all** canonical migrations (including the 16 versions after `20261214074500`), semantic manifest compilation, race harnesses, and full `supabase test db`.
+
+Optional focused pgTAP (same `DB_URL` after `supabase start` / `db reset`):
+
+```bash
+export DB_URL="$(supabase status -o env | awk -F= '$1=="DB_URL"{sub(/^DB_URL=/,""); print}')"
+supabase test db supabase/tests/p1_users_companies_rls_containment.sql
+supabase test db supabase/tests/product_media_unapproved_metadata_guard.test.sql
+supabase test db supabase/tests/20261101040000_customer_checkout_legacy_submit_quote_consent_barrier_v1.sql
+```
+
+### Production read-only preflight (no writes)
+
+`Production Migration Release` with `deploy=false`, `release_sha=<RELEASE_SHA>`:
+
+- `scripts/verify-production-migration-ledger.sh` — pending list must include only versions **>** `20261214074500` present on that SHA (up to **16** on current `main` through `20261219193000`).
+- `scripts/run-production-migration-overlay.sh --dry-run` — no destructive rewrite; append-only delta.
+
+Report the pending version list in the release evidence. **Autonomous agents stop here.**
+
+### Post-apply verification (owner-approved `deploy=true` only)
+
+After protected apply:
+
+- Pending append-only: `none`.
+- Latest remote version equals newest file timestamp on the release SHA (currently `20261219193000` when #732 is included).
+- `scripts/verify-production-schema-semantic-drift.sh` clean.
+- Contract smoke in workflow (`published_products_v1`, buyer price RPCs) passes.
+
+### What this appendix does **not** certify
+
+- Buyer Auth UAT or MSG91 Edge parity ([#525](https://github.com/oasisbaklawa2006/oasis-supabase-core/issues/525) remaining items).
+- Closure of [#488](https://github.com/oasisbaklawa2006/oasis-supabase-core/issues/488) / [#484](https://github.com/oasisbaklawa2006/oasis-supabase-core/issues/484) — see `docs/evidence/CORE_488_QUOTE_CONSENT_CLOSURE_SCOPE.md` and `docs/evidence/CORE_484_PRODUCT_MEDIA_ANON_EXPOSURE_SCOPE.md`.
