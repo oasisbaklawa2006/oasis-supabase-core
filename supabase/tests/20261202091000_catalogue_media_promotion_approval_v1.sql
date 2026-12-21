@@ -1,7 +1,7 @@
 -- Contracts: 20261202091000_catalogue_media_promotion_approval_v1.sql and
 -- 20261209170000_gate4_trace_and_media_authority.sql (disposable fixtures; rolls back).
 begin;
-select plan(63);
+select plan(64);
 
 select is(
   array(select privilege from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) privilege
@@ -203,6 +203,10 @@ SELECT is((SELECT hero_image_url FROM public.published_products_v1()
  WHERE product_id = 'a1202100-0000-0000-0000-000000000022'),
  'https://preview.supabase.co/storage/v1/object/public/product-media/' ||
  (SELECT result->>'promoted_path' FROM media_claim_test_b), 'the promoted hero is published atomically');
+SELECT is((SELECT pm.audience FROM public.product_media pm
+  JOIN public.catalogue_media_submissions approved ON approved.target_record_id = pm.id
+  WHERE approved.id = 'a1202100-0000-0000-0000-000000000023'),
+  'consumer_catalogue', 'the publication-hold trigger marks the first promoted hero consumer_catalogue (06a-pre)');
 INSERT INTO public.catalogue_media_submissions
  (id, source_app, target_table, target_record_id, operation, payload, status, submitted_by)
  SELECT patch.id, 'catalogue_app', 'products', approved.target_record_id,
