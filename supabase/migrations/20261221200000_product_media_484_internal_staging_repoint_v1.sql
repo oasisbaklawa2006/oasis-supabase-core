@@ -4,6 +4,9 @@
 -- in S2 (human); this migration is SQL-only. No S5 public object deletion.
 -- Clean replay: no-op when production fingerprint rows are absent.
 
+-- Orphan quarantine (13551378) requires NULL file_url; apply schema contract on every replay.
+ALTER TABLE public.product_media ALTER COLUMN file_url DROP NOT NULL;
+
 CREATE OR REPLACE FUNCTION public.remediate_product_media_484_internal_staging_repoint_v1()
 RETURNS void
 LANGUAGE plpgsql
@@ -70,8 +73,6 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'ABORT #484 repoint: fingerprint mismatch for orphan %', v_id_orphan;
   END IF;
-
-  ALTER TABLE public.product_media ALTER COLUMN file_url DROP NOT NULL;
 
   UPDATE public.product_media pm
   SET file_url = v_stg_few

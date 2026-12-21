@@ -1,6 +1,11 @@
 -- pgTAP V1: Core #484 internal_only metadata repoint (no public product-media URLs on the 3 rows).
 begin;
-select plan(9);
+select plan(10);
+
+select col_is_null(
+  'public', 'product_media', 'file_url',
+  'migration 20261221200000 allows null file_url for orphan quarantine on clean replay'
+);
 
 select set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
 
