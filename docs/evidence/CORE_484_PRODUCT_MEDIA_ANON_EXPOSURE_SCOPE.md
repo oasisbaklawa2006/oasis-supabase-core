@@ -41,7 +41,7 @@
 |-----------|--------|
 | Read-only production policy/grant inventory | Match `Public read media` qual and `anon` privileges |
 | Live anon API request | Prove raw row not returned; approved row still visible where intended |
-| Storage bucket privacy / URL rotation | Separate workstream; may require AI Studio + Central media ops |
+| Storage bucket privacy / URL rotation | Separate workstream; may require AI Studio + Central media ops. Live S2 copy exceptions: `docs/evidence/CORE_484_S2_STORAGE_COPY_EXCEPTIONS.md` |
 | Regression pgTAP in CI | Already in full `supabase test db` |
 | Independent security sign-off | Human owner |
 
