@@ -41,7 +41,7 @@
 |-----------|--------|
 | Read-only production policy/grant inventory | Match `Public read media` qual and `anon` privileges |
 | Live anon API request | Prove raw row not returned; approved row still visible where intended |
-| Storage bucket privacy / URL rotation | Separate workstream; may require AI Studio + Central media ops |
+| Storage bucket privacy / URL rotation | `CORE_484_S3_MERGE_READY_PLAN.md`, `CORE_484_S2_STORAGE_COPY_EXCEPTIONS.md`, migration `20261221200000` (pending release) |
 | Regression pgTAP in CI | Already in full `supabase test db` |
 | Independent security sign-off | Human owner |
 
