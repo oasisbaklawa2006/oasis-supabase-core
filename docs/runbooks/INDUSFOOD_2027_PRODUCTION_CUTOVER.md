@@ -48,7 +48,7 @@ Archive all seven run URLs, release SHA, preflight/rollback IDs and digests, act
 
 ## Stage 1 appendix — Apply-time check for migrations **after** `20261214074500`
 
-Use this checklist when preparing a **subsequent** protected database release once Phase A is accepted (Phase A certificate: ledger max `20261214074500`, count **544**; **current readback: 559 rows, max `20261218050758`, only `20261219193000` pending** — see [STAGE_1_CORE_RECONCILIATION.md](STAGE_1_CORE_RECONCILIATION.md#production-ledger-readback-supersedes-the-planning-assumption-above)). It reconciles the post-ceiling train with [#525](https://github.com/oasisbaklawa2006/oasis-supabase-core/issues/525) **release-collision** rules (open PRs blocking only when touching migrations ≤ release ceiling).
+Use this checklist when preparing a **subsequent** protected database release once Phase A is accepted (Phase A certificate: ledger max `20261214074500`, count **544**; **current readback: 559 rows, max `20261218050758`; three versions pending on `main` `f40ec0f`: `20261219193000` (#732), `20261220120000` (#735), `20261220130000` (#736)** — see [STAGE_1_CORE_RECONCILIATION.md](STAGE_1_CORE_RECONCILIATION.md#production-ledger-readback-supersedes-the-planning-assumption-above)). It reconciles the post-ceiling train with [#525](https://github.com/oasisbaklawa2006/oasis-supabase-core/issues/525) **release-collision** rules (open PRs blocking only when touching migrations ≤ release ceiling).
 
 **Authoritative train table and issue mapping:** `docs/runbooks/STAGE_1_CORE_RECONCILIATION.md` §05a.
 
@@ -82,7 +82,7 @@ supabase test db supabase/tests/20261101040000_customer_checkout_legacy_submit_q
 
 `Production Migration Release` with `deploy=false`, `release_sha=<RELEASE_SHA>`:
 
-- `scripts/verify-production-migration-ledger.sh` — pending list must include only versions **>** the current Production latest on that SHA (today: exactly `20261219193000`; the 15 earlier train versions are already applied).
+- `scripts/verify-production-migration-ledger.sh` — pending list must include only versions **>** the current Production latest on that SHA (today: exactly `20261219193000`, `20261220120000` and `20261220130000` on `main` `f40ec0f`; the 15 earlier train versions are already applied).
 - `scripts/run-production-migration-overlay.sh --dry-run` — no destructive rewrite; append-only delta.
 
 Report the pending version list in the release evidence. **Autonomous agents stop here.**
@@ -92,8 +92,8 @@ Report the pending version list in the release evidence. **Autonomous agents sto
 After protected apply:
 
 - Pending append-only: `none`.
-- Latest remote version equals newest file timestamp on the release SHA (currently `20261219193000` when #732 is included).
-- Expected after the pending #732 apply: 560 remote rows, latest `20261219193000`, pending `none`.
+- Latest remote version equals newest file timestamp on the release SHA (currently `20261220130000` when #732, #735 and #736 are included).
+- Expected after applying all three: 562 remote rows, latest `20261220130000`, pending `none`.
 - `scripts/verify-production-schema-semantic-drift.sh` clean.
 - Contract smoke in workflow (`published_products_v1`, buyer price RPCs) passes.
 
