@@ -36,7 +36,7 @@ select is((select hero_media_audience from public.published_products_v1() where 
 select is((select hero_media_audience from public.published_products_v1() where sku = 'PP-NOMEDIA'), null, 'no matching approved media row gives NULL, not a guessed audience');
 select is((select usage_scope from public.published_products_v1() where sku = 'PP-PUB'), 'sellable', 'usage_scope is exposed');
 select ok(not exists (select 1 from public.published_products_v1() where sku = 'PP-INTSCOPE'), 'internal_only products remain excluded from the projection');
-select is((select hero_image_url from public.published_products_v1() where sku = 'PP-INTHERO'), 'https://x.invalid/pp-int.jpg', 'hero_image_url is unchanged (consumers decide from hero_media_audience)');
+select is((select hero_image_url from public.published_products_v1() where sku = 'PP-INTHERO'), null, 'hero_image_url is withheld for internal_only media (superseded by 20261221090000 fail-closed hardening)');
 
 set local role anon;
 select ok(exists (select 1 from public.published_products_v1() where sku = 'PP-PUB'), 'anon can still read the projection');
