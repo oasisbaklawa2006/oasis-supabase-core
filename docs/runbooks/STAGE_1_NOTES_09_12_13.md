@@ -1,6 +1,6 @@
 # Stage 1 — notes for tasks 09 / 12 / 13
 
-**Basis:** Core `main` `25b6889`, Production ledger 559 rows / max `20261218050758` / pending `20261219193000` only. Documentation only; no deployment is authorized.
+**Basis:** Core `main` `25b6889` at first writing; readiness updated at `f40ec0f` (three pending versions, see `STAGE_1_CORE_RECONCILIATION.md` § 05a-runbook). Production ledger 559 rows / max `20261218050758`. Documentation only; no deployment is authorized.
 
 ## `DISPATCH_UOM_UNRESOLVED` — treat as non-existent
 - The token does not occur in Core (`supabase/`, `docs/`, `scripts/`), Central, Buyer, Studio or Trace at the time of the audit. There is no function, error code or test to target.
@@ -21,4 +21,6 @@ Run from the Central repository root with a Supabase access token that can read 
 supabase gen types typescript --project-id tcxvcatsqqertcnycuop --schema public > src/integrations/supabase/database.types.ts
 ```
 
-Readiness: Production already matches Core `main` except the one pending RLS-only migration (`20261219193000`), which changes no function signatures, so the generated types will be stable across that apply. After regenerating, remove the temporary hand-typed RPC boundaries in Central (`src/lib/rgsGovernedRpc.ts`, `dispatchGovernedRpc.ts`, `threePgsOrderItemRpc.ts`, `threePgsProcurementRpc.ts`, `pnaAssemblyRpc.ts` and the typed-boundary comments in `src/components/phh/*`, `RgsDayClose.tsx`, `RgsReports.tsx`, `ThreePgsProcurementQueue.tsx`) in a Central-owned PR; Core does not edit Central.
+Readiness (updated at Core `main` `f40ec0f`): **not ready until the release applies.** Production still lacks `20261220120000` (#735: `published_products_v1()` adds `hero_media_audience`, `usage_scope`) and `20261220130000` (#736: `customer_documents_v1()` adds `download_grant_url`; new table `customer_document_artifacts`). Those two change function return types, so types generated **before** the apply would omit those columns, and types generated from a local replay of `main` would include columns Production does not have. Run the command below **only after** an owner-approved `deploy=true` succeeds and the post-apply ledger shows latest `20261220130000` (562 rows). `20261219193000` (#732) is RLS-only and signature-neutral. See `STAGE_1_RELEASE_HANDOFF_13_PREP.md`.
+
+After regenerating, remove the temporary hand-typed RPC boundaries in Central (`src/lib/rgsGovernedRpc.ts`, `dispatchGovernedRpc.ts`, `threePgsOrderItemRpc.ts`, `threePgsProcurementRpc.ts`, `pnaAssemblyRpc.ts` and the typed-boundary comments in `src/components/phh/*`, `RgsDayClose.tsx`, `RgsReports.tsx`, `ThreePgsProcurementQueue.tsx`) in a Central-owned PR; Core does not edit Central.
