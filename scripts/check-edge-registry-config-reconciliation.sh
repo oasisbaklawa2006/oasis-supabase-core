@@ -36,6 +36,7 @@ expected=(
   razorpay-webhook
   payment-provider-create-session
   submit-central-scan
+  customer-document-artifacts-producer
   generate-bi-monthly-ledger
   generate-rescue-ledger
 )
@@ -77,6 +78,18 @@ done
 grep -A1 -Fx '[functions.submit-central-scan]' "$config" | grep -Fxq 'verify_jwt = true' || { echo 'EDGE REGISTRY CONFIG VIOLATION: WA-18 must verify JWT' >&2; exit 1; }
 [[ -f 'supabase/functions/submit-central-scan/index.ts' ]] || { echo 'EDGE REGISTRY CONFIG VIOLATION: WA-18 source missing' >&2; exit 1; }
 grep -Fxq 'submit-central-scan,4,true,authenticated-api,platform-jwt-plus-ownership,missing-canonical-capture,audit-and-capture,pending' "$registry" || { echo 'EDGE REGISTRY CONFIG VIOLATION: WA-18 legacy live source inventory changed prematurely' >&2; exit 1; }
+
+customer_doc_producer='supabase/functions/customer-document-artifacts-producer/index.ts'
+grep -A1 -Fx '[functions.customer-document-artifacts-producer]' "$config" | grep -Fxq 'verify_jwt = true' \
+  || { echo 'EDGE REGISTRY CONFIG VIOLATION: customer-document-artifacts-producer must verify JWT at gateway' >&2; exit 1; }
+[[ -f "$customer_doc_producer" ]] \
+  || { echo 'EDGE REGISTRY CONFIG VIOLATION: customer-document-artifacts-producer source missing' >&2; exit 1; }
+grep -Fq 'trustedServiceRoleAuthorization(authorization)' "$customer_doc_producer" \
+  || { echo 'EDGE REGISTRY CONFIG VIOLATION: customer-document-artifacts-producer service-role JWT gate missing' >&2; exit 1; }
+if grep -Eq '^customer-document-artifacts-producer,' "$registry"; then
+  echo 'EDGE REGISTRY CONFIG VIOLATION: customer-document-artifacts-producer must not appear in live registry before governed deploy' >&2
+  exit 1
+fi
 
 # QA payment candidate: buyer bearer and provider receipt are checked in the handler.
 grep -A1 -Fx '[functions.payment-provider-create-session]' "$config" | grep -Fxq 'verify_jwt = false' || { echo 'EDGE REGISTRY CONFIG VIOLATION: QA payment custom-auth mode mismatch' >&2; exit 1; }
