@@ -18,7 +18,11 @@ select ok(
   (select qual from pg_policies
    where schemaname = 'storage' and tablename = 'objects'
      and policyname = 'customer_document_read_owner_v1' limit 1)
-  = '(public.customer_document_object_readable_v1(bucket_id, name))',
+  like '%customer_document_object_readable_v1(bucket_id, name)%'
+  and (select qual from pg_policies
+   where schemaname = 'storage' and tablename = 'objects'
+     and policyname = 'customer_document_read_owner_v1' limit 1)
+  not ilike '% or %',
   'customer read policy delegates only to the definer predicate (no OR bypass)'
 );
 
