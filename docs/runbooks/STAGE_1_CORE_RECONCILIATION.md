@@ -63,7 +63,35 @@ The earlier statements that ledger max is `20261214074500` and that all 16 versi
 
 `has_function_privilege` on `public.submit_customer_order_v1(text,date)`: `authenticated = false`, `anon = false`, `public = false`, `service_role = true`. The quoted path `submit_customer_order_quoted_v1(text,text,date)` and `customer_checkout_quote_v1()` are authenticated-executable. Behavioural UAT and the caller census against live Buyer/Central clients remain open before #488 is closed.
 
-### 05a-runbook — post-#736 sync (current; supersedes the "only `20261219193000` pending" statements above)
+### 05a-runbook — verified read-only readback 2026-12-21 (CURRENT; supersedes everything below in this section)
+
+Read-only query of `supabase_migrations.schema_migrations` on `tcxvcatsqqertcnycuop` against Core `main` `0dc5e1d9733d01f7a21d34f15aefb422aef8b04c` (`0dc5e1d`, merge of #738):
+
+| Fact | Value |
+|------|-------|
+| Applied rows | **562** |
+| Latest applied version | **`20261220130000`** |
+| `20261219193000` (#732) | **APPLIED** |
+| `20261220120000` (#735) | **APPLIED** |
+| `20261220130000` (#736) | **APPLIED** |
+| `20261221080000` (#739, 06a-pre) | **PENDING** |
+| `20261221090000` (#738, 06a) | **PENDING** |
+| `published_products_v1()` | 19 columns, ending `hero_media_audience`, `usage_scope` (as #735) |
+| `customer_documents_v1()` | 11 columns, ending `download_grant_url` (as #736) |
+| Apply evidence | `Production Migration Release` runs `50724021061` and `50725176699` (`workflow_dispatch`, SHA `f40ec0f`, dispatched by `oasisbaklawa2006`, both completed/success). The ledger rows are the proof; the run inputs were not re-read here. |
+
+Expected after the two pending versions are applied: **564** rows, latest **`20261221090000`**, pending `none`. Local migration files on `main`: 578. The two pending versions are function-body-only (no signature change). Everything below in this section was written at `f40ec0f` before that apply and is retained only as history; where it says three versions are pending, it is superseded by this table.
+
+Dry-run (read-only; human-dispatched), `release_sha` = current `main`:
+
+```bash
+gh api -X POST repos/oasisbaklawa2006/oasis-supabase-core/actions/workflows/production-migration-release.yml/dispatches \
+  -f ref=main -f 'inputs[deploy]=false' -f 'inputs[release_sha]=0dc5e1d9733d01f7a21d34f15aefb422aef8b04c'
+```
+
+Expected: Local 578 / Remote 562, latest remote `20261220130000`, pending exactly `20261221080000` and `20261221090000`. If `main` moves, repeat on the new SHA. `deploy=true` is never dispatched by an agent. **PR MERGED != STAGE CLEARED.**
+
+#### History (written at `f40ec0f`, superseded)
 
 Basis: Core `main` `f40ec0fed9639974aad41310c2d7bb440124c774`. The Production readback (559 rows, latest `20261218050758`) is unchanged; no apply has happened since run `50466924366`. Since that readback, #735 and #736 merged, so **three** append-only versions on `main` are not yet in Production `tcxvcatsqqertcnycuop`:
 
@@ -134,7 +162,7 @@ supabase test db supabase/tests/20261101040000_customer_checkout_legacy_submit_q
 | pgTAP contract | `supabase/tests/p1_users_companies_rls_containment.sql` (28 plans; pairs with `20260730_critical_master_table_rls.sql` updates) |
 | Production apply | **Not performed** by this preparation — pending protected `Production Migration Release` after Phase A / #525 cross-gates |
 
-**Supersession:** none; this is the authoritative port commit. Production ledger max is `20261218050758`; `20261219193000` is the first of the **three pending** versions (see 05a-runbook; the other 15 train versions are applied).
+**Supersession:** none; this is the authoritative port commit. `20261219193000` is **APPLIED** on Production (readback 2026-12-21, see 05a-runbook).
 
 ---
 
