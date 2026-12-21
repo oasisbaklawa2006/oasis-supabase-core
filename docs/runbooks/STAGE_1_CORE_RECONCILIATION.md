@@ -2,7 +2,7 @@
 
 **Repository:** `oasisbaklawa2006/oasis-supabase-core`  
 **Baseline cited for planning:** `523701198de0f0e86586506f57bffcf99e093013` (`5237011`)  
-**Current `main` (this branch parent):** `e261b34a25057989a9c7ba80c43c1e69f59388ca` (`e261b34`, merge [#732](https://github.com/oasisbaklawa2006/oasis-supabase-core/pull/732))  
+**Current `main` (this branch parent):** `f40ec0fed9639974aad41310c2d7bb440124c774` (`f40ec0f`, merge [#736](https://github.com/oasisbaklawa2006/oasis-supabase-core/pull/736)). Earlier tables below that cite `e261b34` / `25b6889` are retained as dated evidence; the authoritative current state is **05a-runbook** below.  
 **Autonomous agents:** do **not** dispatch `deploy=true` production migrations or mutate `tcxvcatsqqertcnycuop` without explicit owner authorization in the current conversation.
 
 This runbook prepares **05a / 05b / 05c** evidence and reviewer gates. It does not authorize deployment.
@@ -63,6 +63,35 @@ The earlier statements that ledger max is `20261214074500` and that all 16 versi
 
 `has_function_privilege` on `public.submit_customer_order_v1(text,date)`: `authenticated = false`, `anon = false`, `public = false`, `service_role = true`. The quoted path `submit_customer_order_quoted_v1(text,text,date)` and `customer_checkout_quote_v1()` are authenticated-executable. Behavioural UAT and the caller census against live Buyer/Central clients remain open before #488 is closed.
 
+### 05a-runbook — post-#736 sync (current; supersedes the "only `20261219193000` pending" statements above)
+
+Basis: Core `main` `f40ec0fed9639974aad41310c2d7bb440124c774`. The Production readback (559 rows, latest `20261218050758`) is unchanged; no apply has happened since run `50466924366`. Since that readback, #735 and #736 merged, so **three** append-only versions on `main` are not yet in Production `tcxvcatsqqertcnycuop`:
+
+| # | Version | File | PR | Surface |
+|---|---------|------|----|---------|
+| 1 | `20261219193000` | `20261219193000_p1_users_companies_rls_containment_port.sql` | [#732](https://github.com/oasisbaklawa2006/oasis-supabase-core/pull/732) | Users/companies RLS containment |
+| 2 | `20261220120000` | `20261220120000_published_products_audience_scope_projection_v1.sql` | [#735](https://github.com/oasisbaklawa2006/oasis-supabase-core/pull/735) | `published_products_v1()` gains `hero_media_audience`, `usage_scope` (DROP + CREATE, grants restored) |
+| 3 | `20261220130000` | `20261220130000_customer_documents_download_grant_contract_v1.sql` | [#736](https://github.com/oasisbaklawa2006/oasis-supabase-core/pull/736) | `customer_documents_v1()` gains `download_grant_url`; new `customer_document_artifacts`; storage policy `customer_document_read_owner_v1` |
+
+Local migration files on `main`: 576 (574 at `e261b34` plus #735 and #736 — verify with the `git ls-tree` command above on the release SHA). Expected after an owner-approved apply of all three: **562** remote rows, latest `20261220130000`, pending `none`. #735 and #736 change function return types, so they are **not** signature-neutral (see `STAGE_1_NOTES_09_12_13.md` typegen readiness).
+
+**Expected drift report on `main` before the apply.** The `Production migration and semantic schema parity` job on `main` is red by design while these three versions are pending: its log prints `Pending append-only versions:` followed by exactly the three versions above and exits 1. That is the expected pre-release signal, not a defect. Any pending version other than these three, or any non-append-only drift, is unexpected and must stop the release.
+
+**#488 ACL check outcome (Production, read-only, no change since).** `has_function_privilege` on `public.submit_customer_order_v1(text,date)`: `authenticated = false`, `anon = false`, `public = false`, `service_role = true`. `submit_customer_order_quoted_v1(text,text,date)` and `customer_checkout_quote_v1()` are authenticated-executable (active). The ACL proof part of #488 is satisfied; behavioural UAT and the caller census against live Buyer/Central clients remain open before the issue closes.
+
+**Genie `.xls` MIME parity:** already aligned (Core rejects `application/vnd.ms-excel` in document mode; Buyer rejects `.xls` and routes CSV-labelled files via text mode). No action. See `STAGE_1_NOTES_09_12_13.md`.
+
+**Release dry-run (read-only; human-dispatched).** The workflow is `.github/workflows/production-migration-release.yml` (`Production Migration Release`). `deploy=false` performs the read-only ledger check and overlay dry-run only:
+
+```bash
+gh api -X POST repos/oasisbaklawa2006/oasis-supabase-core/actions/workflows/production-migration-release.yml/dispatches \
+  -f ref=main \
+  -f 'inputs[deploy]=false' \
+  -f 'inputs[release_sha]=f40ec0fed9639974aad41310c2d7bb440124c774'
+```
+
+If another PR merges first, `main` moves and the run must be repeated on the new exact SHA; the dry-run on `f40ec0f` is only valid evidence for `f40ec0f`. Expected dry-run result: Local 576 / Remote 559, latest remote `20261218050758`, pending exactly the three versions above, overlay dry-run lists only those three files, local replay + pgTAP pass. **`deploy=true` is never dispatched by an agent**; it requires owner approval in the governing conversation and the `supabase-production` environment gate. **PR MERGED != STAGE CLEARED.**
+
 ### Staging apply-time check (no separate staging project)
 
 `tcxvcatsqqertcnycuop` is **production-only** (`docs/reconciliation/production-migration-lineage-recovery-2026-08-18.md`). “Staging apply-time” for this train means:
@@ -105,7 +134,7 @@ supabase test db supabase/tests/20261101040000_customer_checkout_legacy_submit_q
 | pgTAP contract | `supabase/tests/p1_users_companies_rls_containment.sql` (28 plans; pairs with `20260730_critical_master_table_rls.sql` updates) |
 | Production apply | **Not performed** by this preparation — pending protected `Production Migration Release` after Phase A / #525 cross-gates |
 
-**Supersession:** none; this is the authoritative port commit. Production ledger max is `20261218050758`; `20261219193000` is the **only pending** version (the other 15 train versions are applied).
+**Supersession:** none; this is the authoritative port commit. Production ledger max is `20261218050758`; `20261219193000` is the first of the **three pending** versions (see 05a-runbook; the other 15 train versions are applied).
 
 ---
 
