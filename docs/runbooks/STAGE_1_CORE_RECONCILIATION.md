@@ -19,7 +19,7 @@ For deployments **after** Indusfood Phase A, `scripts/check-no-open-migration-pr
 
 ### Canonical post-ceiling train (Core `main` @ `e261b34`)
 
-Production ledger evidence (when Phase A is accepted) expects **latest** `20261214074500` before this train is pending. Pending append-only versions on a full `main` release SHA (newest last):
+*Superseded by the Production ledger readback below:* Production is already at latest `20261218050758`; only the last version in this table is pending. (Original planning text: expected **latest** `20261214074500` before this train is pending.) Pending append-only versions on a full `main` release SHA (newest last):
 
 | Version | Migration file | Primary surface |
 |--------|----------------|-----------------|
@@ -41,6 +41,27 @@ Production ledger evidence (when Phase A is accepted) expects **latest** `202612
 | `20261219193000` | `p1_users_companies_rls_containment_port.sql` | Users/companies RLS (#732) |
 
 **Count:** 16 versions after `20261214074500`. At commit `e261b34`, `supabase/migrations` holds **574** committed `*.sql` files (verify: `git ls-tree -r --name-only e261b34a25057989a9c7ba80c43c1e69f59388ca -- supabase/migrations | awk '/\.sql$/ { n++ } END { print n+0 }'`). The Indusfood Phase A recovery invariant uses **558** canonical candidates for the 525→544 apply bundle (`INDUSFOOD_2027_PRODUCTION_CUTOVER.md` §A) — not the same figure as the full migration tree on `main`.
+
+### Production ledger readback (supersedes the planning assumption above)
+
+Read-only readback of `supabase_migrations.schema_migrations` on `tcxvcatsqqertcnycuop` after the 2026-12-19 protected apply, verified against Core `main` `25b6889f1fc64b8648f2eab48a2e78f6bbd9f943` (#733; docs-only over `e261b34`, so `supabase/` is identical):
+
+| Fact | Value |
+|------|-------|
+| Applied rows | **559** (= Phase A 544 + 15) |
+| Latest applied version | **`20261218050758`** (`catalogue_contributor_media_submit_v1.sql`) |
+| Train versions applied | 15 of 16 (`20261215103000` through `20261218050758`) |
+| **Pending append-only** | **only `20261219193000`** (`p1_users_companies_rls_containment_port.sql`, #732) |
+| Local files vs ledger | 574 committed files, 559 remote rows; the verifier classifies exactly 1 file (`20261219193000`) as pending, the rest as already reconciled through the remote-history and canonical-lineage ledgers |
+| Apply that produced it | `Production Migration Release` run `50466924366`, `workflow_dispatch`, `deploy=true`, SHA `523701198`, 2026-12-19, `Approved production migration deployment` job succeeded |
+| `deploy=false` proof for the pending delta | run `50537991209` at `e261b34a2`: Local 574 / Remote 559, latest remote `20261218050758`, pending `20261219193000`, overlay dry-run lists only that file, `check-no-open-migration-prs.sh` OK at `RELEASE_MIGRATION_CEILING=20261219193000`, local replay + pgTAP PASS (Files=391, Tests=7889), lint passed |
+| Open PRs touching migrations | none (0 open PRs at readback) |
+
+The earlier statements that ledger max is `20261214074500` and that all 16 versions are pending describe the state **before** run `50466924366` and are retained only as history. Any new release must re-run the `deploy=false` ledger check on its exact SHA; this table is evidence, not authorization. **PR MERGED != STAGE CLEARED.**
+
+### #488 ACL readback (Production, read-only)
+
+`has_function_privilege` on `public.submit_customer_order_v1(text,date)`: `authenticated = false`, `anon = false`, `public = false`, `service_role = true`. The quoted path `submit_customer_order_quoted_v1(text,text,date)` and `customer_checkout_quote_v1()` are authenticated-executable. Behavioural UAT and the caller census against live Buyer/Central clients remain open before #488 is closed.
 
 ### Staging apply-time check (no separate staging project)
 
@@ -84,7 +105,7 @@ supabase test db supabase/tests/20261101040000_customer_checkout_legacy_submit_q
 | pgTAP contract | `supabase/tests/p1_users_companies_rls_containment.sql` (28 plans; pairs with `20260730_critical_master_table_rls.sql` updates) |
 | Production apply | **Not performed** by this preparation — pending protected `Production Migration Release` after Phase A / #525 cross-gates |
 
-**Supersession:** none; this is the authoritative port commit. If production ledger max remains `20261214074500`, `20261219193000` is **pending** with the other 15 train versions.
+**Supersession:** none; this is the authoritative port commit. Production ledger max is `20261218050758`; `20261219193000` is the **only pending** version (the other 15 train versions are applied).
 
 ---
 
