@@ -1,6 +1,6 @@
 begin;
 -- Contract coverage for 20261222150000_production_batch_code_v1.sql.
-select plan(63);
+select plan(64);
 
 insert into public.users (id, role) values
   ('15000000-0000-0000-0000-000000000001', 'PROD_FUSION'),
@@ -24,6 +24,11 @@ select matches(
   (select prosrc from pg_proc where oid = 'public.mint_production_batch_v1(uuid,text,text)'::regprocedure),
   'assert_production_batch_authority_v1.*FOR UPDATE.*assert_production_batch_authority_v1',
   'authority is checked before the job row lock and again under it');
+
+select matches(
+  (select prosrc from pg_proc where oid = 'public.mint_production_batch_child_v1(uuid,text,text)'::regprocedure),
+  'assert_production_batch_authority_v1.*FOR UPDATE.*assert_production_batch_authority_v1',
+  'child minting uses the same check, lock, re-check order');
 
 -- IST shift-start date.
 select is(public.production_shift_date_v1('2026-12-22 04:00+00', '06:00', '14:00', 0), '2026-12-22'::date, 'day shift uses the IST date');

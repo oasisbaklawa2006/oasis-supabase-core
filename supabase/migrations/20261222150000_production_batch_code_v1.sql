@@ -288,6 +288,8 @@ BEGIN
 
   SELECT * INTO v_parent FROM public.production_batches_v1 WHERE id = p_parent_batch_id;
   SELECT canonical_department INTO v_department FROM public.production_jobs WHERE id = v_parent.job_id;
+  PERFORM public.assert_production_batch_authority_v1(v_department);
+  SELECT canonical_department INTO v_department FROM public.production_jobs WHERE id = v_parent.job_id FOR UPDATE;
   v_actor_id := public.assert_production_batch_authority_v1(v_department);
   IF v_parent.id IS NULL THEN RAISE EXCEPTION 'Parent batch not found'; END IF;
 
