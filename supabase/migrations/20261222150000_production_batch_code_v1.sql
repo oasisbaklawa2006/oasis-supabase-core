@@ -8,7 +8,8 @@
 --
 -- Fail-closed by design:
 --   * Shifts (IST, end-exclusive): A 09:00-13:00, B 14:00-19:00, and C 20:00-01:00 on festival
---     days only. Minting outside an active window is refused.
+--     days only. For 30 minutes after a shift ends it can still mint, attributed to that shift
+--     (and to its start date). Minting at any other time is refused.
 --   * No festival dates are seeded; shift C stays closed until a production manager adds the day.
 --   * A department without a house code cannot mint. (Core's taxonomy folds dates into
 --     FUSION_SWEETS and semi_prepared into ARABIC_SWEETS, so those mint FU and AR.)
@@ -22,6 +23,7 @@ CREATE TABLE IF NOT EXISTS public.production_shift_windows_v1 (
   starts_at time NOT NULL,
   ends_at time NOT NULL,
   festival_only boolean NOT NULL DEFAULT false,
+  grace_minutes integer NOT NULL DEFAULT 30 CHECK (grace_minutes BETWEEN 0 AND 59),
   CONSTRAINT production_shift_windows_v1_nonempty CHECK (starts_at <> ends_at)
 );
 
@@ -119,17 +121,27 @@ RETURNS text LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
   END;
 $$;
 
--- Returns the shift's start date in IST, or NULL when p_at is outside the shift window.
-CREATE OR REPLACE FUNCTION public.production_shift_date_v1(p_at timestamptz, p_starts time, p_ends time)
+-- Returns the shift's start date in IST, or NULL when p_at is outside the shift window and its
+-- grace period. A time in the grace period is dated like the same time p_grace_minutes earlier.
+CREATE OR REPLACE FUNCTION public.production_shift_date_v1(
+  p_at timestamptz, p_starts time, p_ends time, p_grace_minutes integer
+)
 RETURNS date LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
-  SELECT CASE
-    WHEN p_starts < p_ends AND l.t >= p_starts AND l.t < p_ends THEN l.d
-    WHEN p_starts > p_ends AND l.t >= p_starts THEN l.d
-    WHEN p_starts > p_ends AND l.t < p_ends THEN l.d - 1
-  END
-  FROM (
-    SELECT (p_at AT TIME ZONE 'Asia/Kolkata')::date AS d, (p_at AT TIME ZONE 'Asia/Kolkata')::time AS t
-  ) AS l;
+  SELECT w.shift_date
+  FROM (VALUES (0, p_at), (1, p_at - make_interval(mins => p_grace_minutes))) AS c (preference, at)
+  CROSS JOIN LATERAL (
+    SELECT (c.at AT TIME ZONE 'Asia/Kolkata')::date AS d, (c.at AT TIME ZONE 'Asia/Kolkata')::time AS t
+  ) AS l
+  CROSS JOIN LATERAL (
+    SELECT CASE
+      WHEN p_starts < p_ends AND l.t >= p_starts AND l.t < p_ends THEN l.d
+      WHEN p_starts > p_ends AND l.t >= p_starts THEN l.d
+      WHEN p_starts > p_ends AND l.t < p_ends THEN l.d - 1
+    END AS shift_date
+  ) AS w
+  WHERE w.shift_date IS NOT NULL
+  ORDER BY c.preference
+  LIMIT 1;
 $$;
 
 -- Same authority rule as record_production_output: own department, or a production-wide role.
@@ -219,7 +231,8 @@ BEGIN
   END IF;
   SELECT * INTO v_window FROM public.production_shift_windows_v1 WHERE shift_code = p_shift_code;
   IF NOT FOUND THEN RAISE EXCEPTION 'Shift % is not configured', p_shift_code; END IF;
-  v_date := public.production_shift_date_v1(clock_timestamp(), v_window.starts_at, v_window.ends_at);
+  v_date := public.production_shift_date_v1(
+    clock_timestamp(), v_window.starts_at, v_window.ends_at, v_window.grace_minutes);
   IF v_date IS NULL THEN RAISE EXCEPTION 'Shift % is not active now', p_shift_code; END IF;
   IF v_window.festival_only
      AND NOT EXISTS (SELECT 1 FROM public.production_festival_days_v1 WHERE festival_date = v_date) THEN
@@ -337,9 +350,9 @@ REVOKE ALL ON FUNCTION public.prevent_production_batch_mutation_v1() FROM PUBLIC
 REVOKE ALL ON FUNCTION public.enforce_minted_batch_code_v1() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.assert_production_batch_authority_v1(text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.production_house_code_v1(text) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.production_shift_date_v1(timestamptz, time, time) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.production_shift_date_v1(timestamptz, time, time, integer) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.production_house_code_v1(text) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.production_shift_date_v1(timestamptz, time, time) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.production_shift_date_v1(timestamptz, time, time, integer) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.set_production_festival_day_v1(date, boolean) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.set_production_festival_day_v1(date, boolean) TO authenticated;
 REVOKE ALL ON FUNCTION public.mint_production_batch_v1(uuid, text, text) FROM PUBLIC, anon, service_role;
