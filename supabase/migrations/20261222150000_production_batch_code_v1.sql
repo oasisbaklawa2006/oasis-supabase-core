@@ -203,11 +203,16 @@ DECLARE
   v_house text;
   v_date date;
   v_seq integer;
+  v_department text;
 BEGIN
   IF nullif(btrim(p_client_request_id), '') IS NULL THEN
     RAISE EXCEPTION 'A client_request_id is required';
   END IF;
 
+  -- Authority is checked before the row lock so an unauthorised caller never queues on it, and
+  -- again under the lock because the job's department can change between the two reads.
+  SELECT canonical_department INTO v_department FROM public.production_jobs WHERE id = p_job_id;
+  PERFORM public.assert_production_batch_authority_v1(v_department);
   SELECT * INTO v_job FROM public.production_jobs WHERE id = p_job_id FOR UPDATE;
   v_actor_id := public.assert_production_batch_authority_v1(v_job.canonical_department);
   IF v_job.id IS NULL THEN RAISE EXCEPTION 'Production job not found'; END IF;

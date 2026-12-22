@@ -1,6 +1,6 @@
 begin;
 -- Contract coverage for 20261222150000_production_batch_code_v1.sql.
-select plan(62);
+select plan(63);
 
 insert into public.users (id, role) values
   ('15000000-0000-0000-0000-000000000001', 'PROD_FUSION'),
@@ -19,6 +19,11 @@ select is(has_function_privilege('anon', 'public.mint_production_batch_child_v1(
 select is(has_table_privilege('authenticated', 'public.production_batches_v1', 'insert'), false, 'authenticated cannot insert batch rows directly');
 select is(has_table_privilege('service_role', 'public.production_batches_v1', 'insert'), false, 'service_role cannot insert batch rows directly');
 select hasnt_function('public', 'mint_production_batch_v1', array['uuid','text','text','text'], 'no overload accepts a client batch code');
+
+select matches(
+  (select prosrc from pg_proc where oid = 'public.mint_production_batch_v1(uuid,text,text)'::regprocedure),
+  'assert_production_batch_authority_v1.*FOR UPDATE.*assert_production_batch_authority_v1',
+  'authority is checked before the job row lock and again under it');
 
 -- IST shift-start date.
 select is(public.production_shift_date_v1('2026-12-22 04:00+00', '06:00', '14:00', 0), '2026-12-22'::date, 'day shift uses the IST date');
