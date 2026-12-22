@@ -135,11 +135,41 @@ function fmtDate(value: string | null): string {
   });
 }
 
+/** Scripts that WinAnsi Helvetica cannot render; callers fail closed instead of silent glyphs. */
+const NON_WIN_ANSI_SCRIPT_RE =
+  /[\u0600-\u06FF\u0900-\u097F\u0980-\u09FF\u0B80-\u0BFF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/;
+
+const PDF_HELVETICA_EXTRA_SCALARS = new Set([
+  0x2013, // en dash
+  0x2014, // em dash
+  0x2018, // left single quotation mark
+  0x2019, // right single quotation mark
+  0x201c, // left double quotation mark
+  0x201d, // right double quotation mark
+  0x2026, // ellipsis
+  0x20ac, // euro sign
+  0x2122, // trade mark sign
+]);
+
+function isPdfHelveticaScalar(codePoint: number): boolean {
+  if (codePoint === 0x20 || (codePoint >= 0x21 && codePoint <= 0x7e)) return true;
+  if (codePoint >= 0xa0 && codePoint <= 0xff) return true;
+  return PDF_HELVETICA_EXTRA_SCALARS.has(codePoint);
+}
+
 /** Standard Helvetica fonts are WinAnsi-limited; keep invoice text renderable. */
 export function pdfSafeText(text: string): string {
-  return text
-    .replace(/\u20B9/g, "Rs.")
-    .replace(/[^\t\n\r\x20-\x7E\xA0-\xFF]/g, "?");
+  let normalized = text.replace(/\u20B9/g, "Rs.");
+  normalized = normalized.replace(/[\r\n\t]+/g, " ");
+  if (NON_WIN_ANSI_SCRIPT_RE.test(normalized)) {
+    throw new ProducerError("PDF_TEXT_UNSUPPORTED", 422);
+  }
+  let out = "";
+  for (const char of normalized) {
+    const cp = char.codePointAt(0) ?? 0;
+    out += isPdfHelveticaScalar(cp) ? char : "?";
+  }
+  return out;
 }
 
 type PdfFontBundle = {
@@ -507,7 +537,7 @@ export async function registerCustomerDocumentArtifact(args: {
   const { data: downloaded, error: downloadError } = await args.admin.storage
     .from(args.bucket).download(args.objectPath);
   if (downloadError || !downloaded) {
-    await args.admin.storage.from(args.bucket).remove([args.objectPath]);
+    // Keep the uploaded object so a concurrent recovery path can verify/register it.
     throw new ProducerError("UPLOAD_VERIFICATION_FAILED", 502);
   }
   const verified = new Uint8Array(await downloaded.arrayBuffer());

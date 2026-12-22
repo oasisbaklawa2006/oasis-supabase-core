@@ -59,6 +59,28 @@ const parsed = parseProducerRequestBody({
 assert(parsed.document_id === normalizeProducerUuid(documentId), "parsed id is lowercase");
 
 assert(pdfSafeText("Price ₹99") === "Price Rs.99", "rupee symbol is WinAnsi-safe");
+assert(
+  pdfSafeText("Frozen at issue — quantities from dispatch receipt.")
+    .includes("\u2014"),
+  "em dash survives WinAnsi normalization",
+);
+assert(
+  pdfSafeText("Price €49™") === "Price €49™",
+  "euro and trademark remain renderable",
+);
+assert(
+  pdfSafeText("Baker\u2019s dozen") === "Baker\u2019s dozen",
+  "typographic apostrophe remains renderable",
+);
+assert(
+  pdfSafeText("Line one\nLine two") === "Line one Line two",
+  "newlines collapse to a single row width",
+);
+
+assertThrows(
+  () => pdfSafeText("मिठाई box"),
+  /PDF_TEXT_UNSUPPORTED/,
+);
 
 const parsedMixed = parseProducerRequestBody({
   document_id: "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
@@ -119,6 +141,29 @@ validateCustomerPdfBytes(validHeader);
 const tooLarge = new Uint8Array(CUSTOMER_DOCUMENT_MAX_BYTES + 1);
 tooLarge.set([0x25, 0x50, 0x44, 0x46, 0x2d]);
 assertThrows(() => validateCustomerPdfBytes(tooLarge), /PDF_TOO_LARGE/);
+
+const footnotePdf = await renderFinalInvoicePdf({
+  id: documentId,
+  company_id: companyId,
+  invoice_number: "INV-DASH",
+  invoice_date: "2026-12-20",
+  currency: "INR",
+  taxable_total: 100,
+  tax_total: 18,
+  gross_total: 118,
+  status: "ISSUED",
+  business_name: "Fixture Co",
+  order_number: "OB-100",
+  lines: [{
+    description: "Item — special",
+    sku: "BK-1",
+    actual_dispatch_qty: 1,
+    uom: "CTN",
+    unit_price: 100,
+    line_total: 100,
+  }],
+});
+validateCustomerPdfBytes(footnotePdf);
 
 const pdfBytes = await renderFinalInvoicePdf({
   id: documentId,
@@ -343,5 +388,46 @@ const recovered = await registerCustomerDocumentArtifact({
 });
 assert(recovered.idempotent === false, "orphan object recovery registers the row");
 assert(orphanState.artifacts.length === 1, "artifact row inserted after orphan recovery");
+
+const verifyDocId = "44444444-4444-4333-8444-555555555555";
+const verifyPath = customerDocumentObjectPath(companyId, verifyDocId);
+const verifyState: MockState = {
+  artifacts: [],
+  objects: new Map(),
+  uploadCalls: 0,
+  removeCalls: [],
+};
+let downloadAttempts = 0;
+const verifyAdmin = mockAdmin(verifyState);
+const verifyBucket = verifyAdmin.storage.from("final-invoices");
+verifyAdmin.storage.from = (bucket: string) => ({
+  ...verifyBucket,
+  download: async (path: string) => {
+    downloadAttempts += 1;
+    if (downloadAttempts === 1) {
+      return { data: null, error: { message: "transient read failure" } };
+    }
+    return verifyBucket.download(path);
+  },
+});
+
+let verifyFailed = false;
+try {
+  await registerCustomerDocumentArtifact({
+    admin: verifyAdmin as never,
+    bucket: "final-invoices",
+    objectPath: verifyPath,
+    documentType: "FINAL_INVOICE",
+    documentId: verifyDocId,
+    companyId,
+    pdfBytes,
+  });
+} catch (error) {
+  verifyFailed = error instanceof ProducerError &&
+    error.code === "UPLOAD_VERIFICATION_FAILED";
+}
+assert(verifyFailed, "failed post-upload verification surfaces UPLOAD_VERIFICATION_FAILED");
+assert(verifyState.objects.has(verifyPath), "uploaded object kept when verification download fails");
+assert(verifyState.removeCalls.length === 0, "verification download failure must not remove storage");
 
 console.log("customerDocumentArtifactProducer.test.ts: all assertions passed");
