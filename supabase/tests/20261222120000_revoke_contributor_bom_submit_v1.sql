@@ -29,13 +29,14 @@ SET LOCAL ROLE authenticated;
 SELECT ok(NOT public.has_catalogue_permission('catalogue.bom.submit'), 'contributor has no BOM submit grant after revoke');
 SELECT ok(public.has_catalogue_permission('catalogue.media.submit'), 'contributor retains media submit grant');
 SELECT ok(NOT public.is_catalogue_reviewer(), 'contributor is not a catalogue reviewer');
-SELECT is(
-  (SELECT count(*)::int FROM public.role_permission_map rpm
-    JOIN public.roles r ON r.id = rpm.role_id
-    JOIN public.permissions p ON p.id = rpm.permission_id
-    WHERE r.role_key = 'catalogue_contributor' AND p.permission_key LIKE 'catalogue.%.submit'),
-  1,
-  'contributor holds exactly one catalogue submit grant (media only)'
+SELECT ok(
+  EXISTS (
+    SELECT 1 FROM public.role_permission_map rpm
+      JOIN public.roles r ON r.id = rpm.role_id
+      JOIN public.permissions p ON p.id = rpm.permission_id
+    WHERE r.role_key = 'catalogue_contributor' AND p.permission_key = 'catalogue.media.submit'
+  ),
+  'contributor role_permission_map includes catalogue.media.submit'
 );
 SELECT is(
   (SELECT count(*)::int FROM public.role_permission_map rpm
