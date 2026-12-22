@@ -1,6 +1,6 @@
 begin;
 -- Contract coverage for 20261222150000_production_batch_code_v1.sql.
-select plan(37);
+select plan(47);
 
 insert into public.users (id, role) values
   ('15000000-0000-0000-0000-000000000001', 'PROD_FUSION'),
@@ -36,13 +36,37 @@ select is(public.production_house_code_v1('SOMETHING_NEW'), null::text, 'an unkn
 set local request.jwt.claim.sub = '15000000-0000-0000-0000-000000000001';
 set local request.jwt.claim.role = 'authenticated';
 
+-- Configured shifts and their IST boundaries (03:30 UTC is 09:00 IST).
+select is(
+  (select string_agg(shift_code || ' ' || to_char(starts_at, 'HH24:MI') || '-' || to_char(ends_at, 'HH24:MI')
+     || case when festival_only then ' festival' else '' end, ', ' order by shift_code)
+     from public.production_shift_windows_v1),
+  'A 09:00-13:00, B 14:00-19:00, C 20:00-01:00 festival', 'the three owner-defined shifts are seeded');
+select is(public.production_shift_date_v1('2026-12-22 03:30+00', '09:00', '13:00'), '2026-12-22'::date, 'A opens at 09:00 IST');
+select is(public.production_shift_date_v1('2026-12-22 07:30+00', '09:00', '13:00'), null::date, 'A is closed at 13:00 IST');
+select is(public.production_shift_date_v1('2026-12-22 19:00+00', '20:00', '01:00'), '2026-12-22'::date, 'C at 00:30 IST belongs to the previous day');
+select is(public.production_shift_date_v1('2026-12-22 19:30+00', '20:00', '01:00'), null::date, 'C is closed at 01:00 IST');
+select is((select count(*)::int from public.production_festival_days_v1), 0, 'no festival dates are assumed');
+select is(has_function_privilege('anon', 'public.set_production_festival_day_v1(date,boolean)', 'execute'), false, 'anon cannot mark festival days');
 select throws_ok(
-  $$ select public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'A', 'req-none') $$,
-  'P0001', 'Shift A is not configured', 'minting fails closed until shift windows exist');
+  $$ select public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'Z', 'req-none') $$,
+  'P0001', 'Shift Z is not configured', 'an unknown shift cannot mint');
 
--- All-day windows keep the test independent of the wall clock.
-insert into public.production_shift_windows_v1 (shift_code, starts_at, ends_at) values
-  ('A', '00:00', '24:00'), ('B', '00:00', '24:00');
+-- All-day windows keep the minting tests independent of the wall clock (rolled back with the test).
+update public.production_shift_windows_v1 set starts_at = '00:00', ends_at = '24:00';
+
+select throws_like(
+  $$ select public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'C', 'req-c') $$,
+  'Shift C runs on festival days only%', 'C is closed on an unmarked day');
+select throws_ok(
+  $$ select public.set_production_festival_day_v1((clock_timestamp() at time zone 'Asia/Kolkata')::date, true) $$,
+  '42501', 'Not authorised', 'a department user cannot open the festival shift');
+set local request.jwt.claim.sub = '15000000-0000-0000-0000-000000000003';
+select public.set_production_festival_day_v1((clock_timestamp() at time zone 'Asia/Kolkata')::date, true);
+set local request.jwt.claim.sub = '15000000-0000-0000-0000-000000000001';
+select matches(
+  (public.mint_production_batch_v1('35000000-0000-0000-0000-000000000002', 'C', 'req-c')).batch_code,
+  '^OAS-FU-[0-9]{6}-C-0001$', 'C mints once the day is marked');
 create temp table expected as
   select 'OAS-FU-' || to_char((clock_timestamp() at time zone 'Asia/Kolkata')::date, 'YYMMDD') || '-' as prefix;
 

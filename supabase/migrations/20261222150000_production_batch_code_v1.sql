@@ -7,7 +7,9 @@
 --          the batch it was actually made from.
 --
 -- Fail-closed by design:
---   * No shift windows are seeded. Minting is refused until the owner configures them.
+--   * Shifts (IST, end-exclusive): A 09:00-13:00, B 14:00-19:00, and C 20:00-01:00 on festival
+--     days only. Minting outside an active window is refused.
+--   * No festival dates are seeded; shift C stays closed until a production manager adds the day.
 --   * A department without a house code cannot mint. (Core's taxonomy folds dates into
 --     FUSION_SWEETS and semi_prepared into ARABIC_SWEETS, so those mint FU and AR.)
 --   * A value starting 'OAS-' is accepted on a job or output only if Core minted it for that job.
@@ -19,7 +21,21 @@ CREATE TABLE IF NOT EXISTS public.production_shift_windows_v1 (
   shift_code text PRIMARY KEY CHECK (shift_code ~ '^[A-Z]$'),
   starts_at time NOT NULL,
   ends_at time NOT NULL,
+  festival_only boolean NOT NULL DEFAULT false,
   CONSTRAINT production_shift_windows_v1_nonempty CHECK (starts_at <> ends_at)
+);
+
+INSERT INTO public.production_shift_windows_v1 (shift_code, starts_at, ends_at, festival_only) VALUES
+  ('A', '09:00', '13:00', false),
+  ('B', '14:00', '19:00', false),
+  ('C', '20:00', '01:00', true)
+ON CONFLICT (shift_code) DO NOTHING;
+
+-- festival_date is the shift's IST start date: a C shift running past midnight belongs to the day it began.
+CREATE TABLE IF NOT EXISTS public.production_festival_days_v1 (
+  festival_date date PRIMARY KEY,
+  added_by uuid NOT NULL REFERENCES public.users (id) ON DELETE RESTRICT,
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS public.production_batch_policy_v1 (
@@ -65,16 +81,19 @@ CREATE INDEX IF NOT EXISTS production_batches_v1_job_idx ON public.production_ba
 CREATE INDEX IF NOT EXISTS production_batches_v1_parent_idx ON public.production_batches_v1 (parent_batch_id);
 
 ALTER TABLE public.production_shift_windows_v1 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.production_festival_days_v1 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.production_batch_policy_v1 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.production_batch_sequences_v1 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.production_batches_v1 ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.production_shift_windows_v1, public.production_batch_policy_v1,
-  public.production_batch_sequences_v1, public.production_batches_v1
+  public.production_batch_sequences_v1, public.production_batches_v1, public.production_festival_days_v1
   FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT ON public.production_shift_windows_v1, public.production_batches_v1 TO authenticated, service_role;
+GRANT SELECT ON public.production_shift_windows_v1, public.production_batches_v1, public.production_festival_days_v1 TO authenticated, service_role;
 
 CREATE POLICY production_shift_windows_v1_staff_read ON public.production_shift_windows_v1
+  FOR SELECT TO authenticated USING (public.is_internal_staff(auth.uid()));
+CREATE POLICY production_festival_days_v1_staff_read ON public.production_festival_days_v1
   FOR SELECT TO authenticated USING (public.is_internal_staff(auth.uid()));
 CREATE POLICY production_batches_v1_staff_read ON public.production_batches_v1
   FOR SELECT TO authenticated USING (public.is_internal_staff(auth.uid()));
@@ -132,6 +151,30 @@ BEGIN
 END;
 $$;
 
+-- Opens (p_is_festival true) or closes the festival-only shift for one date.
+CREATE OR REPLACE FUNCTION public.set_production_festival_day_v1(p_date date, p_is_festival boolean)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  v_actor_id uuid := auth.uid();
+  v_actor_role text;
+BEGIN
+  SELECT role INTO v_actor_role FROM public.users WHERE id = v_actor_id;
+  IF v_actor_id IS NULL OR NOT public.is_internal_staff(v_actor_id)
+     OR upper(coalesce(v_actor_role, '')) NOT IN ('SUPER_ADMIN', 'ADMIN', 'OPERATIONS_MANAGER', 'PRODUCTION_MANAGER') THEN
+    RAISE EXCEPTION 'Not authorised' USING ERRCODE = '42501';
+  END IF;
+  IF p_date IS NULL OR p_is_festival IS NULL THEN
+    RAISE EXCEPTION 'A date and a festival flag are required';
+  END IF;
+  IF p_is_festival THEN
+    INSERT INTO public.production_festival_days_v1 (festival_date, added_by)
+    VALUES (p_date, v_actor_id) ON CONFLICT (festival_date) DO NOTHING;
+  ELSE
+    DELETE FROM public.production_festival_days_v1 WHERE festival_date = p_date;
+  END IF;
+END;
+$$;
+
 -- There is deliberately no batch-code parameter: the client cannot supply one.
 CREATE OR REPLACE FUNCTION public.mint_production_batch_v1(
   p_job_id uuid,
@@ -178,6 +221,10 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Shift % is not configured', p_shift_code; END IF;
   v_date := public.production_shift_date_v1(clock_timestamp(), v_window.starts_at, v_window.ends_at);
   IF v_date IS NULL THEN RAISE EXCEPTION 'Shift % is not active now', p_shift_code; END IF;
+  IF v_window.festival_only
+     AND NOT EXISTS (SELECT 1 FROM public.production_festival_days_v1 WHERE festival_date = v_date) THEN
+    RAISE EXCEPTION 'Shift % runs on festival days only; % is not marked as one', p_shift_code, v_date;
+  END IF;
 
   INSERT INTO public.production_batch_sequences_v1 AS s (house_code, mfg_date, shift_code, last_seq)
   VALUES (v_house, v_date, p_shift_code, 1)
@@ -293,6 +340,8 @@ REVOKE ALL ON FUNCTION public.production_house_code_v1(text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.production_shift_date_v1(timestamptz, time, time) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.production_house_code_v1(text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.production_shift_date_v1(timestamptz, time, time) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.set_production_festival_day_v1(date, boolean) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.set_production_festival_day_v1(date, boolean) TO authenticated;
 REVOKE ALL ON FUNCTION public.mint_production_batch_v1(uuid, text, text) FROM PUBLIC, anon, service_role;
 REVOKE ALL ON FUNCTION public.mint_production_batch_child_v1(uuid, text, text) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.mint_production_batch_v1(uuid, text, text) TO authenticated;
