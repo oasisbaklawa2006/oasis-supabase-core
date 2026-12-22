@@ -8,12 +8,12 @@ Service-role-only Edge Function that:
 
 1. Accepts `document_id` + `document_type` (`FINAL_INVOICE` | `PROFORMA_INVOICE`).
 2. Re-reads canonical issued document facts and company ownership from Core; rejects non-`ISSUED` records.
-3. Renders frozen invoice facts to `application/pdf`; enforces `%PDF-` header and **1–20 MiB** (Buyer #153 alignment).
+3. Renders frozen invoice facts to `application/pdf`; enforces `%PDF-` header and **1 byte–20 MiB** (Buyer #153 alignment; minimum is not 1 MiB).
 4. Uploads with `upsert: false` to:
    - `final-invoices/<company_id>/<invoice_id>.pdf`
    - `proforma-invoices/<company_id>/<proforma_id>.pdf`
    (Flat customer paths; ledger generators keep `{company_id}/{invoice_id}/{filename}` subfolders.)
-5. Verifies upload via download + byte validation; inserts `customer_document_artifacts` with idempotent retry on unique conflicts; removes the storage object if registration fails after upload.
+5. Verifies upload via download + byte validation; inserts `customer_document_artifacts` with idempotent retry on unique conflicts; recovers orphan storage objects missing a row; removes the storage object only when post-upload verification fails (never on uncertain insert errors).
 
 ## Auth
 

@@ -4,7 +4,9 @@ import {
   bucketForDocumentType,
   CUSTOMER_DOCUMENT_MAX_BYTES,
   customerDocumentObjectPath,
+  normalizeProducerUuid,
   parseProducerRequestBody,
+  pdfSafeText,
   ProducerError,
   registerCustomerDocumentArtifact,
   renderFinalInvoicePdf,
@@ -51,10 +53,21 @@ assert(
 );
 
 const parsed = parseProducerRequestBody({
-  document_id: documentId,
+  document_id: documentId.toUpperCase(),
   document_type: "FINAL_INVOICE",
 });
-assert(parsed.document_id === documentId, "parsed id");
+assert(parsed.document_id === normalizeProducerUuid(documentId), "parsed id is lowercase");
+
+assert(pdfSafeText("Price ₹99") === "Price Rs.99", "rupee symbol is WinAnsi-safe");
+
+const parsedMixed = parseProducerRequestBody({
+  document_id: "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
+  document_type: "FINAL_INVOICE",
+});
+assert(
+  parsedMixed.document_id === "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+  "mixed-case UUID input normalizes",
+);
 
 assertThrows(
   () => parseProducerRequestBody({ document_id: "not-uuid", document_type: "FINAL_INVOICE" }),
@@ -130,6 +143,54 @@ const pdfBytes = await renderFinalInvoicePdf({
 });
 assert(pdfBytes.byteLength > 100, "pdf renders");
 validateCustomerPdfBytes(pdfBytes);
+
+const rupeePdf = await renderFinalInvoicePdf({
+  id: documentId,
+  company_id: companyId,
+  invoice_number: "INV-RUPEE",
+  invoice_date: "2026-12-20",
+  currency: "INR",
+  taxable_total: 100,
+  tax_total: 18,
+  gross_total: 118,
+  status: "ISSUED",
+  business_name: "₹ Sweet Traders",
+  order_number: "OB-100",
+  lines: [{
+    description: "Line with ₹ in label",
+    sku: "BK-1",
+    actual_dispatch_qty: 1,
+    uom: "CTN",
+    unit_price: 100,
+    line_total: 100,
+  }],
+});
+validateCustomerPdfBytes(rupeePdf);
+
+const manyLines = Array.from({ length: 40 }, (_, i) => ({
+  description: `Line item ${i + 1}`,
+  sku: `SKU-${i + 1}`,
+  actual_dispatch_qty: 1,
+  uom: "CTN",
+  unit_price: 10,
+  line_total: 10,
+}));
+const paginatedPdf = await renderFinalInvoicePdf({
+  id: documentId,
+  company_id: companyId,
+  invoice_number: "INV-MANY",
+  invoice_date: "2026-12-20",
+  currency: "INR",
+  taxable_total: 400,
+  tax_total: 72,
+  gross_total: 472,
+  status: "ISSUED",
+  business_name: "Fixture Co",
+  order_number: "OB-100",
+  lines: manyLines,
+});
+assert(paginatedPdf.byteLength > pdfBytes.byteLength, "many-line invoice paginates");
+validateCustomerPdfBytes(paginatedPdf);
 
 type MockState = {
   artifacts: Record<string, unknown>[];
@@ -259,8 +320,28 @@ try {
 }
 assert(registrationFailed, "registration failure surfaces as ProducerError");
 assert(
-  failState.removeCalls.includes(customerDocumentObjectPath(companyId, failDocId)),
-  "orphan object removed after registration failure",
+  failState.removeCalls.length === 0,
+  "uncertain registration failure must not delete the storage object",
 );
+
+const orphanDocId = "33333333-3333-4333-8444-555555555555";
+const orphanPath = customerDocumentObjectPath(companyId, orphanDocId);
+const orphanState: MockState = {
+  artifacts: [],
+  objects: new Map([[orphanPath, pdfBytes]]),
+  uploadCalls: 0,
+  removeCalls: [],
+};
+const recovered = await registerCustomerDocumentArtifact({
+  admin: mockAdmin(orphanState) as never,
+  bucket: "final-invoices",
+  objectPath: orphanPath,
+  documentType: "FINAL_INVOICE",
+  documentId: orphanDocId,
+  companyId,
+  pdfBytes,
+});
+assert(recovered.idempotent === false, "orphan object recovery registers the row");
+assert(orphanState.artifacts.length === 1, "artifact row inserted after orphan recovery");
 
 console.log("customerDocumentArtifactProducer.test.ts: all assertions passed");
