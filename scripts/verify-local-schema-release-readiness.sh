@@ -159,6 +159,16 @@ set -e
 
 echo 'LOCAL_SCHEMA_RELEASE_READINESS: pgTAP contracts passed.'
 
+# Rehearse the actual #745 migration against explicitly seeded drift on the
+# already validated loopback disposable database. The SQL rolls itself back.
+if ! PGCONNECT_TIMEOUT=10 PGAPPNAME='oasis-local-bom-revoke-rehearsal' \
+  psql "$local_db_url" -X -q -v ON_ERROR_STOP=1 \
+    -f scripts/sql/rehearse-catalogue-bom-submit-revoke-v1.sql; then
+  fail 'catalogue contributor BOM grant revoke rehearsal failed'
+fi
+
+echo 'LOCAL_SCHEMA_RELEASE_READINESS: catalogue contributor BOM revoke rehearsal passed.'
+
 if ! DB_URL="$local_db_url" bash scripts/test-oasis-drift-watch-ro-local-replay.sh; then
   fail 'oasis_drift_watch_ro local replay privilege harness failed'
 fi
