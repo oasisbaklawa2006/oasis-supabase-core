@@ -1,7 +1,7 @@
 -- Producer v1 path + grant behaviour pins (flat company_id/document_id.pdf objects).
 -- Complements 20261220130000_customer_documents_download_grant_contract_v1.sql (#736).
 begin;
-select plan(7);
+select plan(6);
 
 select has_index(
   'public',
