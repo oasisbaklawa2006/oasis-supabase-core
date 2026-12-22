@@ -1,0 +1,144 @@
+begin;
+-- Contract coverage for 20261222150000_production_batch_code_v1.sql.
+select plan(37);
+
+insert into public.users (id, role) values
+  ('15000000-0000-0000-0000-000000000001', 'PROD_FUSION'),
+  ('15000000-0000-0000-0000-000000000002', 'PROD_ARABIC'),
+  ('15000000-0000-0000-0000-000000000003', 'SUPER_ADMIN');
+insert into public.products (id, name, category, sku, hsn_code, production_department) values
+  ('25000000-0000-0000-0000-000000000001', 'Batch Fixture Bar', 'sweets', 'BATCH-FIXTURE', '1905', 'fusion_sweets');
+insert into public.production_jobs (id, product_id, department, assigned_qty, status) values
+  ('35000000-0000-0000-0000-000000000001', '25000000-0000-0000-0000-000000000001', 'fusion_sweets', 40, 'in_production'),
+  ('35000000-0000-0000-0000-000000000002', '25000000-0000-0000-0000-000000000001', 'fusion_sweets', 40, 'in_production'),
+  ('35000000-0000-0000-0000-000000000003', '25000000-0000-0000-0000-000000000001', 'dates', 10, 'in_production');
+
+-- Access surface.
+select is(has_function_privilege('anon', 'public.mint_production_batch_v1(uuid,text,text)', 'execute'), false, 'anon cannot mint');
+select is(has_function_privilege('anon', 'public.mint_production_batch_child_v1(uuid,text,text)', 'execute'), false, 'anon cannot mint a child');
+select is(has_table_privilege('authenticated', 'public.production_batches_v1', 'insert'), false, 'authenticated cannot insert batch rows directly');
+select is(has_table_privilege('service_role', 'public.production_batches_v1', 'insert'), false, 'service_role cannot insert batch rows directly');
+select hasnt_function('public', 'mint_production_batch_v1', array['uuid','text','text','text'], 'no overload accepts a client batch code');
+
+-- IST shift-start date.
+select is(public.production_shift_date_v1('2026-12-22 04:00+00', '06:00', '14:00'), '2026-12-22'::date, 'day shift uses the IST date');
+select is(public.production_shift_date_v1('2026-12-21 17:00+00', '22:00', '06:00'), '2026-12-21'::date, 'night shift before midnight IST keeps the start date');
+select is(public.production_shift_date_v1('2026-12-21 20:00+00', '22:00', '06:00'), '2026-12-21'::date, 'night shift after midnight IST keeps the previous start date');
+select is(public.production_shift_date_v1('2026-12-22 06:00+00', '22:00', '06:00'), null::date, 'outside the window there is no shift date');
+
+select is(
+  (select string_agg(code || '=' || coalesce(public.production_house_code_v1(code), '-'), ',' order by code)
+     from public.production_departments),
+  'ARABIC_SWEETS=AR,BAKERY=BK,CHOCOLATES_CONFECTIONERY=CH,FUSION_SWEETS=FU,SEASONED_NUTS_MIXES=NM',
+  'every Core production department has a house code');
+select is(public.production_house_code_v1('SOMETHING_NEW'), null::text, 'an unknown department gets no house code');
+
+set local request.jwt.claim.sub = '15000000-0000-0000-0000-000000000001';
+set local request.jwt.claim.role = 'authenticated';
+
+select throws_ok(
+  $$ select public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'A', 'req-none') $$,
+  'P0001', 'Shift A is not configured', 'minting fails closed until shift windows exist');
+
+-- All-day windows keep the test independent of the wall clock.
+insert into public.production_shift_windows_v1 (shift_code, starts_at, ends_at) values
+  ('A', '00:00', '24:00'), ('B', '00:00', '24:00');
+create temp table expected as
+  select 'OAS-FU-' || to_char((clock_timestamp() at time zone 'Asia/Kolkata')::date, 'YYMMDD') || '-' as prefix;
+
+select is(
+  (public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'A', 'req-1')).batch_code,
+  (select prefix || 'A-0001' from expected), 'first batch has the locked format and sequence 0001');
+select is(
+  (public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'A', 'req-1')).batch_code,
+  (select prefix || 'A-0001' from expected), 'replaying client_request_id returns the same batch');
+select is(
+  (public.mint_production_batch_v1('35000000-0000-0000-0000-000000000002', 'A', 'req-2')).batch_code,
+  (select prefix || 'A-0002' from expected), 'the replay burned no sequence number');
+select is(
+  (public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'B', 'req-3')).batch_code,
+  (select prefix || 'B-0001' from expected), 'each shift has its own sequence');
+select throws_ok(
+  $$ select public.mint_production_batch_v1('35000000-0000-0000-0000-000000000002', 'A', 'req-1') $$,
+  '22023', 'client_request_id was already used with different input', 'client_request_id cannot be reused for another job');
+
+update public.production_batch_sequences_v1 set last_seq = 9999 where shift_code = 'B';
+select throws_like(
+  $$ select public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'B', 'req-full') $$,
+  'Batch sequence exhausted%', 'sequence stops at 9999');
+
+set local request.jwt.claim.sub = '15000000-0000-0000-0000-000000000002';
+select throws_ok(
+  $$ select public.mint_production_batch_v1('35000000-0000-0000-0000-000000000001', 'A', 'req-x') $$,
+  '42501', 'Actor is not authorised for department FUSION_SWEETS', 'another department cannot mint');
+set local request.jwt.claim.sub = '15000000-0000-0000-0000-000000000003';
+select matches(
+  (public.mint_production_batch_v1('35000000-0000-0000-0000-000000000003', 'A', 'req-d')).batch_code,
+  '^OAS-FU-[0-9]{6}-A-[0-9]{4}$', 'a dates job mints under Fusion, as Core classifies it');
+set local request.jwt.claim.sub = '15000000-0000-0000-0000-000000000001';
+
+-- Children: numbered on the base code, never stacked.
+create temp table base as select id, batch_code from public.production_batches_v1 where client_request_id = 'req-1';
+select is(
+  (public.mint_production_batch_child_v1((select id from base), 'R', 'req-r1')).batch_code,
+  (select batch_code || '-R1' from base), 'first rework is -R1');
+select is(
+  (public.mint_production_batch_child_v1((select id from base), 'R', 'req-r2')).batch_code,
+  (select batch_code || '-R2' from base), 'second rework is -R2');
+select is(
+  (public.mint_production_batch_child_v1((select id from base), 'S', 'req-s1')).batch_code,
+  (select batch_code || '-S1' from base), 'first split is -S1');
+select is(
+  (public.mint_production_batch_child_v1(
+     (select id from public.production_batches_v1 where client_request_id = 'req-s1'), 'R', 'req-r3')).batch_code,
+  (select batch_code || '-R3' from base), 'reworking a split child does not stack suffixes');
+select is(
+  (select parent_batch_id from public.production_batches_v1 where client_request_id = 'req-r3'),
+  (select id from public.production_batches_v1 where client_request_id = 'req-s1'),
+  'parent_batch_id records the split child it came from');
+select is(
+  (public.mint_production_batch_child_v1((select id from base), 'R', 'req-r1')).batch_code,
+  (select batch_code || '-R1' from base), 'child replay is idempotent');
+select throws_ok(
+  $$ select public.mint_production_batch_child_v1((select id from base), 'X', 'req-bad') $$,
+  'P0001', 'Child batch kind must be R (rework) or S (split)', 'only R and S exist');
+
+-- Client-supplied codes.
+select throws_ok(
+  $$ select public.record_production_output('35000000-0000-0000-0000-000000000001', 5, 0, 'OAS-FU-261222-A-9999', 'corr-forge') $$,
+  '23514', 'Batch code was not minted by Core for this job', 'a forged OAS code is rejected');
+select throws_ok(
+  $$ select public.record_production_output('35000000-0000-0000-0000-000000000001', 5, 0,
+       (select batch_code from public.production_batches_v1 where client_request_id = 'req-2'), 'corr-other') $$,
+  '23514', 'Batch code was not minted by Core for this job', 'a code minted for another job is rejected');
+select lives_ok(
+  $$ select public.record_production_output('35000000-0000-0000-0000-000000000001', 5, 0, (select batch_code from base), 'corr-ok') $$,
+  'the minted code for this job is accepted');
+select lives_ok(
+  $$ select public.record_production_output('35000000-0000-0000-0000-000000000001', 1, 0, 'LEGACY-1', 'corr-legacy') $$,
+  'free-text codes still work while require_minted_codes is false');
+
+update public.production_batch_policy_v1 set require_minted_codes = true;
+select throws_ok(
+  $$ select public.record_production_output('35000000-0000-0000-0000-000000000001', 1, 0, 'LEGACY-2', 'corr-legacy-2') $$,
+  '23514', 'Batch code was not minted by Core for this job', 'free-text codes are rejected once enforcement is on');
+select throws_ok(
+  $$ update public.production_jobs set batch_number = 'LEGACY-3' where id = '35000000-0000-0000-0000-000000000002' $$,
+  '23514', 'Batch code was not minted by Core for this job', 'direct job writes are covered too');
+select lives_ok(
+  $$ select public.record_production_output('35000000-0000-0000-0000-000000000001', 1, 0, null, 'corr-null') $$,
+  'output without a batch number is unchanged');
+
+select is((select count(*)::int from public.production_job_outputs where job_id = '35000000-0000-0000-0000-000000000001'), 3,
+  'rejected writes recorded nothing');
+
+-- Append-only ledger.
+select throws_ok(
+  $$ update public.production_batches_v1 set batch_code = 'OAS-FU-000000-A-0000' where client_request_id = 'req-1' $$,
+  'P0001', 'Production batch records are append-only', 'batch rows cannot be updated');
+select throws_ok(
+  $$ delete from public.production_batches_v1 where client_request_id = 'req-r3' $$,
+  'P0001', 'Production batch records are append-only', 'batch rows cannot be deleted');
+
+select * from finish();
+rollback;
