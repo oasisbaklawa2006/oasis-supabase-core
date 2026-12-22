@@ -23,12 +23,6 @@ SELECT ok(
   EXISTS (SELECT 1 FROM public.permissions WHERE permission_key = 'catalogue.bom.submit'),
   'catalogue.bom.submit permission exists for other roles'
 );
-
-SET LOCAL request.jwt.claim.sub = 'b5600000-0000-4000-8000-000000000002';
-SET LOCAL ROLE authenticated;
-SELECT ok(NOT public.has_catalogue_permission('catalogue.bom.submit'), 'contributor has no BOM submit grant after revoke');
-SELECT ok(public.has_catalogue_permission('catalogue.media.submit'), 'contributor retains media submit grant');
-SELECT ok(NOT public.is_catalogue_reviewer(), 'contributor is not a catalogue reviewer');
 SELECT ok(
   EXISTS (
     SELECT 1 FROM public.role_permission_map rpm
@@ -46,6 +40,12 @@ SELECT is(
   0,
   'no role_permission_map row links contributor to catalogue.bom.submit'
 );
+
+SET LOCAL request.jwt.claim.sub = 'b5600000-0000-4000-8000-000000000002';
+SET LOCAL ROLE authenticated;
+SELECT ok(NOT public.has_catalogue_permission('catalogue.bom.submit'), 'contributor has no BOM submit grant after revoke');
+SELECT ok(public.has_catalogue_permission('catalogue.media.submit'), 'contributor retains media submit grant');
+SELECT ok(NOT public.is_catalogue_reviewer(), 'contributor is not a catalogue reviewer');
 SELECT throws_ok(
   $$INSERT INTO public.catalogue_bom_drafts
     (id, source_app, target_table, operation, status, submitted_by, payload) VALUES
