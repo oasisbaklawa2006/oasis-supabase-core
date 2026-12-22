@@ -135,16 +135,34 @@ function fmtDate(value: string | null): string {
   });
 }
 
-/** Scripts that WinAnsi Helvetica cannot render; callers fail closed instead of silent glyphs. */
-const NON_WIN_ANSI_SCRIPT_RE =
-  /[\u0600-\u06FF\u0900-\u097F\u0980-\u09FF\u0B80-\u0BFF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/;
+function containsNonWinAnsiScript(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const cp = text.codePointAt(i) ?? 0;
+    if (cp > 0xffff) {
+      i += 1;
+      return true;
+    }
+    if (
+      (cp >= 0x0600 && cp <= 0x06ff) ||
+      (cp >= 0x0900 && cp <= 0x097f) ||
+      (cp >= 0x0980 && cp <= 0x09ff) ||
+      (cp >= 0x0b80 && cp <= 0x0bff) ||
+      (cp >= 0x4e00 && cp <= 0x9fff) ||
+      (cp >= 0x3040 && cp <= 0x30ff) ||
+      (cp >= 0xac00 && cp <= 0xd7af)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Standard Helvetica fonts are WinAnsi-limited; keep invoice text renderable. */
 export function pdfSafeText(text: string): string {
   const normalized = text
     .replace(/\u20B9/g, "Rs.")
     .replace(/[\r\n\t]+/g, " ");
-  if (NON_WIN_ANSI_SCRIPT_RE.test(normalized)) {
+  if (containsNonWinAnsiScript(normalized)) {
     throw new ProducerError("PDF_TEXT_UNSUPPORTED", 422);
   }
   // Latin-1 + ASCII plus explicit WinAnsi punctuation pdf-lib accepts from UTF-16 input.
