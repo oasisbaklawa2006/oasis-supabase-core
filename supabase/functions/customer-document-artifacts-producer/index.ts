@@ -6,6 +6,7 @@ import {
   bucketForDocumentType,
   customerDocumentObjectPath,
   type FinalInvoiceFacts,
+  normalizeProducerUuid,
   parseProducerRequestBody,
   type ProducerDocumentType,
   type ProducerStorageAdmin,
@@ -59,8 +60,8 @@ export async function loadFinalInvoiceFacts(
   }
 
   return {
-    id: invoice.id,
-    company_id: invoice.company_id,
+    id: normalizeProducerUuid(invoice.id),
+    company_id: normalizeProducerUuid(invoice.company_id),
     invoice_number: invoice.invoice_number,
     invoice_date: invoice.invoice_date,
     currency: invoice.currency,
@@ -103,8 +104,8 @@ export async function loadProformaInvoiceFacts(
   const snapCompany = typeof snap.company_id === "string" ? snap.company_id : order.company_id;
 
   return {
-    id: pi.id,
-    company_id: snapCompany,
+    id: normalizeProducerUuid(pi.id),
+    company_id: normalizeProducerUuid(snapCompany),
     customer_visible_pi_number: pi.customer_visible_pi_number,
     issued_at: pi.issued_at,
     status: pi.status,

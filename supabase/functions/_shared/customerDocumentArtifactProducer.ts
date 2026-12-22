@@ -40,6 +40,11 @@ export type ProformaInvoiceFacts = {
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** PostgreSQL UUID columns compare case-insensitively; paths and lookups use lowercase. */
+export function normalizeProducerUuid(value: string): string {
+  return value.trim().toLowerCase();
+}
+
 export function parseProducerRequestBody(raw: unknown): {
   document_id: string;
   document_type: ProducerDocumentType;
@@ -60,7 +65,7 @@ export function parseProducerRequestBody(raw: unknown): {
   ) {
     throw new ProducerError("UNSUPPORTED_DOCUMENT_TYPE", 400);
   }
-  return { document_id, document_type };
+  return { document_id: normalizeProducerUuid(document_id), document_type };
 }
 
 export class ProducerError extends Error {
@@ -89,7 +94,7 @@ export function customerDocumentObjectPath(
   companyId: string,
   documentId: string,
 ): string {
-  return `${companyId}/${documentId}.pdf`;
+  return `${normalizeProducerUuid(companyId)}/${normalizeProducerUuid(documentId)}.pdf`;
 }
 
 export function bucketForDocumentType(
@@ -130,60 +135,120 @@ function fmtDate(value: string | null): string {
   });
 }
 
+/** Standard Helvetica fonts are WinAnsi-limited; keep invoice text renderable. */
+export function pdfSafeText(text: string): string {
+  return text
+    .replace(/\u20B9/g, "Rs.")
+    .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "?");
+}
+
+type PdfFontBundle = {
+  helv: Awaited<ReturnType<PDFDocument["embedFont"]>>;
+  bold: Awaited<ReturnType<PDFDocument["embedFont"]>>;
+  ink: ReturnType<typeof rgb>;
+  mute: ReturnType<typeof rgb>;
+  gold: ReturnType<typeof rgb>;
+};
+
+async function embedPdfFonts(pdf: PDFDocument): Promise<PdfFontBundle> {
+  return {
+    helv: await pdf.embedFont(StandardFonts.Helvetica),
+    bold: await pdf.embedFont(StandardFonts.HelveticaBold),
+    ink: rgb(0.13, 0.16, 0.22),
+    mute: rgb(0.45, 0.49, 0.55),
+    gold: rgb(0.72, 0.52, 0.04),
+  };
+}
+
+const LINE_ROW_HEIGHT = 16;
+const LINE_AREA_BOTTOM = 120;
+
+function drawPaginatedLineRows(
+  pdf: PDFDocument,
+  fonts: PdfFontBundle,
+  title: string,
+  rows: { label: string; qty: string; amount: string }[],
+): void {
+  let page = pdf.getPages().at(-1) ?? pdf.addPage([595, 842]);
+  let y = 650;
+  page.drawText(pdfSafeText(title), { x: 40, y, size: 9, font: fonts.bold, color: fonts.ink });
+  y -= 22;
+
+  for (const row of rows) {
+    if (y < LINE_AREA_BOTTOM) {
+      page = pdf.addPage([595, 842]);
+      y = 790;
+      page.drawText(pdfSafeText(title), { x: 40, y, size: 9, font: fonts.bold, color: fonts.ink });
+      y -= 22;
+    }
+    page.drawText(pdfSafeText(row.label).slice(0, 48), {
+      x: 40,
+      y,
+      size: 9,
+      font: fonts.helv,
+      color: fonts.ink,
+    });
+    page.drawText(pdfSafeText(row.qty), { x: 300, y, size: 9, font: fonts.helv, color: fonts.mute });
+    page.drawText(pdfSafeText(row.amount), {
+      x: 460,
+      y,
+      size: 9,
+      font: fonts.bold,
+      color: fonts.ink,
+    });
+    y -= LINE_ROW_HEIGHT;
+  }
+}
+
+function drawInvoiceTotals(
+  pdf: PDFDocument,
+  fonts: PdfFontBundle,
+  totals: { taxable?: string; tax?: string; total: string; footnote: string },
+): void {
+  const page = pdf.addPage([595, 842]);
+  let y = 96;
+  if (totals.taxable) {
+    page.drawText(pdfSafeText(totals.taxable), { x: 40, y, size: 9, font: fonts.helv, color: fonts.mute });
+    y -= 14;
+  }
+  if (totals.tax) {
+    page.drawText(pdfSafeText(totals.tax), { x: 40, y, size: 9, font: fonts.helv, color: fonts.mute });
+    y -= 14;
+  }
+  page.drawText(pdfSafeText(totals.total), { x: 40, y: Math.min(y, 64), size: 12, font: fonts.bold, color: fonts.gold });
+  page.drawText(pdfSafeText(totals.footnote), { x: 40, y: 40, size: 7, font: fonts.helv, color: fonts.mute });
+}
+
 export async function renderFinalInvoicePdf(
   facts: FinalInvoiceFacts,
 ): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
+  const fonts = await embedPdfFonts(pdf);
   const page = pdf.addPage([595, 842]);
-  const helv = await pdf.embedFont(StandardFonts.Helvetica);
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const ink = rgb(0.13, 0.16, 0.22);
-  const mute = rgb(0.45, 0.49, 0.55);
-  const gold = rgb(0.72, 0.52, 0.04);
 
-  page.drawText("OASIS BAKLAWA", { x: 40, y: 790, size: 18, font: bold, color: ink });
-  page.drawText("Tax Invoice", { x: 40, y: 770, size: 11, font: helv, color: mute });
-  page.drawText(facts.business_name, { x: 40, y: 720, size: 13, font: bold, color: ink });
-  page.drawText(`Invoice: ${facts.invoice_number}`, { x: 40, y: 700, size: 10, font: helv, color: ink });
-  page.drawText(`Order: ${facts.order_number}`, { x: 40, y: 684, size: 10, font: helv, color: mute });
-  page.drawText(`Date: ${fmtDate(facts.invoice_date)}`, { x: 400, y: 790, size: 9, font: helv, color: mute });
+  page.drawText("OASIS BAKLAWA", { x: 40, y: 790, size: 18, font: fonts.bold, color: fonts.ink });
+  page.drawText("Tax Invoice", { x: 40, y: 770, size: 11, font: fonts.helv, color: fonts.mute });
+  page.drawText(pdfSafeText(facts.business_name), { x: 40, y: 720, size: 13, font: fonts.bold, color: fonts.ink });
+  page.drawText(pdfSafeText(`Invoice: ${facts.invoice_number}`), { x: 40, y: 700, size: 10, font: fonts.helv, color: fonts.ink });
+  page.drawText(pdfSafeText(`Order: ${facts.order_number}`), { x: 40, y: 684, size: 10, font: fonts.helv, color: fonts.mute });
+  page.drawText(pdfSafeText(`Date: ${fmtDate(facts.invoice_date)}`), { x: 400, y: 790, size: 9, font: fonts.helv, color: fonts.mute });
 
-  let y = 650;
-  page.drawText("LINE ITEMS", { x: 40, y, size: 9, font: bold, color: ink });
-  y -= 22;
-  for (const line of facts.lines) {
-    if (y < 120) break;
-    const label = line.description || line.sku || "Item";
-    page.drawText(label.slice(0, 48), { x: 40, y, size: 9, font: helv, color: ink });
-    page.drawText(
-      `${line.actual_dispatch_qty} ${line.uom}`,
-      { x: 300, y, size: 9, font: helv, color: mute },
-    );
-    page.drawText(
-      fmtINR(line.line_total, facts.currency),
-      { x: 460, y, size: 9, font: bold, color: ink },
-    );
-    y -= 16;
-  }
+  drawPaginatedLineRows(
+    pdf,
+    fonts,
+    "LINE ITEMS",
+    facts.lines.map((line) => ({
+      label: line.description || line.sku || "Item",
+      qty: `${line.actual_dispatch_qty} ${line.uom}`,
+      amount: fmtINR(line.line_total, facts.currency),
+    })),
+  );
 
-  page.drawText(
-    `Taxable: ${fmtINR(facts.taxable_total, facts.currency)}`,
-    { x: 40, y: 96, size: 9, font: helv, color: mute },
-  );
-  page.drawText(
-    `Tax: ${fmtINR(facts.tax_total, facts.currency)}`,
-    { x: 40, y: 82, size: 9, font: helv, color: mute },
-  );
-  page.drawText(
-    `Total: ${fmtINR(facts.gross_total, facts.currency)}`,
-    { x: 40, y: 64, size: 12, font: bold, color: gold },
-  );
-  page.drawText("Frozen at issue — quantities from dispatch receipt.", {
-    x: 40,
-    y: 40,
-    size: 7,
-    font: helv,
-    color: mute,
+  drawInvoiceTotals(pdf, fonts, {
+    taxable: `Taxable: ${fmtINR(facts.taxable_total, facts.currency)}`,
+    tax: `Tax: ${fmtINR(facts.tax_total, facts.currency)}`,
+    total: `Total: ${fmtINR(facts.gross_total, facts.currency)}`,
+    footnote: "Frozen at issue — quantities from dispatch receipt.",
   });
 
   const bytes = await pdf.save();
@@ -211,49 +276,33 @@ export async function renderProformaInvoicePdf(
   const lines = Array.isArray(snap.lines) ? snap.lines as SnapshotLine[] : [];
 
   const pdf = await PDFDocument.create();
+  const fonts = await embedPdfFonts(pdf);
   const page = pdf.addPage([595, 842]);
-  const helv = await pdf.embedFont(StandardFonts.Helvetica);
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const ink = rgb(0.13, 0.16, 0.22);
-  const mute = rgb(0.45, 0.49, 0.55);
-  const gold = rgb(0.72, 0.52, 0.04);
 
-  page.drawText("OASIS BAKLAWA", { x: 40, y: 790, size: 18, font: bold, color: ink });
-  page.drawText("Proforma Invoice", { x: 40, y: 770, size: 11, font: helv, color: mute });
-  page.drawText(companyName, { x: 40, y: 720, size: 13, font: bold, color: ink });
-  const piNumber = facts.customer_visible_pi_number ?? "—";
-  page.drawText(`PI: ${piNumber}`, { x: 40, y: 700, size: 10, font: helv, color: ink });
-  page.drawText(`Order: ${facts.order_number}`, { x: 40, y: 684, size: 10, font: helv, color: mute });
-  page.drawText(`Issued: ${fmtDate(facts.issued_at)}`, { x: 400, y: 790, size: 9, font: helv, color: mute });
+  page.drawText("OASIS BAKLAWA", { x: 40, y: 790, size: 18, font: fonts.bold, color: fonts.ink });
+  page.drawText("Proforma Invoice", { x: 40, y: 770, size: 11, font: fonts.helv, color: fonts.mute });
+  page.drawText(pdfSafeText(companyName), { x: 40, y: 720, size: 13, font: fonts.bold, color: fonts.ink });
+  const piNumber = facts.customer_visible_pi_number ?? "-";
+  page.drawText(pdfSafeText(`PI: ${piNumber}`), { x: 40, y: 700, size: 10, font: fonts.helv, color: fonts.ink });
+  page.drawText(pdfSafeText(`Order: ${facts.order_number}`), { x: 40, y: 684, size: 10, font: fonts.helv, color: fonts.mute });
+  page.drawText(pdfSafeText(`Issued: ${fmtDate(facts.issued_at)}`), { x: 400, y: 790, size: 9, font: fonts.helv, color: fonts.mute });
 
-  let y = 650;
-  page.drawText("COMMERCIAL LINES (FROZEN)", { x: 40, y, size: 9, font: bold, color: ink });
-  y -= 22;
-  for (const line of lines) {
-    if (y < 120) break;
-    const label = line.product_name || line.sku || "Item";
-    page.drawText(String(label).slice(0, 48), { x: 40, y, size: 9, font: helv, color: ink });
-    page.drawText(
-      `${line.quantity ?? ""} ${line.uom ?? ""}`.trim(),
-      { x: 300, y, size: 9, font: helv, color: mute },
-    );
-    page.drawText(
-      fmtINR(Number(line.line_total ?? 0), currency),
-      { x: 460, y, size: 9, font: bold, color: ink },
-    );
-    y -= 16;
-  }
-
-  page.drawText(
-    `Sales order value: ${fmtINR(salesOrderValue, currency)}`,
-    { x: 40, y: 64, size: 12, font: bold, color: gold },
+  drawPaginatedLineRows(
+    pdf,
+    fonts,
+    "COMMERCIAL LINES (FROZEN)",
+    lines.map((line) => ({
+      label: String(line.product_name || line.sku || "Item"),
+      qty: `${line.quantity ?? ""} ${line.uom ?? ""}`.trim(),
+      amount: fmtINR(Number(line.line_total ?? 0), currency),
+    })),
   );
-  page.drawText("Frozen commercial snapshot at issue.", {
-    x: 40,
-    y: 40,
-    size: 7,
-    font: helv,
-    color: mute,
+
+  drawInvoiceTotals(pdf, fonts, {
+    taxable: "",
+    tax: "",
+    total: `Sales order value: ${fmtINR(salesOrderValue, currency)}`,
+    footnote: "Frozen commercial snapshot at issue.",
   });
 
   const bytes = await pdf.save();
@@ -307,6 +356,104 @@ export type ProducerStorageAdmin = {
   };
 };
 
+function artifactRowMatches(
+  row: ArtifactRow,
+  args: {
+    documentType: ProducerDocumentType;
+    documentId: string;
+    companyId: string;
+    bucket: string;
+    objectPath: string;
+  },
+): boolean {
+  return row.document_type === args.documentType &&
+    row.company_id === args.companyId &&
+    row.bucket_id === args.bucket &&
+    row.object_path === args.objectPath;
+}
+
+async function fetchArtifactRow(
+  admin: ProducerStorageAdmin,
+  documentType: ProducerDocumentType,
+  documentId: string,
+): Promise<ArtifactRow | null> {
+  const { data, error } = await admin.from("customer_document_artifacts")
+    .select("document_type,document_id,company_id,bucket_id,object_path")
+    .eq("document_type", documentType)
+    .eq("document_id", documentId).maybeSingle();
+  if (error) throw new ProducerError("ARTIFACT_LOOKUP_FAILED", 503);
+  return data;
+}
+
+async function verifyStoredPdfObject(
+  admin: ProducerStorageAdmin,
+  bucket: "final-invoices" | "proforma-invoices",
+  objectPath: string,
+): Promise<void> {
+  const { data: downloaded, error: downloadError } = await admin.storage
+    .from(bucket).download(objectPath);
+  if (downloadError || !downloaded) {
+    throw new ProducerError("ARTIFACT_STORAGE_MISSING", 502);
+  }
+  const verified = new Uint8Array(await downloaded.arrayBuffer());
+  validateCustomerPdfBytes(verified);
+}
+
+async function insertArtifactRow(
+  admin: ProducerStorageAdmin,
+  row: {
+    document_type: ProducerDocumentType;
+    document_id: string;
+    company_id: string;
+    bucket_id: string;
+    object_path: string;
+  },
+): Promise<{ ok: true } | { ok: false; code?: string }> {
+  const { error: insertError } = await admin.from("customer_document_artifacts").insert({
+    ...row,
+    content_type: "application/pdf",
+  });
+  if (!insertError) return { ok: true };
+  return { ok: false, code: insertError.code };
+}
+
+async function returnIdempotentArtifact(
+  admin: ProducerStorageAdmin,
+  bucket: "final-invoices" | "proforma-invoices",
+  objectPath: string,
+): Promise<{ ok: true; idempotent: true; object_path: string }> {
+  await verifyStoredPdfObject(admin, bucket, objectPath);
+  return { ok: true, idempotent: true, object_path: objectPath };
+}
+
+async function recoverOrRegisterExistingObject(args: {
+  admin: ProducerStorageAdmin;
+  bucket: "final-invoices" | "proforma-invoices";
+  objectPath: string;
+  documentType: ProducerDocumentType;
+  documentId: string;
+  companyId: string;
+}): Promise<{ ok: true; idempotent: boolean; object_path: string }> {
+  await verifyStoredPdfObject(args.admin, args.bucket, args.objectPath);
+  const inserted = await insertArtifactRow(args.admin, {
+    document_type: args.documentType,
+    document_id: args.documentId,
+    company_id: args.companyId,
+    bucket_id: args.bucket,
+    object_path: args.objectPath,
+  });
+  if (inserted.ok) {
+    return { ok: true, idempotent: false, object_path: args.objectPath };
+  }
+  if (inserted.code === "23505") {
+    const race = await fetchArtifactRow(args.admin, args.documentType, args.documentId);
+    if (race && artifactRowMatches(race, args)) {
+      return returnIdempotentArtifact(args.admin, args.bucket, args.objectPath);
+    }
+  }
+  throw new ProducerError("ARTIFACT_REGISTRATION_FAILED", 502);
+}
+
 export async function registerCustomerDocumentArtifact(args: {
   admin: ProducerStorageAdmin;
   bucket: "final-invoices" | "proforma-invoices";
@@ -316,21 +463,22 @@ export async function registerCustomerDocumentArtifact(args: {
   companyId: string;
   pdfBytes: Uint8Array;
 }): Promise<{ ok: true; idempotent: boolean; object_path: string }> {
-  const existing = await args.admin.from("customer_document_artifacts")
-    .select("document_type,document_id,company_id,bucket_id,object_path")
-    .eq("document_type", args.documentType)
-    .eq("document_id", args.documentId).maybeSingle();
-  if (existing.error) {
-    throw new ProducerError("ARTIFACT_LOOKUP_FAILED", 503);
-  }
-  if (existing.data) {
-    if (
-      existing.data.document_type === args.documentType &&
-      existing.data.company_id === args.companyId &&
-      existing.data.bucket_id === args.bucket &&
-      existing.data.object_path === args.objectPath
-    ) {
-      return { ok: true, idempotent: true, object_path: args.objectPath };
+  const lookupArgs = {
+    documentType: args.documentType,
+    documentId: args.documentId,
+    companyId: args.companyId,
+    bucket: args.bucket,
+    objectPath: args.objectPath,
+  };
+
+  const existing = await fetchArtifactRow(
+    args.admin,
+    args.documentType,
+    args.documentId,
+  );
+  if (existing) {
+    if (artifactRowMatches(existing, lookupArgs)) {
+      return returnIdempotentArtifact(args.admin, args.bucket, args.objectPath);
     }
     throw new ProducerError("ARTIFACT_CONFLICT", 409);
   }
@@ -343,17 +491,15 @@ export async function registerCustomerDocumentArtifact(args: {
   if (uploadError) {
     const msg = uploadError.message.toLowerCase();
     if (msg.includes("already exists") || msg.includes("duplicate")) {
-      const retry = await args.admin.from("customer_document_artifacts")
-        .select("document_type,document_id,company_id,bucket_id,object_path")
-        .eq("document_type", args.documentType)
-        .eq("document_id", args.documentId).maybeSingle();
-      if (
-        retry.data?.object_path === args.objectPath &&
-        retry.data.document_type === args.documentType
-      ) {
-        return { ok: true, idempotent: true, object_path: args.objectPath };
+      const retry = await fetchArtifactRow(
+        args.admin,
+        args.documentType,
+        args.documentId,
+      );
+      if (retry && artifactRowMatches(retry, lookupArgs)) {
+        return returnIdempotentArtifact(args.admin, args.bucket, args.objectPath);
       }
-      throw new ProducerError("STORAGE_OBJECT_EXISTS_UNREGISTERED", 409);
+      return recoverOrRegisterExistingObject(args);
     }
     throw new ProducerError("PDF_UPLOAD_FAILED", 502);
   }
@@ -367,33 +513,24 @@ export async function registerCustomerDocumentArtifact(args: {
   const verified = new Uint8Array(await downloaded.arrayBuffer());
   validateCustomerPdfBytes(verified);
 
-  const { error: insertError } = await args.admin.from(
-    "customer_document_artifacts",
-  ).insert({
+  const inserted = await insertArtifactRow(args.admin, {
     document_type: args.documentType,
     document_id: args.documentId,
     company_id: args.companyId,
     bucket_id: args.bucket,
     object_path: args.objectPath,
-    content_type: "application/pdf",
   });
 
-  if (insertError) {
-    if (insertError.code === "23505") {
-      const race = await args.admin.from("customer_document_artifacts")
-        .select("document_type,document_id,company_id,bucket_id,object_path")
-        .eq("document_type", args.documentType)
-        .eq("document_id", args.documentId).maybeSingle();
-      if (
-        race.data?.object_path === args.objectPath &&
-        race.data.document_type === args.documentType
-      ) {
-        return { ok: true, idempotent: true, object_path: args.objectPath };
-      }
-    }
-    await args.admin.storage.from(args.bucket).remove([args.objectPath]);
-    throw new ProducerError("ARTIFACT_REGISTRATION_FAILED", 502);
+  if (inserted.ok) {
+    return { ok: true, idempotent: false, object_path: args.objectPath };
   }
 
-  return { ok: true, idempotent: false, object_path: args.objectPath };
+  if (inserted.code === "23505") {
+    const race = await fetchArtifactRow(args.admin, args.documentType, args.documentId);
+    if (race && artifactRowMatches(race, lookupArgs)) {
+      return returnIdempotentArtifact(args.admin, args.bucket, args.objectPath);
+    }
+  }
+
+  throw new ProducerError("ARTIFACT_REGISTRATION_FAILED", 502);
 }
