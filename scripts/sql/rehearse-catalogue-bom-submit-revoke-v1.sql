@@ -1,7 +1,6 @@
 -- Core #745 / migration 20261222120000.
 -- Local release-readiness rehearsal only. The caller validates a loopback DB URL.
 -- Re-introduce real permission drift, apply the actual migration, and roll back.
-\set ON_ERROR_STOP on
 BEGIN;
 
 -- Prove the fixture starts from the exact catalogue role and permission.
@@ -118,14 +117,6 @@ BEGIN
   END IF;
 END $$;
 
--- psql runs on the host, unlike the pg_prove container which only mounts tests.
--- Execute the checked-in migration itself; never duplicate its DELETE here.
-\ir ../../supabase/migrations/20261222120000_revoke_contributor_bom_submit_v1.sql
-SELECT pg_temp.assert_bom_revoke_rehearsal();
-
--- A second execution must be a no-op for all the same protected records.
-\ir ../../supabase/migrations/20261222120000_revoke_contributor_bom_submit_v1.sql
-SELECT pg_temp.assert_bom_revoke_rehearsal();
-
-ROLLBACK;
-\echo BOM_REVOKE_REHEARSAL_PASS
+-- The local runner applies the actual migration twice and calls this session-
+-- local assertion after each application. It then explicitly rolls back. An
+-- ON_ERROR_STOP failure disconnects the same transaction without committing.

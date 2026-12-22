@@ -14,8 +14,6 @@ exclude_paths:
   # parse either and reports false 'syntax error' findings. Exact path only; executed read-only
   # by the governed first-deploy workflow via psql -f.
   - 'scripts/sql/verify-gifting-enquiries-production-db-prerequisites.sql'
-  # psql rehearsal for #745 BOM revoke: \set / \ir / \echo; enforced by verify-local-schema-release-readiness.
-  - 'scripts/sql/rehearse-catalogue-bom-submit-revoke-v1.sql'
   # PostgreSQL-specific read-only release certification: Codacy's SQL Server
   # compatibility parser incorrectly requires T-SQL SET QUOTED_IDENTIFIER.
   # The query remains enforced by the protected production release workflow.

@@ -160,10 +160,16 @@ set -e
 echo 'LOCAL_SCHEMA_RELEASE_READINESS: pgTAP contracts passed.'
 
 # Rehearse the actual #745 migration against explicitly seeded drift on the
-# already validated loopback disposable database. The SQL rolls itself back.
+# already validated loopback disposable database. All commands use one psql
+# session and transaction; rollback is explicit and ON_ERROR_STOP fails closed.
 if ! PGCONNECT_TIMEOUT=10 PGAPPNAME='oasis-local-bom-revoke-rehearsal' \
   psql "$local_db_url" -X -q -v ON_ERROR_STOP=1 \
-    -f scripts/sql/rehearse-catalogue-bom-submit-revoke-v1.sql; then
+    -f scripts/sql/rehearse-catalogue-bom-submit-revoke-v1.sql \
+    -f supabase/migrations/20261222120000_revoke_contributor_bom_submit_v1.sql \
+    -c 'SELECT pg_temp.assert_bom_revoke_rehearsal();' \
+    -f supabase/migrations/20261222120000_revoke_contributor_bom_submit_v1.sql \
+    -c 'SELECT pg_temp.assert_bom_revoke_rehearsal();' \
+    -c 'ROLLBACK;'; then
   fail 'catalogue contributor BOM grant revoke rehearsal failed'
 fi
 
