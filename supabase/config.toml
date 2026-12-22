@@ -114,3 +114,8 @@ verify_jwt = false
 # No deployment authorized by this config entry.
 [functions.submit-central-scan]
 verify_jwt = true
+
+# Task 07a: service-role-only PDF producer for customer_document_artifacts.
+# Repository-ready; deploy only through an owner-gated Core Edge release (not Production by default).
+[functions.customer-document-artifacts-producer]
+verify_jwt = true
