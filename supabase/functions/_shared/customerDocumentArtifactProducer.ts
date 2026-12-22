@@ -139,37 +139,19 @@ function fmtDate(value: string | null): string {
 const NON_WIN_ANSI_SCRIPT_RE =
   /[\u0600-\u06FF\u0900-\u097F\u0980-\u09FF\u0B80-\u0BFF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/;
 
-const PDF_HELVETICA_EXTRA_SCALARS = new Set([
-  0x2013, // en dash
-  0x2014, // em dash
-  0x2018, // left single quotation mark
-  0x2019, // right single quotation mark
-  0x201c, // left double quotation mark
-  0x201d, // right double quotation mark
-  0x2026, // ellipsis
-  0x20ac, // euro sign
-  0x2122, // trade mark sign
-]);
-
-function isPdfHelveticaScalar(codePoint: number): boolean {
-  if (codePoint === 0x20 || (codePoint >= 0x21 && codePoint <= 0x7e)) return true;
-  if (codePoint >= 0xa0 && codePoint <= 0xff) return true;
-  return PDF_HELVETICA_EXTRA_SCALARS.has(codePoint);
-}
-
 /** Standard Helvetica fonts are WinAnsi-limited; keep invoice text renderable. */
 export function pdfSafeText(text: string): string {
-  let normalized = text.replace(/\u20B9/g, "Rs.");
-  normalized = normalized.replace(/[\r\n\t]+/g, " ");
+  const normalized = text
+    .replace(/\u20B9/g, "Rs.")
+    .replace(/[\r\n\t]+/g, " ");
   if (NON_WIN_ANSI_SCRIPT_RE.test(normalized)) {
     throw new ProducerError("PDF_TEXT_UNSUPPORTED", 422);
   }
-  let out = "";
-  for (const char of normalized) {
-    const cp = char.codePointAt(0) ?? 0;
-    out += isPdfHelveticaScalar(cp) ? char : "?";
-  }
-  return out;
+  // Latin-1 + ASCII plus explicit WinAnsi punctuation pdf-lib accepts from UTF-16 input.
+  return normalized.replace(
+    /[^\u0020-\u007E\u00A0-\u00FF\u2013\u2014\u2018\u2019\u201C\u201D\u2026\u20AC\u2122]/g,
+    "?",
+  );
 }
 
 type PdfFontBundle = {

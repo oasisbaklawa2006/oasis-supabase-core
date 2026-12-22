@@ -400,7 +400,7 @@ const verifyState: MockState = {
 let downloadAttempts = 0;
 const verifyAdmin = mockAdmin(verifyState);
 const verifyBucket = verifyAdmin.storage.from("final-invoices");
-verifyAdmin.storage.from = (bucket: string) => ({
+verifyAdmin.storage.from = (_bucket: string) => ({
   ...verifyBucket,
   download: async (path: string) => {
     downloadAttempts += 1;
