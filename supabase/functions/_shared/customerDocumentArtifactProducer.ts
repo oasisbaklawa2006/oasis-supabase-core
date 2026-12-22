@@ -139,7 +139,7 @@ function fmtDate(value: string | null): string {
 export function pdfSafeText(text: string): string {
   return text
     .replace(/\u20B9/g, "Rs.")
-    .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "?");
+    .replace(/[^\t\n\r\x20-\x7E\xA0-\xFF]/g, "?");
 }
 
 type PdfFontBundle = {
