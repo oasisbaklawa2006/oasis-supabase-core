@@ -13,7 +13,7 @@ Service-role-only Edge Function that:
    - `final-invoices/<company_id>/<invoice_id>.pdf`
    - `proforma-invoices/<company_id>/<proforma_id>.pdf`
    (Flat customer paths; ledger generators keep `{company_id}/{invoice_id}/{filename}` subfolders.)
-5. Verifies upload via download + byte validation; inserts `customer_document_artifacts` with idempotent retry on unique conflicts; recovers orphan storage objects missing a row; removes the storage object only when post-upload verification fails (never on uncertain insert errors).
+5. Verifies upload via download + byte validation; inserts `customer_document_artifacts` with idempotent retry on unique conflicts; recovers orphan storage objects missing a row; retains the uploaded object if post-upload verification fails and attempts recovery on a later request; never deletes it on uncertain insert errors.
 
 ## Auth
 
