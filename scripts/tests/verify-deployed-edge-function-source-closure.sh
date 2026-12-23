@@ -19,6 +19,7 @@ cp supabase/functions/whatsapp-content-interpret/sanitize.ts "$checkout/whatsapp
 cp supabase/functions/whatsapp-content-interpret/types.ts "$checkout/whatsapp-content-interpret/"
 cp supabase/functions/_shared/geminiProvider.ts "$checkout/_shared/"
 cp supabase/functions/_shared/integrationRetryContract.ts "$checkout/_shared/"
+cp supabase/functions/_shared/adminProvisionUser.ts "$checkout/_shared/"
 cp supabase/functions/_shared/trustedServiceRoleAuthorization.ts "$checkout/_shared/"
 cp supabase/functions/_shared/whatsappGovernedMediaFetch.ts "$checkout/_shared/"
 
