@@ -1,7 +1,7 @@
 import {
   buildOrderTemplate,
   parseOrderTemplates,
-  sendOrderTemplate,
+  sendOrderNotice,
   templateParameter,
   type TemplateSendResult,
 } from "./orderNoticeTemplates.ts";
@@ -19,24 +19,21 @@ const assertEquals = (actual: unknown, expected: unknown, label: string) => {
 type Row = Record<string, unknown>;
 const ALL = "order_confirmed:en_US,order_shipped:en_US,order_delivered:en_US";
 
-/** In-memory tables with the outbox's unique (source, key) index. */
-function fakeAdmin(status = "dispatched") {
-  const tables: Record<string, Row[]> = {
-    orders: [{
-      id: "order-1",
-      company_id: "company-1",
-      order_number: "OB-1042",
-      status,
-    }],
-    companies: [{ id: "company-1", business_name: "Test Sweets" }],
-    notification_outbox: [],
-  };
-  const from = (table: string) => {
+const TARGET: Row = {
+  phone: "919800000000",
+  customer: "Test Sweets",
+  order_number: "OB-1042",
+};
+
+/** An in-memory outbox with its unique (source, key) index. */
+function fakeAdmin(target: { data: Row | null; error: unknown }) {
+  const rows: Row[] = [];
+  const calls: unknown[] = [];
+  const from = () => {
     const filters: [string, unknown][] = [];
     let insert: Row | null = null;
     let update: Row | null = null;
     const run = () => {
-      const rows = tables[table];
       if (insert) {
         const row: Row = { id: `row-${rows.length + 1}`, ...insert };
         if (
@@ -67,14 +64,26 @@ function fakeAdmin(status = "dispatched") {
     };
     return query;
   };
-  return { from, tables };
+  const rpc = (name: string, args: Row) => {
+    calls.push([name, args]);
+    return Promise.resolve(target);
+  };
+  return { from, rpc, rows, calls };
 }
 
 function harness(
-  options: { status?: string; config?: string; result?: TemplateSendResult } =
-    {},
+  options: {
+    target?: Row | null;
+    targetError?: unknown;
+    config?: string;
+    block?: string | null;
+    result?: TemplateSendResult;
+  } = {},
 ) {
-  const admin = fakeAdmin(options.status);
+  const admin = fakeAdmin({
+    data: options.target === undefined ? TARGET : options.target,
+    error: options.targetError ?? null,
+  });
   const sends: unknown[] = [];
   const state = {
     result: options.result ??
@@ -84,16 +93,15 @@ function harness(
         messageId: "m1",
       } as TemplateSendResult,
   };
-  const call = (event = "order_dispatched", companyId = "company-1") =>
-    sendOrderTemplate({
-      admin,
+  const call = (notice = "order_dispatched", client: unknown = admin) =>
+    sendOrderNotice({
+      admin: client,
       languages: parseOrderTemplates(options.config ?? ALL),
-      event,
+      notice,
       orderId: "order-1",
-      companyId,
-      phone: "919800000000",
-      send: (content) => {
-        sends.push(content);
+      sendBlock: () => Promise.resolve(options.block ?? null),
+      send: (phone, content) => {
+        sends.push([phone, content]);
         return Promise.resolve(state.result);
       },
     });
@@ -131,60 +139,43 @@ Deno.test("parameters are single-line and bounded", () => {
   assertEquals([long.length, long.endsWith("…")], [60, true], "shortened");
 });
 
-Deno.test("each event fills its template's blanks in order", () => {
-  const build = (event: string, status: string) =>
-    buildOrderTemplate(
-      event,
-      parseOrderTemplates(ALL),
-      { order_number: "OB-1042", status },
-      "Test Sweets",
-    );
-  assertEquals(build("order_confirmed", "manufacturing"), {
+Deno.test("each notice fills its template's blanks in order", () => {
+  const build = (notice: string, facts: Row = TARGET) =>
+    buildOrderTemplate(notice, parseOrderTemplates(ALL), facts);
+  assertEquals(build("order_confirmed"), {
     name: "order_confirmed",
     language: "en_US",
     parameters: ["Test Sweets", "OB-1042"],
   }, "confirmed");
+  assertEquals(build("order_dispatched")?.name, "order_shipped", "dispatched");
   assertEquals(
-    build("order_dispatched", "dispatched")?.name,
-    "order_shipped",
-    "dispatched",
-  );
-  assertEquals(
-    build("order_delivered", "delivered")?.parameters,
+    build("order_delivered")?.parameters,
     ["Test Sweets", "order OB-1042"],
     "delivered",
   );
-  assertEquals(build("order_placed", "submitted"), null, "no template");
-  assertEquals(build("constructor", "submitted"), null, "inherited key");
-});
-
-Deno.test("a template is not sent when the order does not match it", () => {
-  const build = (event: string, order: Row) =>
-    buildOrderTemplate(event, parseOrderTemplates(ALL), order, "Test Sweets");
+  assertEquals(build("order_placed"), null, "no template");
   assertEquals(
-    build("order_delivered", { order_number: "OB-1", status: "dispatched" }),
-    null,
-    "not delivered yet",
-  );
-  assertEquals(
-    build("order_confirmed", { order_number: "OB-1", status: "submitted" }),
-    null,
-    "not confirmed yet",
-  );
-  assertEquals(
-    build("order_dispatched", {
-      order_number: "9".repeat(80),
-      status: "dispatched",
-    }),
+    build("order_confirmed", { ...TARGET, order_number: "9".repeat(80) }),
     null,
     "order number too long",
   );
+  assertEquals(
+    build("order_confirmed", { ...TARGET, customer: " " }),
+    null,
+    "no customer name",
+  );
 });
 
-Deno.test("the provider receives the approved template and server facts", async () => {
-  const { admin, sends, call } = harness();
-  assertEquals((await call())?.ok, true, "sent");
-  assertEquals(sends, [{
+Deno.test("Core's recipient and facts reach the provider", async () => {
+  const { admin, sends, call } = harness({
+    block: "WA_SERVICE_WINDOW_CLOSED",
+  });
+  assertEquals((await call()).ok, true, "sent in a closed window");
+  assertEquals(admin.calls, [[
+    "whatsapp_order_notice_target_v1",
+    { p_order_id: "order-1", p_notice: "order_dispatched" },
+  ]], "Core was asked");
+  assertEquals(sends, [["919800000000", {
     type: "template",
     template: {
       name: "order_shipped",
@@ -197,8 +188,8 @@ Deno.test("the provider receives the approved template and server facts", async 
         ],
       }],
     },
-  }], "payload");
-  const row = admin.tables.notification_outbox[0];
+  }]], "payload");
+  const [row] = admin.rows;
   assertEquals(
     [row.status, row.provider_message_id, row.locked_by],
     ["sent", "m1", null],
@@ -206,33 +197,31 @@ Deno.test("the provider receives the approved template and server facts", async 
   );
 });
 
-Deno.test("nothing is sent or recorded when no template applies", async () => {
-  const cases = [
-    harness({ config: "" }),
-    harness({ config: "order_confirmed:en" }),
-    harness({ status: "packed_ready" }),
+Deno.test("a refusal sends and records nothing", async () => {
+  const cases: Array<[string, Parameters<typeof harness>[0], string?]> = [
+    ["WA_NOTICE_SWITCHED_OFF", { config: "" }],
+    ["WA_NOTICE_SWITCHED_OFF", { config: "order_confirmed:en" }],
+    ["WA_ORDER_NOTICE_INVALID", {}, "payment_reminder"],
+    ["WA_NOTICE_PERMISSION_MISSING", {
+      target: { reason: "WA_NOTICE_PERMISSION_MISSING" },
+    }],
+    ["WA_NOTICE_TARGET_UNAVAILABLE", { target: null }],
+    ["WA_NOTICE_TARGET_UNAVAILABLE", { targetError: { message: "offline" } }],
+    ["WA_NOTICE_FACTS_INVALID", { target: { phone: "919800000000" } }],
+    ["WA_CONTACT_OPTED_OUT", { block: "WA_CONTACT_OPTED_OUT" }],
+    ["WA_SEND_POLICY_UNAVAILABLE", { block: "WA_SEND_POLICY_UNAVAILABLE" }],
   ];
-  for (const { admin, sends, call } of cases) {
-    assertEquals(await call(), null, "refusal kept");
-    assertEquals(
-      [sends.length, admin.tables.notification_outbox.length],
-      [0, 0],
-      "untouched",
-    );
+  for (const [reason, options, notice] of cases) {
+    const { admin, sends, call } = harness(options);
+    assertEquals((await call(notice)).error, reason, reason);
+    assertEquals([sends.length, admin.rows.length], [0, 0], "untouched");
   }
-  const other = harness();
-  assertEquals(
-    await other.call("order_dispatched", "company-2"),
-    null,
-    "another company's order",
-  );
-  assertEquals(other.sends.length, 0, "not sent to another company");
 });
 
 Deno.test("each order notice is sent once, even when calls overlap", async () => {
   const { sends, call } = harness();
   await Promise.all([call(), call()]);
-  assertEquals((await call())?.ok, true, "already sent");
+  assertEquals((await call()).ok, true, "already sent");
   assertEquals(sends.length, 1, "one send");
 });
 
@@ -241,10 +230,10 @@ Deno.test("an unknown outcome is never sent again", async () => {
     result: { ok: false, provider: "click2api", acceptanceUnknown: true },
   });
   await call();
-  assertEquals((await call())?.ok, false, "second call");
+  assertEquals((await call()).ok, false, "second call");
   assertEquals(sends.length, 1, "one send");
   assertEquals(
-    admin.tables.notification_outbox[0].status,
+    admin.rows[0].status,
     "quarantined",
     "left for a person",
   );
@@ -262,44 +251,38 @@ Deno.test("a definite refusal can be tried again, up to the limit", async () => 
   });
   await retry.call();
   retry.state.result = { ok: true, provider: "click2api" };
-  assertEquals((await retry.call())?.ok, true, "second attempt");
+  assertEquals((await retry.call()).ok, true, "second attempt");
   assertEquals(retry.sends.length, 2, "two attempts");
 });
 
 Deno.test("an outbox failure stops the send", async () => {
-  const { admin, sends } = harness();
+  const { admin, sends, call } = harness();
   const broken = {
-    from: (table: string) => {
-      if (table === "notification_outbox") throw new Error("offline");
-      return admin.from(table);
+    rpc: admin.rpc,
+    from: () => {
+      throw new Error("offline");
     },
   };
-  const result = await sendOrderTemplate({
-    admin: broken,
-    languages: parseOrderTemplates(ALL),
-    event: "order_dispatched",
-    orderId: "order-1",
-    companyId: "company-1",
-    phone: "919800000000",
-    send: (content) => {
-      sends.push(content);
-      return Promise.resolve({ ok: true, provider: "click2api" });
-    },
-  });
-  assertEquals(result?.error, "WA_TEMPLATE_CLAIM_FAILED", "reported");
+  const result = await call("order_dispatched", broken);
+  assertEquals(result.error, "WA_NOTICE_CLAIM_FAILED", "reported");
   assertEquals(sends.length, 0, "not sent");
 });
 
-Deno.test("notify-event uses a template only for the buyer's closed window", async () => {
+Deno.test("notify-event accepts no recipient or wording for a notice", async () => {
   const source = await Deno.readTextFile(
     new URL("../notify-event/index.ts", import.meta.url),
   );
+  const route = source.slice(
+    source.indexOf('if (event === "order_status_notice") {'),
+    source.indexOf("const subject = asString(payload.subject);"),
+  );
   for (
     const rule of [
-      'block === "WA_SERVICE_WINDOW_CLOSED"\n      ? await closedWindowTemplate?.()',
-      'recipient.label === "buyer"\n            ? () =>\n              sendOrderTemplate({',
+      '!["event", "orderId", "notice"].includes(key)',
+      "sendBlock: (phone) => whatsappSendBlock(admin, phone)",
     ]
   ) {
-    assertEquals(source.includes(rule), true, rule);
+    assertEquals(route.includes(rule), true, rule);
   }
+  assertEquals(/payload\.(phone|companyId|message)/.test(route), false, "none");
 });

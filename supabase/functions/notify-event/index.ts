@@ -16,7 +16,7 @@ import {
 } from "../_shared/notifyEventAuthority.ts";
 import {
   parseOrderTemplates,
-  sendOrderTemplate,
+  sendOrderNotice,
 } from "../_shared/orderNoticeTemplates.ts";
 import { whatsappSendBlock } from "../_shared/whatsappSendPolicy.ts";
 
@@ -44,6 +44,7 @@ type NotifyPayload = {
   applicationId?: unknown;
   orderId?: unknown;
   companyId?: unknown;
+  notice?: unknown;
   email?: unknown;
   phone?: unknown;
 };
@@ -344,18 +345,10 @@ async function sendWhatsApp(
   to: string,
   subject: string,
   message: string,
-  closedWindowTemplate?: () => Promise<ProviderResult | null>,
 ): Promise<ProviderResult> {
   const body = `*${subject}*\n\n${message}\n\n${PORTAL_URL}`;
   const block = await whatsappSendBlock(admin, to);
-  if (block) {
-    // Only a closed window may use a template. An opted-out customer or an
-    // unreadable policy is never sent anything.
-    const template = block === "WA_SERVICE_WINDOW_CLOSED"
-      ? await closedWindowTemplate?.()
-      : null;
-    return template ?? { ok: false, provider: "whatsapp", error: block };
-  }
+  if (block) return { ok: false, provider: "whatsapp", error: block };
   const { first, second } = await sendWithSafeFallback(
     () => sendWhatsAppViaClick2API(to, { type: "text", text: { body } }),
     () => sendWhatsAppViaMSG91(to, body),
@@ -893,6 +886,54 @@ serve(async (req) => {
       return json(outcome.body, outcome.status);
     }
 
+    if (event === "order_status_notice") {
+      const orderId = asString(payload.orderId);
+      const notice = asString(payload.notice);
+      if (
+        !orderId || !notice ||
+        Object.keys(payload).some((key) =>
+          !["event", "orderId", "notice"].includes(key)
+        )
+      ) {
+        return json({
+          error: "order_status_notice takes only orderId and notice",
+        }, 400);
+      }
+      const result = await sendOrderNotice({
+        admin,
+        languages: parseOrderTemplates(
+          Deno.env.get("WHATSAPP_ORDER_TEMPLATES"),
+        ),
+        notice,
+        orderId,
+        sendBlock: (phone) => whatsappSendBlock(admin, phone),
+        send: sendWhatsAppViaClick2API,
+      });
+      await admin.from("audit_logs").insert({
+        action_type: "ORDER_STATUS_NOTICE",
+        module_name: "notifications",
+        entity_name: "orders",
+        entity_id: orderId,
+        actor_id: authorization.userId,
+        risk_level: "low",
+        reason: notice.slice(0, 64),
+        new_value: {
+          sent: result.ok,
+          reason: result.error ? safeProviderMessage(result.error) : null,
+        },
+      });
+      return json({
+        success: result.ok,
+        reason: result.ok
+          ? null
+          : result.acceptanceUnknown
+          ? "WA_NOTICE_OUTCOME_UNKNOWN"
+          : result.error?.startsWith("WA_")
+          ? result.error
+          : "WA_NOTICE_PROVIDER_REFUSED",
+      });
+    }
+
     const subject = asString(payload.subject);
     const message = asString(payload.message);
     if (!subject || !message) {
@@ -902,9 +943,6 @@ serve(async (req) => {
     const { recipients, companyId } = await resolveGenericRecipients(
       admin,
       payload,
-    );
-    const languages = parseOrderTemplates(
-      Deno.env.get("WHATSAPP_ORDER_TEMPLATES"),
     );
     const results: Array<Record<string, unknown>> = [];
     for (const recipient of recipients) {
@@ -919,24 +957,11 @@ serve(async (req) => {
         });
       }
       if (recipient.phone) {
-        const phone = recipient.phone;
         const result = await sendWhatsApp(
           admin,
-          phone,
+          recipient.phone,
           subject,
           message,
-          recipient.label === "buyer"
-            ? () =>
-              sendOrderTemplate({
-                admin,
-                languages,
-                event,
-                orderId: asString(payload.orderId),
-                companyId,
-                phone,
-                send: (content) => sendWhatsAppViaClick2API(phone, content),
-              })
-            : undefined,
         );
         results.push({
           label: recipient.label,

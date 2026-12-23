@@ -1,6 +1,5 @@
 /**
- * Approved WhatsApp templates for order notices to customers whose 24-hour
- * service window is closed. Off unless WHATSAPP_ORDER_TEMPLATES names a
+ * Automatic WhatsApp order notices, sent as approved templates. Off unless WHATSAPP_ORDER_TEMPLATES names a
  * template with its approved language, e.g. "order_confirmed:en_US".
  */
 import { safeProviderMessage } from "./notifyEventAuthority.ts";
@@ -20,48 +19,36 @@ export type TemplateSendResult = {
   acceptanceUnknown?: boolean;
 };
 
-type OrderFacts = { orderNumber: string; status: string; customer: string };
+type OrderFacts = { customer: string; orderNumber: string };
 
-type TemplateRule = {
-  template: string;
-  /** Order statuses in which the template's wording is still true. */
-  statuses: readonly string[];
-  parameters: (facts: OrderFacts) => string[];
-};
-
-const RULES: Readonly<Record<string, TemplateRule>> = {
+const NOTICES = new Map<
+  string,
+  { template: string; parameters: (facts: OrderFacts) => string[] }
+>([
   // "Hi {{1}}, We're getting your order {{2}} ready and will let you know..."
-  order_confirmed: {
+  ["order_confirmed", {
     template: "order_confirmed",
-    statuses: [
-      "approved",
-      "manufacturing",
-      "in_production",
-      "partial_ready",
-      "packing",
-      "assembled",
-      "packed_ready",
-    ],
-    parameters: (facts) => [facts.customer, facts.orderNumber],
-  },
+    parameters: ({ customer, orderNumber }) => [customer, orderNumber],
+  }],
   // "Hi {{1}}, Your order {{2}} has been shipped and is on the way."
-  order_dispatched: {
+  ["order_dispatched", {
     template: "order_shipped",
-    statuses: ["dispatched"],
-    parameters: (facts) => [facts.customer, facts.orderNumber],
-  },
+    parameters: ({ customer, orderNumber }) => [customer, orderNumber],
+  }],
   // "Hi {{1}}, Your {{2}} has been delivered. Thank you for shopping with us."
-  order_delivered: {
+  ["order_delivered", {
     template: "order_delivered",
-    statuses: ["delivered"],
-    parameters: (facts) => [facts.customer, `order ${facts.orderNumber}`],
-  },
-};
+    parameters: ({ customer, orderNumber }) => [
+      customer,
+      `order ${orderNumber}`,
+    ],
+  }],
+]);
 
 const TEMPLATE_NAMES = new Set(
-  Object.values(RULES).map((rule) => rule.template),
+  Array.from(NOTICES.values(), (notice) => notice.template),
 );
-const LANGUAGE = /^[a-z]{2}(_[A-Z]{2})?$/;
+const LANGUAGE = /^[a-z]{2}(?:_[A-Z]{2})?$/;
 const MAX_PARAMETER_LENGTH = 60;
 const MAX_ATTEMPTS = 5;
 const SOURCE_APPLICATION = "notify_event";
@@ -73,10 +60,11 @@ export function parseOrderTemplates(
   const languages = new Map<string, string>();
   if (!raw?.trim()) return languages;
   for (const entry of raw.split(",")) {
-    const [name, language, ...rest] = entry.trim().split(":");
+    const parts = entry.trim().split(":");
+    const [name, language] = parts;
     if (
-      rest.length > 0 || !TEMPLATE_NAMES.has(name) ||
-      !LANGUAGE.test(language ?? "") || languages.has(name)
+      parts.length !== 2 || !TEMPLATE_NAMES.has(name) ||
+      !LANGUAGE.test(language) || languages.has(name)
     ) {
       console.error("[order-templates] WHATSAPP_ORDER_TEMPLATES is invalid");
       return new Map();
@@ -98,24 +86,21 @@ export function templateParameter(value: unknown): string | null {
 }
 
 export function buildOrderTemplate(
-  event: string,
+  notice: string,
   languages: ReadonlyMap<string, string>,
-  order: { order_number?: unknown; status?: unknown },
-  customerName: unknown,
+  facts: { customer?: unknown; order_number?: unknown },
 ): OrderTemplateMessage | null {
-  const rule = Object.hasOwn(RULES, event) ? RULES[event] : undefined;
+  const rule = NOTICES.get(notice);
   const language = rule && languages.get(rule.template);
   if (!rule || !language) return null;
-  const orderNumber = templateParameter(order.order_number);
-  const customer = templateParameter(customerName);
-  const status = typeof order.status === "string" ? order.status : "";
+  const customer = templateParameter(facts.customer);
+  const orderNumber = templateParameter(facts.order_number);
   // A shortened order number would name a different order, so send nothing.
-  if (!orderNumber || orderNumber.endsWith("…") || !customer) return null;
-  if (!rule.statuses.includes(status)) return null;
+  if (!customer || !orderNumber || orderNumber.endsWith("…")) return null;
   return {
     name: rule.template,
     language,
-    parameters: rule.parameters({ orderNumber, status, customer }),
+    parameters: rule.parameters({ customer, orderNumber }),
   };
 }
 
@@ -145,7 +130,10 @@ type Query = PromiseLike<Reply> & {
   eq(column: string, value: unknown): Query;
   maybeSingle(): PromiseLike<Reply>;
 };
-type TemplateClient = { from(table: string): Query };
+type TemplateClient = {
+  from(table: string): Query;
+  rpc(name: string, args: Row): PromiseLike<Reply>;
+};
 
 type Claim =
   | { claimed: true; id: string; workerId: string }
@@ -157,14 +145,14 @@ type Claim =
  */
 async function claimNotice(
   admin: TemplateClient,
-  event: string,
+  notice: string,
   orderId: string,
   phone: string,
   message: OrderTemplateMessage,
 ): Promise<Claim> {
   const now = new Date().toISOString();
   const workerId = `notify-event:${crypto.randomUUID()}`;
-  const key = `wa_order_template:${event}:${orderId}`;
+  const key = `wa_order_template:${notice}:${orderId}`;
   const lease = {
     recipient_phone: phone,
     message_body: JSON.stringify(message),
@@ -177,7 +165,7 @@ async function claimNotice(
   const inserted = await admin.from("notification_outbox").insert({
     ...lease,
     source_application: SOURCE_APPLICATION,
-    event_type: event,
+    event_type: notice,
     channel: "whatsapp",
     idempotency_key: key,
     priority: "normal",
@@ -250,61 +238,67 @@ async function recordOutcome(
   }
 }
 
+const refused = (error: string): TemplateSendResult => ({
+  ok: false,
+  provider: "whatsapp",
+  error,
+});
+
 /**
- * Sends the approved template for an order notice, using only the order and
- * company records. Returns null when no template applies, so the caller keeps
- * its original refusal. Call it only for the order's own customer and only
- * when the send policy refused because the service window is closed.
+ * Sends one order notice. The caller supplies only the order and the notice;
+ * Core decides whether the event is proven, who may receive it and the facts
+ * in it. An open or closed 24-hour window allows a template; an opt-out or an
+ * unreadable policy never does.
  */
-export async function sendOrderTemplate(input: {
+export async function sendOrderNotice(input: {
   admin: unknown;
   languages: ReadonlyMap<string, string>;
-  event: string;
-  orderId: string | null;
-  companyId: string | null;
-  phone: string;
+  notice: string;
+  orderId: string;
+  sendBlock: (phone: string) => Promise<string | null>;
   send: (
+    phone: string,
     content: ReturnType<typeof click2ApiTemplateContent>,
   ) => Promise<TemplateSendResult>;
-}): Promise<TemplateSendResult | null> {
-  const { languages, event, orderId, companyId, phone, send } = input;
-  if (languages.size === 0 || !orderId || !companyId) return null;
+}): Promise<TemplateSendResult> {
+  const { languages, notice, orderId } = input;
+  const rule = NOTICES.get(notice);
+  if (!rule) return refused("WA_ORDER_NOTICE_INVALID");
+  if (!languages.has(rule.template)) return refused("WA_NOTICE_SWITCHED_OFF");
+
   const admin = input.admin as TemplateClient;
-  const { data: order, error: orderError } = await admin.from("orders")
-    .select("id,company_id,order_number,status").eq("id", orderId)
-    .maybeSingle();
-  // The caller may name any company, so the order must belong to it.
-  if (orderError || !order || order.company_id !== companyId) return null;
-  const { data: company, error: companyError } = await admin.from("companies")
-    .select("business_name").eq("id", companyId).maybeSingle();
-  if (companyError || !company) return null;
-  const message = buildOrderTemplate(
-    event,
-    languages,
-    order,
-    company.business_name,
+  const { data: target, error } = await admin.rpc(
+    "whatsapp_order_notice_target_v1",
+    { p_order_id: orderId, p_notice: notice },
   );
-  if (!message) return null;
+  if (error || !target) return refused("WA_NOTICE_TARGET_UNAVAILABLE");
+  if (typeof target.phone !== "string") {
+    return refused(
+      typeof target.reason === "string"
+        ? target.reason
+        : "WA_NOTICE_TARGET_UNAVAILABLE",
+    );
+  }
+  const phone = target.phone;
+  const message = buildOrderTemplate(notice, languages, target);
+  if (!message) return refused("WA_NOTICE_FACTS_INVALID");
+
+  const block = await input.sendBlock(phone);
+  if (block && block !== "WA_SERVICE_WINDOW_CLOSED") return refused(block);
 
   let claim: Claim;
   try {
-    claim = await claimNotice(admin, event, String(order.id), phone, message);
+    claim = await claimNotice(admin, notice, orderId, phone, message);
   } catch (error) {
     console.error("[order-templates] claim failed", safeProviderMessage(error));
-    return {
-      ok: false,
-      provider: "whatsapp",
-      error: "WA_TEMPLATE_CLAIM_FAILED",
-    };
+    return refused("WA_NOTICE_CLAIM_FAILED");
   }
   if (!claim.claimed) {
-    return {
-      ok: claim.alreadySent,
-      provider: "whatsapp",
-      error: claim.alreadySent ? undefined : "WA_TEMPLATE_NOT_RESENT",
-    };
+    return claim.alreadySent
+      ? { ok: true, provider: "whatsapp" }
+      : refused("WA_NOTICE_NOT_RESENT");
   }
-  const result = await send(click2ApiTemplateContent(message));
+  const result = await input.send(phone, click2ApiTemplateContent(message));
   await recordOutcome(admin, claim, result);
   return result;
 }
