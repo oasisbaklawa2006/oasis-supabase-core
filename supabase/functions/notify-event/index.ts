@@ -12,6 +12,7 @@ import {
   type NotificationChannel,
   safeProviderMessage,
 } from "../_shared/notifyEventAuthority.ts";
+import { whatsappSendBlock } from "../_shared/whatsappSendPolicy.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -324,11 +325,14 @@ async function sendWhatsAppViaMSG91(
 }
 
 async function sendWhatsApp(
+  admin: AdminClient,
   to: string,
   subject: string,
   message: string,
 ): Promise<ProviderResult> {
   const body = `*${subject}*\n\n${message}\n\n${PORTAL_URL}`;
+  const block = await whatsappSendBlock(admin, to);
+  if (block) return { ok: false, provider: "whatsapp", error: block };
   const click = await sendWhatsAppViaClick2API(to, body);
   if (click.ok) return click;
   const msg91 = await sendWhatsAppViaMSG91(to, body);
@@ -670,6 +674,7 @@ async function dispatchApproval(
     const provider = channel === "email"
       ? await sendEmail(recipient, notification.subject, notification.message)
       : await sendWhatsApp(
+        admin,
         recipient,
         notification.subject,
         notification.message,
@@ -855,7 +860,12 @@ serve(async (req) => {
         });
       }
       if (recipient.phone) {
-        const result = await sendWhatsApp(recipient.phone, subject, message);
+        const result = await sendWhatsApp(
+          admin,
+          recipient.phone,
+          subject,
+          message,
+        );
         results.push({
           label: recipient.label,
           channel: "whatsapp",

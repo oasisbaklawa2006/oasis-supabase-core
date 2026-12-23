@@ -6,6 +6,7 @@ import {
   jsonResponse,
   requireFinancialLedgerAuthority,
 } from "../_shared/financialLedgerAuthority.ts";
+import { whatsappSendBlock } from "../_shared/whatsappSendPolicy.ts";
 
 const PORTAL_URL = "https://b2b.oasisbaklawa.com";
 const PROVIDER_TIMEOUT_MS = 10_000;
@@ -156,7 +157,10 @@ async function deliverLedger(
     return { ok: false, delivery_status: "failed", error: "signed_url_unavailable" };
   }
 
-  const delivery = await sendSoftWhatsApp(phone, businessName, totalDue, deadline, signedPdfUrl);
+  const block = await whatsappSendBlock(admin, phone);
+  const delivery = block
+    ? { ok: false, id: null, error: block }
+    : await sendSoftWhatsApp(phone, businessName, totalDue, deadline, signedPdfUrl);
   if (delivery.ok) {
     const { error: finalizeError } = await admin.from("bi_monthly_ledgers").update({
       delivery_status: "sent", delivery_lease_until: null, last_delivery_error: null,
