@@ -11,8 +11,7 @@ type PolicyClient = {
  * sent, or the reason it may not. An unreadable policy is a refusal.
  */
 export async function whatsappSendBlock(
-  // deno-lint-ignore no-explicit-any
-  admin: any,
+  admin: unknown,
   phone: string,
 ): Promise<string | null> {
   try {

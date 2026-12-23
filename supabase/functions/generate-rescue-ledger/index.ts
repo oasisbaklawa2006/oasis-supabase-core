@@ -97,12 +97,14 @@ async function buildRescuePdf(args: {
   return await pdf.save();
 }
 
-async function sendSoftWhatsApp(phone: string, businessName: string, totalDue: number, deadline: string | null, pdfUrl: string) {
+async function sendSoftWhatsApp(admin: ReturnType<typeof createAdminClient>, phone: string, businessName: string, totalDue: number, deadline: string | null, pdfUrl: string) {
   const apiKey = Deno.env.get("CLICK2API_API_KEY");
   if (!apiKey) return { ok: false, id: null, error: "provider_not_configured" };
   const accessToken = Deno.env.get("CLICK2API_ACCESS_TOKEN");
   const to = to91(phone);
   if (!/^91\d{10}$/.test(to)) return { ok: false, id: null, error: "invalid_phone" };
+  const block = await whatsappSendBlock(admin, phone);
+  if (block) return { ok: false, id: null, error: block };
   const deadlineStr = deadline ? fmtDate(deadline) : "month-end";
   const message = `Dear ${businessName},\n\nA gentle reminder of your continuity-period statement.\n\nCurrent outstanding: *${fmtINR(totalDue)}*\nRequested settlement target: *${deadlineStr}*\n\nSecure ledger link (expires in 1 hour): ${pdfUrl}\n\nIf anything looks off, kindly reply *Request Correction*.\n\n— Team Oasis Baklawa`;
   const headers = { "Content-Type": "application/json", apikey: apiKey, ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) };
@@ -157,10 +159,7 @@ async function deliverLedger(
     return { ok: false, delivery_status: "failed", error: "signed_url_unavailable" };
   }
 
-  const block = await whatsappSendBlock(admin, phone);
-  const delivery = block
-    ? { ok: false, id: null, error: block }
-    : await sendSoftWhatsApp(phone, businessName, totalDue, deadline, signedPdfUrl);
+  const delivery = await sendSoftWhatsApp(admin, phone, businessName, totalDue, deadline, signedPdfUrl);
   if (delivery.ok) {
     const { error: finalizeError } = await admin.from("bi_monthly_ledgers").update({
       delivery_status: "sent", delivery_lease_until: null, last_delivery_error: null,
