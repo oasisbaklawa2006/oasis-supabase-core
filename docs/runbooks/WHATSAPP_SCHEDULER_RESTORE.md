@@ -49,6 +49,14 @@ select jobname, schedule, active from cron.job order by 1;   -- 3 rows, all fals
 Order: reconciliation, then the packet AI consumer, then the operator reply consumer.
 Check the job's runs before switching on the next one.
 
+New messages keep queueing while the jobs are off, so repeat the checks just before
+each consumer is switched on:
+
+- Packet AI: run the step 2 packet AI query. Answer any message still waiting, then set
+  aside every listed job as in step 4. Switch on only when the query returns no rows.
+- Operator reply: run the step 2 outbox query. Switch on only when it returns no rows.
+  There is no set-aside procedure for these rows; if any are listed, stop and ask the owner.
+
 ```sql
 select cron.alter_job((select jobid from cron.job where jobname = '<name>'), active := true);
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Create an ephemeral, no-egress QA migration replay copy; never change Git source.
 
-Only the two exact historical baseline extension installs are suppressed.
-The production baseline Git blob is immutable; all other SQL is copied bytewise.
+Suppressed: the two exact historical baseline extension installs, and the whole
+SHA-256-pinned scheduler restore migration, replaced with a QA-only stub.
+Committed files are not changed; all other SQL is copied bytewise.
 """
 from __future__ import annotations
 
