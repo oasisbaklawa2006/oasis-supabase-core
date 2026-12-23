@@ -55,7 +55,7 @@ require_contains "$consumer_release" "SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop
 require_contains "$consumer_release" 'FUNCTION_NAME: whatsapp-packet-ai-consumer' "named function binding"
 require_contains "$consumer_release" 'EXPECTED_LIVE_VERSION: "24"' "known live version baseline"
 require_contains "$consumer_release" 'EXPECTED_LIVE_BUNDLE_SHA: f0eb2d130beb00973ea42fca4bf968c2ed6e223c20a3d8bb21fad41b9a3edca3' "known live bundle baseline"
-require_contains "$consumer_release" 'CANDIDATE_CONSUMER_CLOSURE_SHA256: 738717986f1210e54484d10a3fe061c8e090af75cab3cffd6d132cd01b99333f' "reviewed candidate closure pin"
+require_contains "$consumer_release" 'CANDIDATE_CONSUMER_CLOSURE_SHA256: d422812d142e86034d67913b2b9fd724584daed2cafeb10f3b2884fddcdbf204' "reviewed candidate closure pin"
 require_contains "$consumer_release" "jq -e --arg expected \"\$CANDIDATE_CONSUMER_CLOSURE_SHA256\"" "candidate closure enforced"
 require_exact_count "$consumer_release" 'jq -e --arg expected "\$CANDIDATE_CONSUMER_CLOSURE_SHA256"' 2 "candidate closure enforced at preflight and again at deploy"
 require_job_regex "$consumer_release" "preflight" '^ +bash scripts/check-wa-postcutover-db-certificate[.]sh "[$]RELEASE_SHA_INPUT" "[$]PHASE_A_RUN_ID"$' "preflight requires signed WA database certificate"

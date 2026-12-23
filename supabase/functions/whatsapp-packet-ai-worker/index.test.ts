@@ -567,6 +567,18 @@ Deno.test("worker rejects missing malformed and non-JWT bearer credentials", () 
   assert(!trustedServiceRoleAuthorization("Basic abc"));
 });
 
+Deno.test("worker accepts configured internal service secret bearer", () => {
+  const secret = "sb_secret_forwarded_by_stitcher_example";
+  assert(
+    trustedServiceRoleAuthorization(`Bearer ${secret}`, secret),
+    "configured sb_secret_* bearer must pass when matched with constant-time compare",
+  );
+  assert(
+    !trustedServiceRoleAuthorization("Bearer sb_secret_wrong_value", secret),
+    "wrong secret bearer must not pass",
+  );
+});
+
 const PACKET_ID = "86600000-0000-4000-8000-000000000001";
 
 function dispatchMockAdmin(options: {

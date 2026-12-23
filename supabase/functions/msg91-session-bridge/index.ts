@@ -13,6 +13,7 @@ import {
   parseRequestBody,
   resolveBridgeSession,
   sanitizeBridgeResponseBody,
+  type BridgeErrorCode,
   type LegacyVerifiedResponse,
   validateBridgeRequest,
 } from "../_shared/msg91SessionBridge.ts";
@@ -273,7 +274,7 @@ serve(async (req) => {
     const body = parseRequestBody(await req.json());
     const validated = validateBridgeRequest(body);
     if ("error" in validated) {
-      return fail(validated.error, 400);
+      return fail(validated.error as BridgeErrorCode, 400);
     }
 
     const result = await resolveBridgeSession(
@@ -295,7 +296,7 @@ serve(async (req) => {
             result.error === "session_token_mint_failed"
         ? 502
         : 500;
-      return fail(result.error, status);
+      return fail(result.error as BridgeErrorCode, status);
     }
 
     return jsonResponse(sanitizeBridgeResponseBody(result));
