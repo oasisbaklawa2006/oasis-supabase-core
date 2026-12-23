@@ -1,6 +1,6 @@
 -- Contract for 20261223190000_whatsapp_order_notice_target_v1.sql.
 begin;
-select plan(20);
+select plan(31);
 
 select ok(has_function_privilege('service_role', 'public.whatsapp_order_notice_target_v1(uuid,text)', 'EXECUTE'), 'service role may ask');
 select ok(not has_function_privilege('authenticated', 'public.whatsapp_order_notice_target_v1(uuid,text)', 'EXECUTE'), 'signed-in users may not');
@@ -16,6 +16,9 @@ insert into public.companies(id, business_name, status, is_frozen, phone) values
 insert into public.whatsapp_contacts(id, phone_number) values
   ('d1900000-0000-4000-8000-000000000011', '919819000011'),
   ('d1900000-0000-4000-8000-000000000012', '919819000012');
+insert into public.whatsapp_message_packets(id, contact_id, stitched_content, first_message_at, last_message_at)
+select ('d1900000-0000-4000-8000-0000000002' || n)::uuid, ('d1900000-0000-4000-8000-0000000000' || n)::uuid, '{}', now(), now()
+from generate_series(11, 12) n;
 insert into public.orders(id, company_id, status, order_number, order_origin, tracking_token)
 select ('d1900000-0000-4000-8000-0000000000' || n)::uuid, 'd1900000-0000-4000-8000-000000000001',
   s, 'NOTICE-' || n, 'MANUAL', 'notice_fixture_token_' || n
@@ -45,10 +48,14 @@ create function pg_temp.authorize(n integer, p_company integer) returns void lan
     contact_id, company_id, disclosure_scope, identity_evidence, authorized_by, valid_until, status)
   values (('d1900000-0000-4000-8000-0000000000' || n)::uuid, ('d1900000-0000-4000-8000-00000000000' || p_company)::uuid,
     array['sales_order'], '{"fixture":true}', gen_random_uuid(), now() + interval '1 day', 'ACTIVE');
+  insert into public.whatsapp_communication_cases(id, packet_id, company_id, rule_version)
+  values (('d1900000-0000-4000-8000-0000000003' || n)::uuid, ('d1900000-0000-4000-8000-0000000002' || n)::uuid,
+    ('d1900000-0000-4000-8000-00000000000' || p_company)::uuid, 'fixture');
   insert into public.whatsapp_case_identities(
     id, case_id, identity_role, party_type, party_id, phone_e164, resolution_status, resolved_by, resolved_at)
-  values (('d1900000-0000-4000-8000-0000000001' || n)::uuid, gen_random_uuid(), 'COMMERCIAL_CUSTOMER', 'COMPANY',
-    ('d1900000-0000-4000-8000-00000000000' || p_company)::uuid, '+9198190000' || n, 'CONFIRMED', gen_random_uuid(), now());
+  values (('d1900000-0000-4000-8000-0000000001' || n)::uuid, ('d1900000-0000-4000-8000-0000000003' || n)::uuid,
+    'SUBMITTING_SENDER', 'CONTACT', ('d1900000-0000-4000-8000-0000000000' || n)::uuid, '9198190000' || n,
+    'CONFIRMED', gen_random_uuid(), now());
 $$;
 create function pg_temp.prefer(n integer, p_status text, p_age interval) returns void language sql as $$
   insert into public.whatsapp_communication_preferences(
@@ -91,11 +98,47 @@ insert into public.whatsapp_sender_commercial_authorizations(
   contact_id, company_id, disclosure_scope, identity_evidence, authorized_by, valid_until, status)
 values ('d1900000-0000-4000-8000-000000000012', 'd1900000-0000-4000-8000-000000000001',
   array['sales_order'], '{"fixture":true}', gen_random_uuid(), now() + interval '1 day', 'ACTIVE');
-update public.whatsapp_case_identities set party_id = 'd1900000-0000-4000-8000-000000000001'
-where id = 'd1900000-0000-4000-8000-000000000112';
+update public.whatsapp_communication_cases set company_id = 'd1900000-0000-4000-8000-000000000001'
+where id = 'd1900000-0000-4000-8000-000000000312';
 select is(pg_temp.reason(22, 'order_confirmed'), 'WA_NOTICE_RECIPIENT_AMBIGUOUS', 'two permitted contacts are not guessed between');
 update public.companies set is_frozen = true where id = 'd1900000-0000-4000-8000-000000000001';
 select is(pg_temp.reason(22, 'order_confirmed'), 'WA_NOTICE_COMPANY_NOT_ACTIVE', 'a frozen company gets no notices');
+
+-- Staff record permission.
+update public.companies set is_frozen = false where id = 'd1900000-0000-4000-8000-000000000001';
+insert into auth.users(id, email) values
+  ('d1900000-0000-4000-8000-000000000091', 'notice-admin@example.test'),
+  ('d1900000-0000-4000-8000-000000000092', 'notice-none@example.test');
+insert into public.users(id, email, name, role, is_active) values
+  ('d1900000-0000-4000-8000-000000000091', 'notice-admin@example.test', 'Notice admin', 'admin', true),
+  ('d1900000-0000-4000-8000-000000000092', 'notice-none@example.test', 'No role', 'viewer', true);
+insert into public.user_role_map(user_id, role_id)
+select 'd1900000-0000-4000-8000-000000000091', id from public.roles where role_key = 'admin';
+create function pg_temp.sign_in(n integer) returns void language sql as $$
+  select set_config('request.jwt.claims', json_build_object(
+    'sub', 'd1900000-0000-4000-8000-0000000000' || n, 'role', 'authenticated', 'aal', 'aal2')::text, true)
+$$;
+create function pg_temp.record(n integer, p_status text, p_method text default 'PHONE_CALL', p_note text default 'Agreed on call')
+returns text language sql as $$
+  select public.record_whatsapp_order_notice_permission_v1(
+    ('d1900000-0000-4000-8000-0000000003' || n)::uuid, p_status, p_method, p_note)->>'status'
+$$;
+select ok(not has_function_privilege('anon', 'public.record_whatsapp_order_notice_permission_v1(uuid,text,text,text)', 'EXECUTE'), 'anonymous users cannot record permission');
+select pg_temp.sign_in(92);
+select throws_ok($$select pg_temp.record(12, 'OPTED_IN')$$, '42501', 'WA_CONSENT_AUTHORITY_REQUIRED', 'staff without authority cannot record permission');
+select throws_ok($$select public.get_whatsapp_order_notice_permission_v1('d1900000-0000-4000-8000-000000000312')$$, '42501', 'WA_INTAKE_READ_REQUIRED', 'or read it');
+select pg_temp.sign_in(91);
+select throws_ok($$select pg_temp.record(12, 'OPTED_IN', 'GUESS')$$, '22023', 'WA_CONSENT_METHOD_REQUIRED', 'how they agreed is required');
+select throws_ok($$select pg_temp.record(12, 'OPTED_IN', 'EMAIL', ' ok ')$$, '22023', 'WA_CONSENT_REASON_REQUIRED', 'a note is required');
+select is(pg_temp.record(12, 'OPTED_OUT'), 'OPTED_OUT', 'staff can stop order updates');
+select is(pg_temp.reason(22, 'order_confirmed'), 'phone:919819000011', 'the stopped contact is no longer a recipient');
+select is(pg_temp.record(12, 'OPTED_IN'), 'OPTED_IN', 'staff can record permission');
+select is(pg_temp.reason(22, 'order_confirmed'), 'WA_NOTICE_RECIPIENT_AMBIGUOUS', 'recorded permission reaches the recipient check');
+delete from public.whatsapp_sender_commercial_authorizations where contact_id = 'd1900000-0000-4000-8000-000000000011';
+select throws_ok($$select pg_temp.record(11, 'OPTED_IN')$$, 'P0001', 'WA_NOTICE_SALES_ORDER_AUTHORITY_REQUIRED', 'permission needs sales order authority first');
+insert into public.whatsapp_contact_consent_events(contact_id, consent_status, source, recorded_by, reason, occurred_at)
+values ('d1900000-0000-4000-8000-000000000012', 'OPTED_OUT', 'STAFF', 'd1900000-0000-4000-8000-000000000091', 'Asked us to stop', clock_timestamp());
+select throws_ok($$select pg_temp.record(12, 'OPTED_IN')$$, 'P0001', 'WA_CONTACT_OPTED_OUT', 'permission cannot override a stop request');
 
 select * from finish();
 rollback;
