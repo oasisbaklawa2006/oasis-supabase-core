@@ -1,5 +1,4 @@
 export const BUFFER_IDLE_SECONDS = 60;
-export const BUFFER_FLUSHING_STALE_SECONDS = 5 * 60;
 
 export type BufferRow = {
   id: string;
@@ -8,21 +7,30 @@ export type BufferRow = {
   bundle_status: string;
 };
 
-export function normalizeSenderPhoneLast10(raw: string): string {
-  const digits = (raw || "").replace(/\D/g, "");
-  return digits.length >= 10 ? digits.slice(-10) : digits;
+/**
+ * The buffer's sender identity. Indian numbers keep the established last-ten-digits form;
+ * every other number keeps all digits behind "+", so two countries cannot share a key.
+ */
+export function bufferSenderKey(raw: string): string {
+  const value = (raw || "").trim();
+  const digits = value.replace(/\D/g, "");
+  const indian = digits.length === 12 && digits.startsWith("91");
+  if (indian) return digits.slice(-10);
+  if (value.startsWith("+") || digits.length > 10) return `+${digits}`;
+  return digits;
 }
 
-export function to91FromSenderLast10(senderLast10: string): string {
-  const last10 = normalizeSenderPhoneLast10(senderLast10);
-  if (last10.length !== 10) return last10;
-  return `91${last10}`;
+/** The whatsapp_contacts.phone_number that belongs to a sender key. */
+export function contactPhoneForSenderKey(key: string): string {
+  const sender = bufferSenderKey(key);
+  if (sender.startsWith("+")) return sender.slice(1);
+  return sender.length === 10 ? `91${sender}` : sender;
 }
 
 export function latestCreatedAtBySender(rows: BufferRow[]): Map<string, string> {
   const senderLatest = new Map<string, string>();
   for (const row of rows) {
-    const sender = normalizeSenderPhoneLast10(row.sender_phone);
+    const sender = bufferSenderKey(row.sender_phone);
     if (!sender) continue;
     const rowMs = Date.parse(row.created_at);
     if (!Number.isFinite(rowMs)) continue;
@@ -35,7 +43,7 @@ export function latestCreatedAtBySender(rows: BufferRow[]): Map<string, string> 
 export function earliestCreatedAtBySender(rows: BufferRow[]): Map<string, string> {
   const senderEarliest = new Map<string, string>();
   for (const row of rows) {
-    const sender = normalizeSenderPhoneLast10(row.sender_phone);
+    const sender = bufferSenderKey(row.sender_phone);
     if (!sender) continue;
     const rowMs = Date.parse(row.created_at);
     if (!Number.isFinite(rowMs)) continue;
@@ -54,10 +62,4 @@ export function pickIdleSenders(senderLatest: Map<string, string>, cutoffIso: st
     if (Number.isFinite(latestMs) && latestMs < cutoffMs) eligible.push(sender);
   }
   return eligible;
-}
-
-export function isStaleFlushingRow(createdAtIso: string, nowMs: number): boolean {
-  const createdMs = Date.parse(createdAtIso);
-  if (!Number.isFinite(createdMs)) return false;
-  return nowMs - createdMs >= BUFFER_FLUSHING_STALE_SECONDS * 1000;
 }

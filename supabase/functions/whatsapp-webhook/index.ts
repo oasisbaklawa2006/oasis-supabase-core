@@ -23,6 +23,7 @@ import {
   enumerateInboundPayloads,
   payloadContainsInboundMessages,
 } from "./inboundPayloadUtils.ts";
+import { bufferSenderKey } from "../_shared/whatsappBufferReconcilerPure.ts";
 
 /** Service-role client from `createClient` — schema-generic, matches runtime usage in this edge function. */
 type SupabaseAdminClient = SupabaseClient;
@@ -1063,7 +1064,7 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
       try {
         const { error: bufferError } = await supabaseAdmin.from("whatsapp_buffer").insert({
           ...(messageId ? { id: await stableInboundBufferUuid(messageId) } : {}),
-          sender_phone: last10,
+          sender_phone: bufferSenderKey(phone91),
           sender_name: profileName,
           message_type: messageType || "text",
           text_content: messageBody || null,

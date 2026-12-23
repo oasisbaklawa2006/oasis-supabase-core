@@ -5,6 +5,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.45.0";
 import { flushGovernedWhatsappBuffer } from "../_shared/whatsappBufferReconciler.ts";
+import { runCommercialSync } from "../_shared/whatsappCommercialSync.ts";
 import { groupMessagesByStitchingWindow, partitionUnstitchedByContactAuthority } from "../_shared/whatsappStitchingWindow.ts";
 import { projectFunctionUrl } from "../_shared/projectEnv.ts";
 
@@ -38,8 +39,6 @@ type StitcherRequest = {
   bufferId?: string;
   buffer_id?: string;
 };
-
-type PacketFailure = { packetId: string; error: string };
 
 const DEFAULT_WINDOW_SECONDS = 300;
 const DEFAULT_BATCH_SIZE = 100;
@@ -260,18 +259,13 @@ serve(async (req) => {
       }
     }
 
-    const commercialFailures: PacketFailure[] = [];
-    for (const packetId of packetIds) {
-      try {
-        const commercialSync = await syncCommercialEvidenceForPacket(admin, packetId);
-        commercialFragmentsLinked += commercialSync.linked;
-      } catch (error) {
-        commercialFailures.push({
-          packetId,
-          error: error instanceof Error ? error.message : "COMMERCIAL_SYNC_FAILED",
-        });
-      }
-    }
+    const commercialSync = await runCommercialSync(
+      admin,
+      [...packetIds],
+      (packetId) => syncCommercialEvidenceForPacket(admin, packetId),
+    );
+    const commercialFailures = commercialSync.failures;
+    commercialFragmentsLinked += commercialSync.linked;
     if (commercialFailures.length > 0) {
       console.warn("[whatsapp-message-stitcher] commercial sync failures", JSON.stringify(commercialFailures));
     }

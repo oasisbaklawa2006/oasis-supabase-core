@@ -7,32 +7,29 @@ import {
   BUFFER_IDLE_SECONDS,
   type BufferRow,
   earliestCreatedAtBySender,
-  isStaleFlushingRow,
   latestCreatedAtBySender,
-  normalizeSenderPhoneLast10,
+  bufferSenderKey,
+  contactPhoneForSenderKey,
   pickIdleSenders,
-  to91FromSenderLast10,
 } from "./whatsappBufferReconcilerPure.ts";
 
 export {
   BUFFER_IDLE_SECONDS,
-  BUFFER_FLUSHING_STALE_SECONDS,
   type BufferRow,
   earliestCreatedAtBySender,
-  isStaleFlushingRow,
   latestCreatedAtBySender,
-  normalizeSenderPhoneLast10,
+  bufferSenderKey,
+  contactPhoneForSenderKey,
   pickIdleSenders,
-  to91FromSenderLast10,
 } from "./whatsappBufferReconcilerPure.ts";
 
-async function contactIdForSender(admin: SupabaseClient, senderLast10: string): Promise<string | null> {
-  const phone91 = to91FromSenderLast10(senderLast10);
-  if (!phone91) return null;
+async function contactIdForSender(admin: SupabaseClient, senderKey: string): Promise<string | null> {
+  const phone = contactPhoneForSenderKey(senderKey);
+  if (!phone) return null;
   const { data, error } = await admin
     .from("whatsapp_contacts")
     .select("id")
-    .eq("phone_number", phone91)
+    .eq("phone_number", phone)
     .maybeSingle();
   if (error || !data?.id) return null;
   return String(data.id);
@@ -40,13 +37,13 @@ async function contactIdForSender(admin: SupabaseClient, senderLast10: string): 
 
 export async function senderHasStitchedPacket(
   admin: SupabaseClient,
-  senderLast10: string,
+  senderKey: string,
   sinceIso: string,
 ): Promise<{
   hasPacket: boolean;
   packetIds: string[];
 }> {
-  const contactId = await contactIdForSender(admin, senderLast10);
+  const contactId = await contactIdForSender(admin, senderKey);
   if (!contactId) return { hasPacket: false, packetIds: [] };
   if (!Number.isFinite(Date.parse(sinceIso))) return { hasPacket: false, packetIds: [] };
 
@@ -86,23 +83,8 @@ export async function flushGovernedWhatsappBuffer(
   const cutoffIso = new Date(nowMs - idleSeconds * 1000).toISOString();
   const targetBufferIds = (options.bufferIds ?? []).map((id) => id.trim()).filter(Boolean);
 
-  const { data: flushingRows, error: flushingError } = await admin
-    .from("whatsapp_buffer")
-    .select("id, sender_phone, created_at, bundle_status")
-    .eq("bundle_status", "flushing");
-  if (flushingError) throw new Error(`BUFFER_FLUSHING_LOOKUP_FAILED: ${flushingError.message}`);
-
-  const staleFlushingIds = (flushingRows ?? [])
-    .filter((row) => isStaleFlushingRow(row.created_at, nowMs))
-    .map((row) => row.id);
-  if (staleFlushingIds.length > 0) {
-    const { error } = await admin
-      .from("whatsapp_buffer")
-      .update({ bundle_status: "pending" })
-      .in("id", staleFlushingIds);
-    if (error) throw new Error(`BUFFER_FLUSHING_RECOVERY_FAILED: ${error.message}`);
-  }
-
+  // There is no claim step: a row moves to "flushed" in one conditional update, so no
+  // claim can go stale. "flushing" rows left by earlier releases are eligible as they are.
   let pendingQuery = admin
     .from("whatsapp_buffer")
     .select("id, sender_phone, created_at, bundle_status")
@@ -118,7 +100,7 @@ export async function flushGovernedWhatsappBuffer(
       rowsFlushed: 0,
       sendersProcessed: 0,
       sendersWaiting: 0,
-      staleFlushingRecovered: staleFlushingIds.length,
+      staleFlushingRecovered: 0,
       flushedBufferIds: [],
       linkedPacketIds: [],
     };
@@ -128,12 +110,12 @@ export async function flushGovernedWhatsappBuffer(
   const senderEarliest = earliestCreatedAtBySender(pendingRows);
   const idleSenders = new Set(pickIdleSenders(senderLatest, cutoffIso));
   const sendersToProcess = targetBufferIds.length > 0
-    ? [...new Set(pendingRows.map((row) => normalizeSenderPhoneLast10(row.sender_phone)).filter(Boolean))]
+    ? [...new Set(pendingRows.map((row) => bufferSenderKey(row.sender_phone)).filter(Boolean))]
     : [...idleSenders];
 
   const pendingBySender = new Map<string, string[]>();
   for (const row of pendingRows) {
-    const sender = normalizeSenderPhoneLast10(row.sender_phone);
+    const sender = bufferSenderKey(row.sender_phone);
     if (!sender) continue;
     const bucket = pendingBySender.get(sender) ?? [];
     bucket.push(row.id);
@@ -143,6 +125,7 @@ export async function flushGovernedWhatsappBuffer(
   let rowsFlushed = 0;
   let sendersProcessed = 0;
   let sendersWaiting = 0;
+  let staleFlushingRecovered = 0;
   const flushedBufferIds: string[] = [];
   const linkedPacketIds: string[] = [];
 
@@ -167,25 +150,20 @@ export async function flushGovernedWhatsappBuffer(
     const rowIds = pendingBySender.get(sender) ?? [];
     if (!rowIds.length) continue;
 
-    const { data: lockedRows, error: lockError } = await admin
+    const { data: flushedRows, error: flushError } = await admin
       .from("whatsapp_buffer")
-      .update({ bundle_status: "flushing" })
+      .update({ bundle_status: "flushed", flushed_at: now.toISOString() })
       .in("id", rowIds)
       .in("bundle_status", ["pending", "flushing"])
       .select("id");
-    if (lockError || !lockedRows?.length) continue;
+    if (flushError) throw new Error(`BUFFER_FLUSH_FAILED: ${flushError.message}`);
+    // Empty means another worker flushed these rows first.
+    if (!flushedRows?.length) continue;
 
-    const ids = lockedRows.map((row) => row.id);
-    const flushedAt = now.toISOString();
-    const { error: flushError } = await admin
-      .from("whatsapp_buffer")
-      .update({ bundle_status: "flushed", flushed_at: flushedAt })
-      .in("id", ids);
-    if (flushError) {
-      await admin.from("whatsapp_buffer").update({ bundle_status: "pending" }).in("id", ids);
-      throw new Error(`BUFFER_FLUSH_FAILED: ${flushError.message}`);
-    }
-
+    const ids = flushedRows.map((row) => row.id);
+    staleFlushingRecovered += pendingRows.filter((row) =>
+      row.bundle_status === "flushing" && ids.includes(row.id)
+    ).length;
     rowsFlushed += ids.length;
     sendersProcessed += 1;
     flushedBufferIds.push(...ids);
@@ -196,7 +174,7 @@ export async function flushGovernedWhatsappBuffer(
     rowsFlushed,
     sendersProcessed,
     sendersWaiting,
-    staleFlushingRecovered: staleFlushingIds.length,
+    staleFlushingRecovered,
     flushedBufferIds,
     linkedPacketIds: [...new Set(linkedPacketIds)],
   };
