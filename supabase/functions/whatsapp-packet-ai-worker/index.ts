@@ -20,6 +20,7 @@ import {
   inlineMediaPart,
   textPart,
 } from "../_shared/geminiProvider.ts";
+import { trustedServiceRoleAuthorization as sharedTrustedServiceRoleAuthorization } from "../_shared/trustedServiceRoleAuthorization.ts";
 
 export {
   parseGovernedWhatsAppMediaUrl as allowedMediaUrl,
@@ -1195,51 +1196,22 @@ async function retryDispatchLease(
   }
 }
 
-/**
- * Accepts only a service_role JWT after Supabase verify_jwt has already
- * validated the token signature and project scope at the Edge gateway.
- *
- * Preview runtimes may inject a modern sb_secret_* value into
- * SUPABASE_SERVICE_ROLE_KEY while trusted callers still authenticate with
- * the legacy service_role JWT, so byte-for-byte token/secret equality is
- * intentionally not used here.
- */
 export const trustedServiceRoleAuthorization = (
   authorization: string,
-): boolean => {
-  const match = authorization.trim().match(/^Bearer\s+([^\s]+)$/i);
-  if (!match) return false;
-
-  const parts = match[1].split(".");
-  if (parts.length !== 3) return false;
-
-  try {
-    const encoded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=");
-    const decoded = atob(padded);
-    const bytes = Uint8Array.from(
-      decoded,
-      (character) => character.charCodeAt(0),
-    );
-    const payload = JSON.parse(new TextDecoder().decode(bytes));
-
-    return Boolean(
-      payload &&
-        typeof payload === "object" &&
-        !Array.isArray(payload) &&
-        (payload as Record<string, unknown>).role === "service_role",
-    );
-  } catch {
-    return false;
-  }
-};
+  configuredServiceSecret = "",
+): boolean =>
+  sharedTrustedServiceRoleAuthorization(authorization, configuredServiceSecret);
 async function handleRequest(req: Request): Promise<Response> {
   if (req.method !== "POST") {
     return respond({ success: false, error: "METHOD_NOT_ALLOWED" }, 405);
   }
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
   const authorization = req.headers.get("Authorization") ?? "";
-  if (!serviceRoleKey || !trustedServiceRoleAuthorization(authorization)) {
+  if (
+    !serviceRoleKey ||
+    (!trustedServiceRoleAuthorization(authorization) &&
+      !trustedServiceRoleAuthorization(authorization, serviceRoleKey))
+  ) {
     return respond(
       { success: false, error: "TRUSTED_PROCESSOR_REQUIRED" },
       401,
