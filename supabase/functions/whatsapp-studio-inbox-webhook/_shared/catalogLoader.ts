@@ -23,15 +23,19 @@ type CatalogRow = {
 /** Reads every page: one request is silently capped at the project row limit. */
 async function selectAll(admin: SupabaseClient, table: string, columns: string) {
   const rows: CatalogRow[] = [];
-  for (;;) {
-    const { data, error } = await admin
-      .from(table)
-      .select(columns)
-      .order("id")
-      .range(rows.length, rows.length + PAGE_SIZE - 1);
-    if (error) throw error;
-    if (!data?.length) return rows;
-    rows.push(...(data as unknown as CatalogRow[]));
+  try {
+    for (;;) {
+      const { data, error } = await admin
+        .from(table)
+        .select(columns)
+        .order("id")
+        .range(rows.length, rows.length + PAGE_SIZE - 1);
+      if (error) throw error;
+      if (!data?.length) return rows;
+      rows.push(...(data as unknown as CatalogRow[]));
+    }
+  } catch (cause) {
+    throw new Error(`catalog read failed: ${table}`, { cause });
   }
 }
 
