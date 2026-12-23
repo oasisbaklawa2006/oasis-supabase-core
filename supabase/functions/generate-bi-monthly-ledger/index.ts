@@ -6,6 +6,7 @@ import {
   jsonResponse,
   requireFinancialLedgerAuthority,
 } from "../_shared/financialLedgerAuthority.ts";
+import { whatsappSendBlock } from "../_shared/whatsappSendPolicy.ts";
 
 const PORTAL_URL = "https://b2b.oasisbaklawa.com";
 const PROVIDER_TIMEOUT_MS = 10_000;
@@ -150,12 +151,14 @@ async function buildLedgerPdf(args: {
   return await pdfDoc.save();
 }
 
-async function sendWhatsAppPdf(phone: string, businessName: string, pdfUrl: string) {
+async function sendWhatsAppPdf(admin: ReturnType<typeof createAdminClient>, phone: string, businessName: string, pdfUrl: string) {
   const apiKey = Deno.env.get("CLICK2API_API_KEY");
   if (!apiKey) return { ok: false, id: null, error: "provider_not_configured" };
   const accessToken = Deno.env.get("CLICK2API_ACCESS_TOKEN");
   const to = to91(phone);
   if (!/^91\d{10}$/.test(to)) return { ok: false, id: null, error: "invalid_phone" };
+  const block = await whatsappSendBlock(admin, phone);
+  if (block) return { ok: false, id: null, error: block };
 
   const message = `Dear ${businessName},\n\nAs part of our gentle bi-monthly reconciliation, here is your account statement for the last 15 days.\n\nKindly review at your convenience. If everything matches, no reply is needed.\nIf something seems off, simply reply *Request Correction* and our Oasis team will review it together with you.\n\nSecure statement link (expires in 1 hour): ${pdfUrl}\n\nWith warm regards,\n— Team Oasis Baklawa`;
   const providerHeaders = {
@@ -229,7 +232,7 @@ async function deliverLedger(
     return { ok: false, delivery_status: "failed", error: "signed_url_unavailable" };
   }
 
-  const delivery = await sendWhatsAppPdf(phone, businessName, signedPdfUrl);
+  const delivery = await sendWhatsAppPdf(admin, phone, businessName, signedPdfUrl);
   if (delivery.ok) {
     const sentAt = new Date().toISOString();
     const { error: finalizeError } = await admin.from("bi_monthly_ledgers").update({
