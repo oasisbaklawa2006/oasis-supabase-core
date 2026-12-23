@@ -50,6 +50,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: supabase-production-readonly
+    outputs:
+      # Kept when only the rollback job is re-run, so the retry finds this package.
+      package_name: ${{ steps.package.outputs.name }}
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       GH_TOKEN: ${{ github.token }}
@@ -121,6 +124,9 @@ jobs:
              and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "cancelled")
              and .head_sha == $expected_sha
              and .run_attempt == $expected_attempt'             source-release-run.json >/dev/null
+          # The package must come from reviewed code, not from a workflow run on another branch.
+          jq -e '.head_branch == "main"' source-release-run.json >/dev/null
+          git merge-base --is-ancestor "$SOURCE_RELEASE_SHA" refs/remotes/origin/main
 
           artifact_name="whatsapp-webhook-production-rollback-${SOURCE_RELEASE_SHA}-${SOURCE_RUN_ATTEMPT}"
           artifact_name_encoded="$(jq -rn --arg value "$artifact_name" '$value | @uri')"
@@ -243,10 +249,14 @@ jobs:
                   raise SystemExit(f"credential material detected in rollback preflight evidence file: {name}")
           PY
 
+      - name: Name the rollback package
+        id: package
+        run: echo "name=whatsapp-webhook-rollback-preflight-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+
       - name: Upload normalized rollback package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: whatsapp-webhook-rollback-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.package.outputs.name }}
           path: |
             source-rollback-artifact/whatsapp-webhook-predeploy-v196.tar.gz
             source-rollback-artifact/whatsapp-webhook-predeploy-v196-source-manifest.json
@@ -288,7 +298,7 @@ jobs:
       - name: Download preflight-validated rollback package
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: whatsapp-webhook-rollback-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.preflight.outputs.package_name }}
           path: rollback-evidence
 
       - name: Revalidate rollback package and exact current live state

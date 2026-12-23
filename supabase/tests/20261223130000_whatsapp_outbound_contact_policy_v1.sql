@@ -1,6 +1,6 @@
 -- Contract for 20261223130000_whatsapp_outbound_contact_policy_v1.sql.
 begin;
-select plan(42);
+select plan(49);
 
 insert into auth.users(id, email) values
   ('d1300000-0000-0000-0000-000000000001', 'wa-policy-admin@example.test'),
@@ -15,7 +15,7 @@ select 'd1300000-0000-0000-0000-000000000001'::uuid, id from public.roles where 
 union all
 select 'd1300000-0000-0000-0000-000000000002'::uuid, id from public.roles where role_key = 'support_executive';
 
--- 10 open window, 11 closed window, 12 never wrote, 13 texts STOP, 14 case-level opt-out.
+-- 10 open window, 11 closed window, 12 never wrote, 13 texts STOP, 14 staff opt-out.
 insert into public.whatsapp_contacts(id, phone_number, customer_name)
 select ('d1300000-0000-0000-0000-0000000000' || n)::uuid, '9198130000' || n, 'Policy fixture ' || n
 from generate_series(10, 14) n;
@@ -143,6 +143,55 @@ select pg_temp.sign_in(3);
 select throws_ok($$select public.get_whatsapp_reply_policy_v1('d1300000-0000-0000-0000-000000000013')$$,
   '42501', 'WA_INTAKE_READ_REQUIRED', 'policy is hidden from users without inbox access');
 
+-- One phone saved as two contacts: 15 and 16 share a number.
+select pg_temp.as_service();
+insert into public.whatsapp_contacts(id, phone_number, customer_name) values
+  ('d1300000-0000-0000-0000-000000000015', '919813000015', 'Duplicate A'),
+  ('d1300000-0000-0000-0000-000000000016', '+91 98130 00015', 'Duplicate B'),
+  ('d1300000-0000-0000-0000-000000000017', '919813000017', 'Case opt-out');
+insert into public.whatsapp_message_packets(id, contact_id, stitched_content, first_message_at, last_message_at)
+select ('d1300000-0000-0000-0000-0000000001' || n)::uuid, ('d1300000-0000-0000-0000-0000000000' || n)::uuid, '{}', now(), now()
+from generate_series(15, 17) n;
+insert into public.whatsapp_messages(contact_id, direction, message_type, content, provider, provider_message_id, status,
+  message_timestamp, created_at)
+select ('d1300000-0000-0000-0000-0000000000' || n)::uuid, 'inbound', 'text', 'Need baklava', 'whatsapp',
+  'wa-policy-in-' || n, 'received', (now() at time zone 'utc') - interval '1 hour', (now() at time zone 'utc') - interval '1 hour'
+from generate_series(16, 17) n;
+select is(public.whatsapp_contact_send_block_v1('d1300000-0000-0000-0000-000000000015', 'TEXT'), null,
+  'a message on either row opens the window for the phone');
+select lives_ok($$select public.enqueue_governed_whatsapp_autonomous_reply(
+  'd1300000-0000-0000-0000-000000000115', 'd1300000-0000-0000-0000-000000000015', '+919813000015',
+  'We have received your message.', 'auto-duplicate', 'NON_ORDER_RECEIPT')$$, 'an automatic reply is queued before STOP');
+insert into public.whatsapp_messages(contact_id, direction, message_type, content, provider, provider_message_id, status)
+values ('d1300000-0000-0000-0000-000000000016', 'inbound', 'text', 'STOP', 'whatsapp', 'wa-policy-stop-16', 'received');
+select results_eq($$select public.whatsapp_contact_send_block_v1('d1300000-0000-0000-0000-000000000015', t)
+  from unnest(array['TEXT', 'TEMPLATE']) t$$,
+  $$values ('WA_CONTACT_OPTED_OUT'::text), ('WA_CONTACT_OPTED_OUT'::text)$$, 'STOP on one row blocks the other row');
+select is((select id from public.claim_whatsapp_operator_reply('policy-worker',
+  (select id from public.whatsapp_operator_reply_outbox where idempotency_key = 'auto-duplicate'), 60)),
+  null::uuid, 'the waiting automatic reply is not handed to a worker');
+select results_eq($$select status, quarantine_reason, quarantine_evidence->>'disposition', quarantined_at is not null
+  from public.whatsapp_operator_reply_outbox where idempotency_key = 'auto-duplicate'$$,
+  $$values ('QUARANTINED'::text, 'WA_CONTACT_OPTED_OUT'::text, 'DO_NOT_SEND'::text, true)$$,
+  'an automatic reply blocked at claim time is quarantined');
+insert into public.whatsapp_contact_consent_events(contact_id, consent_status, source, recorded_by, reason, occurred_at)
+select ('d1300000-0000-0000-0000-0000000000' || n)::uuid, status, 'STAFF', 'd1300000-0000-0000-0000-000000000001',
+  'Tie fixture', now() + interval '1 minute'
+from (values (15, 'OPTED_OUT'), (16, 'OPTED_IN')) v(n, status);
+select ok((select opted_out from public.whatsapp_contact_policy_v1('d1300000-0000-0000-0000-000000000016')),
+  'on a tie between two rows the opt-out wins');
+
+-- Case-level opt-out on an identity that stores digits only.
+insert into public.whatsapp_communication_cases(id, packet_id, case_type, status, source_channel, rule_version)
+values ('d1300000-0000-0000-0000-000000000217', 'd1300000-0000-0000-0000-000000000117', 'ENQUIRY', 'OPEN', 'WHATSAPP', 'fixture');
+insert into public.whatsapp_case_identities(id, case_id, identity_role, party_type, phone_e164)
+values ('d1300000-0000-0000-0000-000000000317', 'd1300000-0000-0000-0000-000000000217', 'SUBMITTING_SENDER', 'CONTACT', '919813000017');
+insert into public.whatsapp_communication_preferences(identity_id, communication_class, consent_status, effective_from, reason, correlation_key)
+values ('d1300000-0000-0000-0000-000000000317', 'SERVICE', 'OPTED_OUT', now() - interval '1 minute', 'Fixture', 'policy-17');
+select results_eq($$select public.whatsapp_contact_send_block_v1('d1300000-0000-0000-0000-000000000017', t)
+  from unnest(array['TEXT', 'TEMPLATE']) t$$,
+  $$values ('WA_CONTACT_OPTED_OUT'::text), ('WA_CONTACT_OPTED_OUT'::text)$$, 'a case-level opt-out blocks text and templates');
+
 -- Boundaries.
 select throws_ok($$update public.whatsapp_contact_consent_events set consent_status = 'OPTED_IN'$$,
   'P0001', 'WhatsApp lifecycle evidence is append-only', 'consent history cannot be rewritten');
@@ -152,7 +201,8 @@ select is_empty($$select 1 from information_schema.role_table_grants
 select is_empty($$select 1 from information_schema.role_routine_grants
   where routine_schema = 'public' and grantee in ('PUBLIC', 'anon', 'authenticated')
     and routine_name in ('claim_whatsapp_operator_reply', 'whatsapp_phone_send_block_v1',
-      'whatsapp_contact_policy_v1', 'whatsapp_contact_send_block_v1')$$, 'internal functions stay internal');
+      'whatsapp_contact_policy_v1', 'whatsapp_contact_send_block_v1',
+      'whatsapp_phone_digits_v1')$$, 'internal functions stay internal');
 
 select * from finish();
 rollback;

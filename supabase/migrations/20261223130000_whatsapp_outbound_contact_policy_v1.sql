@@ -107,6 +107,19 @@ from public.whatsapp_messages m
 where m.direction = 'inbound' and public.whatsapp_consent_keyword_v1(m.content) is not null
 on conflict (source_message_id) do nothing;
 
+-- Phones are stored with and without '+' and country code.
+create function public.whatsapp_phone_digits_v1(p_phone text)
+returns text
+language sql
+immutable
+set search_path = pg_catalog
+as $$
+  select case when length(d) = 10 then '91' || d else nullif(d, '') end
+  from (select regexp_replace(coalesce(p_phone, ''), '\D', '', 'g') as d) digits
+$$;
+
+-- Consent and the 24-hour window belong to the phone, so every contact row that
+-- holds the same number counts. The latest event wins; on a tie the opt-out wins.
 create function public.whatsapp_contact_policy_v1(p_contact_id uuid)
 returns table (opted_out boolean, opted_out_at timestamptz, window_expires_at timestamptz)
 language sql
@@ -114,18 +127,22 @@ stable
 security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
-  with latest_consent as (
+  with same_phone as (
+    select c.id, public.whatsapp_phone_digits_v1(c.phone_number) as digits
+    from public.whatsapp_contacts c
+    join public.whatsapp_contacts t on t.id = p_contact_id
+    where c.id = t.id
+      or public.whatsapp_phone_digits_v1(c.phone_number) = public.whatsapp_phone_digits_v1(t.phone_number)
+  ), latest_consent as (
     select e.consent_status, e.occurred_at
     from public.whatsapp_contact_consent_events e
-    where e.contact_id = p_contact_id
-    order by e.occurred_at desc, e.id desc
+    where e.contact_id in (select id from same_phone)
+    order by e.occurred_at desc, (e.consent_status = 'OPTED_OUT') desc, e.id desc
     limit 1
   ), case_opt_out as (
     -- A case-level SERVICE opt-out for the same phone counts as well.
     select max(current_preference.effective_from) as at
-    from public.whatsapp_contacts c
-    join public.whatsapp_case_identities i
-      on i.phone_e164 = '+' || regexp_replace(c.phone_number, '\D', '', 'g')
+    from public.whatsapp_case_identities i
     cross join lateral (
       select p.consent_status, p.effective_from
       from public.whatsapp_communication_preferences p
@@ -135,11 +152,12 @@ as $$
       order by p.effective_from desc, p.created_at desc
       limit 1
     ) current_preference
-    where c.id = p_contact_id and current_preference.consent_status = 'OPTED_OUT'
+    where public.whatsapp_phone_digits_v1(i.phone_e164) in (select digits from same_phone)
+      and current_preference.consent_status = 'OPTED_OUT'
   ), last_inbound as (
     select max(public.whatsapp_inbound_message_at_v1(m.message_timestamp, m.created_at)) as at
     from public.whatsapp_messages m
-    where m.contact_id = p_contact_id and m.direction = 'inbound'
+    where m.contact_id in (select id from same_phone) and m.direction = 'inbound'
   )
   select
     coalesce((select consent_status = 'OPTED_OUT' from latest_consent), false)
@@ -218,6 +236,7 @@ declare
   v_worker text := left(btrim(coalesce(p_worker_id, '')), 120);
   v_lease integer := greatest(15, least(coalesce(p_lease_seconds, 60), 300));
   v_block text;
+  v_automatic boolean;
 begin
   if auth.uid() is not null then
     raise exception 'WA5_SERVICE_ROLE_REQUIRED';
@@ -251,9 +270,16 @@ begin
     v_block := public.whatsapp_contact_send_block_v1(v_result.contact_id, v_result.message_type);
     exit when v_block is null;
 
-    -- The window closed or the contact opted out while this reply waited.
+    -- The window closed or the contact opted out while this reply waited. As at
+    -- queue time, a staff reply fails visibly and an automatic one is quarantined.
+    v_automatic := v_result.message_origin = 'AUTONOMOUS';
     update public.whatsapp_operator_reply_outbox o
-    set status = 'FAILED_FINAL', next_attempt_at = 'infinity'::timestamptz,
+    set status = case when v_automatic then 'QUARANTINED' else 'FAILED_FINAL' end,
+      quarantine_reason = case when v_automatic then v_block else o.quarantine_reason end,
+      quarantined_at = case when v_automatic then statement_timestamp() else o.quarantined_at end,
+      quarantine_evidence = case when v_automatic
+        then jsonb_build_object('disposition', 'DO_NOT_SEND', 'policy', v_block) else o.quarantine_evidence end,
+      next_attempt_at = 'infinity'::timestamptz,
       lease_token = null, lease_expires_at = null,
       last_error_code = v_block, last_error_detail = 'Blocked by contact policy before send',
       updated_at = statement_timestamp()
@@ -366,26 +392,16 @@ security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
 declare
-  v_digits text := regexp_replace(coalesce(p_phone, ''), '\D', '', 'g');
-  v_blocks text[];
+  v_contact_id uuid;
 begin
-  if length(v_digits) = 10 then
-    v_digits := '91' || v_digits;
-  end if;
-  select array_agg(public.whatsapp_contact_send_block_v1(c.id, 'TEXT')) into v_blocks
+  select c.id into v_contact_id
   from public.whatsapp_contacts c
-  where regexp_replace(c.phone_number, '\D', '', 'g') = v_digits;
-  if v_blocks is null then
+  where public.whatsapp_phone_digits_v1(c.phone_number) = public.whatsapp_phone_digits_v1(p_phone)
+  limit 1;
+  if v_contact_id is null then
     return 'WA_SERVICE_WINDOW_CLOSED';
   end if;
-  if 'WA_CONTACT_OPTED_OUT' = any(v_blocks) then
-    return 'WA_CONTACT_OPTED_OUT';
-  end if;
-  -- One row with an open window is enough when a phone has several rows.
-  if array_position(v_blocks, null) is not null then
-    return null;
-  end if;
-  return 'WA_SERVICE_WINDOW_CLOSED';
+  return public.whatsapp_contact_send_block_v1(v_contact_id, 'TEXT');
 end;
 $$;
 
@@ -393,6 +409,7 @@ revoke all on function
   public.whatsapp_consent_keyword_v1(text),
   public.whatsapp_inbound_message_at_v1(timestamp, timestamp),
   public.whatsapp_capture_contact_consent_keyword(),
+  public.whatsapp_phone_digits_v1(text),
   public.whatsapp_contact_policy_v1(uuid),
   public.whatsapp_contact_send_block_v1(uuid, text),
   public.guard_whatsapp_outbound_contact_policy(),
@@ -407,7 +424,7 @@ grant execute on function public.get_whatsapp_reply_policy_v1(uuid) to authentic
 grant execute on function public.record_whatsapp_contact_consent_v1(uuid, text, text) to authenticated;
 
 comment on table public.whatsapp_contact_consent_events is
-  'Append-only WhatsApp opt-out and opt-in ledger per contact. The latest event wins.';
+  'Append-only WhatsApp opt-out and opt-in ledger. The latest event for a phone number wins.';
 comment on function public.claim_whatsapp_operator_reply(text, uuid, integer) is
   'Exclusive claim; re-checks contact policy, and expired leases are recoverable only before durable provider send start.';
 
