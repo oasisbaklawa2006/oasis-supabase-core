@@ -98,6 +98,12 @@ function compareRepresentatives<T extends ScoredCandidateLike>(
   const activeB = isActiveProduct(productB) ? 1 : 0;
   if (activeA !== activeB) return activeB - activeA;
 
+  if (a.confidence !== b.confidence) return b.confidence - a.confidence;
+
+  const aliasA = exactAliasMatchScore(rawUtterance, a.matched_term);
+  const aliasB = exactAliasMatchScore(rawUtterance, b.matched_term);
+  if (aliasA !== aliasB) return aliasB - aliasA;
+
   const updatedA = Math.max(timestampMs(productA?.updated_at), timestampMs(productA?.created_at));
   const updatedB = Math.max(timestampMs(productB?.updated_at), timestampMs(productB?.created_at));
   if (updatedA !== updatedB) return updatedB - updatedA;
@@ -105,12 +111,6 @@ function compareRepresentatives<T extends ScoredCandidateLike>(
   const serialA = skuSerial(a.sku);
   const serialB = skuSerial(b.sku);
   if (serialA !== serialB) return serialB - serialA;
-
-  if (a.confidence !== b.confidence) return b.confidence - a.confidence;
-
-  const aliasA = exactAliasMatchScore(rawUtterance, a.matched_term);
-  const aliasB = exactAliasMatchScore(rawUtterance, b.matched_term);
-  if (aliasA !== aliasB) return aliasB - aliasA;
 
   return a.sku.localeCompare(b.sku);
 }

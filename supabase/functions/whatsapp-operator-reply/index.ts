@@ -1,10 +1,9 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import { requireInternalStaff } from "../_shared/requireInternalStaff.ts";
-import { selectClick2ApiProviderMessageId } from "../_shared/whatsappProviderAcceptance.ts";
+import { claimNextOperatorReply, dispatchClaimedOperatorReply, OperatorReplyDispatchError } from "../_shared/whatsappOperatorReplyDispatch.ts";
 
 const headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Content-Type": "application/json" };
-const endpoint = "https://crm.click2api.in/api/v1/messages";
 const reply = (body: Record<string, unknown>, status: number) => new Response(JSON.stringify(body), { status, headers });
 
 serve(async (req) => {
@@ -26,47 +25,31 @@ serve(async (req) => {
     if (queued.error || !queued.data?.id) return reply({ success: false, error: queued.error?.message ?? "Core enqueue failed" }, 403);
     if (["ACCEPTED", "DELIVERED", "READ"].includes(queued.data.status)) return reply({ success: true, reply_id: queued.data.id, status: queued.data.status }, 200);
     if (queued.data.status === "ACCEPTANCE_UNKNOWN") return reply({ success: false, reply_id: queued.data.id, status: queued.data.status, error: "Provider acceptance is being reconciled; retry suppressed" }, 202);
-    const claimed = await admin.rpc("claim_whatsapp_operator_reply", { p_worker_id: `operator-edge:${authorization.caller.userId}`, p_reply_id: queued.data.id, p_lease_seconds: 60 });
-    if (claimed.error || !claimed.data?.lease_token) return reply({ success: false, reply_id: queued.data.id, error: "Reply already processing or not retryable" }, 409);
-    const apiKey = Deno.env.get("CLICK2API_API_KEY");
-    const token = Deno.env.get("CLICK2API_ACCESS_TOKEN");
-    if (!apiKey) {
-      await admin.rpc("fail_whatsapp_operator_reply", { p_reply_id: claimed.data.id, p_lease_token: claimed.data.lease_token, p_error_code: "PROVIDER_NOT_CONFIGURED", p_error_detail: "CLICK2API_API_KEY absent", p_acceptance_unknown: false });
-      return reply({ success: false, reply_id: claimed.data.id, error: "WhatsApp provider unavailable" }, 503);
-    }
-    let providerResponse: Response;
+    const claimed = await claimNextOperatorReply(admin, `operator-edge:${authorization.caller.userId}`, queued.data.id);
+    if (!claimed) return reply({ success: false, reply_id: queued.data.id, error: "Reply already processing or not retryable" }, 409);
+    // Use the same durable send fence and receipt correlation as the consumer.
+    // A provider queue UUID and a wamid are persisted together by the Core RPC.
     try {
-      const providerPayload = claimed.data.message_type === "TEMPLATE"
-        ? { messaging_product: "whatsapp", to: claimed.data.recipient_phone_e164.replace(/^\+/, ""), type: "template", template: { name: claimed.data.template_name, language: { code: claimed.data.template_language } } }
-        : { messaging_product: "whatsapp", to: claimed.data.recipient_phone_e164.replace(/^\+/, ""), type: "text", text: { body: claimed.data.message_body } };
-      providerResponse = await fetch(endpoint, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(20_000), headers: { "Content-Type": "application/json", apikey: apiKey, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(providerPayload) });
+      const outcome = await dispatchClaimedOperatorReply(admin, claimed);
+      if (outcome.status === "ACCEPTANCE_UNKNOWN") {
+        return reply({ success: false, reply_id: claimed.id, status: outcome.status, error: "Provider acceptance unknown; duplicate retry suppressed" }, 202);
+      }
+      if (!["ACCEPTED", "DELIVERED", "READ"].includes(outcome.status)) {
+        return reply({ success: false, reply_id: claimed.id, status: outcome.status, error: "Provider rejected reply" }, 502);
+      }
+      return reply({ success: true, reply_id: claimed.id, provider_message_id: outcome.provider_message_id, status: outcome.status }, 200);
     } catch (error) {
-      await admin.rpc("fail_whatsapp_operator_reply", { p_reply_id: claimed.data.id, p_lease_token: claimed.data.lease_token, p_error_code: "NETWORK_TIMEOUT", p_error_detail: error instanceof Error ? error.message : String(error), p_acceptance_unknown: true });
-      return reply({ success: false, reply_id: claimed.data.id, status: "ACCEPTANCE_UNKNOWN", error: "Provider acceptance unknown; duplicate retry suppressed" }, 202);
+      if (error instanceof OperatorReplyDispatchError) {
+        if (error.code === "PROVIDER_NOT_CONFIGURED") {
+          return reply({ success: false, reply_id: claimed.id, error: "WhatsApp provider unavailable" }, 503);
+        }
+        // A failed fence, acceptance write or quarantine write is not permission to resend.
+        if (error.stopBatch) {
+          return reply({ success: false, reply_id: claimed.id, status: "RECONCILIATION_PENDING", error: "Send state requires reconciliation" }, 202);
+        }
+      }
+      throw error;
     }
-    const providerBody = await providerResponse.json().catch(() => ({}));
-    const providerId = selectClick2ApiProviderMessageId(providerBody);
-    if (providerResponse.ok && providerId != null) {
-      const completed = await admin.rpc("complete_whatsapp_operator_reply", { p_reply_id: claimed.data.id, p_lease_token: claimed.data.lease_token, p_provider: "click2api", p_provider_message_id: String(providerId) });
-      if (completed.error) return reply({ success: false, reply_id: claimed.data.id, status: "RECONCILIATION_PENDING", error: "Provider accepted; local reconciliation pending" }, 202);
-      return reply({ success: true, reply_id: claimed.data.id, provider_message_id: providerId, status: "ACCEPTED" }, 200);
-    }
-    // A redirect is not followed (it would carry the apikey header to another host),
-    // and it does not prove rejection, so it must not be retried automatically.
-    const redirected = providerResponse.type === "opaqueredirect" ||
-      (providerResponse.status >= 300 && providerResponse.status < 400);
-    const acceptanceUnknown = providerResponse.ok || redirected;
-    await admin.rpc("fail_whatsapp_operator_reply", {
-      p_reply_id: claimed.data.id,
-      p_lease_token: claimed.data.lease_token,
-      p_error_code: acceptanceUnknown ? `HTTP_${providerResponse.status}_NO_PROVIDER_ID` : `HTTP_${providerResponse.status}`,
-      p_error_detail: JSON.stringify(providerBody).slice(0, 2000) || "Provider rejected request",
-      p_acceptance_unknown: acceptanceUnknown,
-    });
-    if (acceptanceUnknown) {
-      return reply({ success: false, reply_id: claimed.data.id, status: "ACCEPTANCE_UNKNOWN", error: "Provider acceptance unknown; duplicate retry suppressed" }, 202);
-    }
-    return reply({ success: false, reply_id: claimed.data.id, error: "Provider rejected reply" }, 502);
   } catch (error) {
     console.error("[whatsapp-operator-reply]", error instanceof Error ? error.message : "unknown error");
     return reply({ success: false, error: "Unable to process operator reply" }, 500);
