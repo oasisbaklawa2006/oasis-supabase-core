@@ -1,6 +1,7 @@
 import {
   allowedOrigin,
   decodeJwtAal,
+  decodeJwtRole,
   findExistingUserAcrossPages,
   generateStrongPassword,
   parseRequest,
@@ -134,6 +135,13 @@ Deno.test("findExistingUserAcrossPages stops at the reported exact-page total", 
 
   assert(found === null);
   assert(calls === 1);
+});
+
+Deno.test("decodeJwtRole reads the role claim from a well-formed JWT", () => {
+  const token = `${encodeBase64Url({ alg: "HS256" })}.${
+    encodeBase64Url({ sub: "u1", role: "service_role" })
+  }.signature`;
+  assert(decodeJwtRole(token) === "service_role");
 });
 
 Deno.test("decodeJwtAal reads the aal claim from a well-formed JWT", () => {

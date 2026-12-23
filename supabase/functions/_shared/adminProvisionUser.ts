@@ -146,11 +146,11 @@ export const findExistingUserAcrossPages = async (
 const BASE64URL_DASH = /-/g;
 const BASE64URL_UNDERSCORE = /_/g;
 
-// Reads the same "aal" claim public.has_step_up_auth() reads via
-// auth.jwt() ->> 'aal'. The caller is expected to have already verified the
-// token's signature (e.g. via supabase-js auth.getUser()) before decoding
-// its payload here -- this function does not itself verify anything.
-export const decodeJwtAal = (token: string): string | undefined => {
+// Payload read only after upstream signature verification (gateway verify_jwt,
+// supabase-js auth.getUser(), or equivalent). Never use as the sole auth gate.
+const decodeJwtPayload = (
+  token: string,
+): Record<string, unknown> | undefined => {
   const parts = token.split(".");
   if (parts.length !== 3) return undefined;
   try {
@@ -160,10 +160,27 @@ export const decodeJwtAal = (token: string): string | undefined => {
     );
     const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
     const payload = JSON.parse(atob(padded));
-    return typeof payload.aal === "string" ? payload.aal : undefined;
+    return payload && typeof payload === "object" && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : undefined;
   } catch {
     return undefined;
   }
+};
+
+// Reads the same "aal" claim public.has_step_up_auth() reads via
+// auth.jwt() ->> 'aal'. The caller is expected to have already verified the
+// token's signature (e.g. via supabase-js auth.getUser()) before decoding
+// its payload here -- this function does not itself verify anything.
+export const decodeJwtAal = (token: string): string | undefined => {
+  const aal = decodeJwtPayload(token)?.aal;
+  return typeof aal === "string" ? aal : undefined;
+};
+
+/** Reads JWT role after gateway verify_jwt or auth.getUser validated the signature. */
+export const decodeJwtRole = (token: string): string | undefined => {
+  const role = decodeJwtPayload(token)?.role;
+  return typeof role === "string" ? role : undefined;
 };
 
 export const generateStrongPassword = (): string => {

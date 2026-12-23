@@ -18,6 +18,9 @@ insert into public.user_role_map(user_id,role_id) select '85000000-0000-0000-000
 insert into public.whatsapp_contacts(id,phone_number,customer_name) values
  ('85000000-0000-0000-0000-000000000010','919111111111','Recipient A'),
  ('85000000-0000-0000-0000-000000000011','919222222222','Recipient B');
+-- An open 24-hour service window lets free-form replies be queued.
+insert into public.whatsapp_messages(contact_id, direction, content, provider, provider_message_id, status)
+values ('85000000-0000-0000-0000-000000000010', 'inbound', 'Fixture message', 'whatsapp', 'window-85000000-10', 'received');
 insert into public.whatsapp_message_packets(id,contact_id,stitched_content,first_message_at,last_message_at) values
  ('85000000-0000-0000-0000-000000000020','85000000-0000-0000-0000-000000000010','{}',now(),now());
 

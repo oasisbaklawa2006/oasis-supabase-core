@@ -38,6 +38,11 @@ select '86500000-0000-0000-0000-000000000001', id from public.roles where role_k
 insert into public.whatsapp_contacts(id, phone_number, customer_name) values
   ('86500000-0000-0000-0000-000000000010', '919650000010', 'Outbound A'),
   ('86500000-0000-0000-0000-000000000011', '919650000011', 'Outbound B');
+-- An open 24-hour service window lets free-form replies be queued.
+insert into public.whatsapp_messages(contact_id, direction, content, provider, provider_message_id, status)
+values ('86500000-0000-0000-0000-000000000010', 'inbound', 'Fixture message', 'whatsapp', 'window-86500000-10', 'received');
+insert into public.whatsapp_messages(contact_id, direction, content, provider, provider_message_id, status)
+values ('86500000-0000-0000-0000-000000000011', 'inbound', 'Fixture message', 'whatsapp', 'window-86500000-11', 'received');
 insert into public.whatsapp_message_packets(id, contact_id, stitched_content, first_message_at, last_message_at) values
   ('86500000-0000-0000-0000-000000000020', '86500000-0000-0000-0000-000000000010', '{}', now(), now()),
   ('86500000-0000-0000-0000-000000000021', '86500000-0000-0000-0000-000000000011', '{}', now(), now());
