@@ -1,4 +1,4 @@
-import type { RuntimeCatalog, RuntimeCatalogAlias, RuntimeCatalogProduct } from "./types.ts";
+import type { RuntimeCatalog, RuntimeCatalogAlias } from "./types.ts";
 
 function tokenize(text: string): string[] {
   return text

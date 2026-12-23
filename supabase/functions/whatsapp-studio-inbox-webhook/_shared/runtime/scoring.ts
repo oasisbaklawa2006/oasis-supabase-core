@@ -84,7 +84,8 @@ export function exactSkuScore(query: string, sku: string): number {
   const s = sku.trim().toUpperCase();
   if (!q || !s) return 0;
   if (q === s) return 1;
-  if (s.includes(q) || q.includes(s)) return 0.92;
+  // Only a message that contains the whole SKU: "12" must not select "...-012".
+  if (q.includes(s)) return 0.92;
   return 0;
 }
 

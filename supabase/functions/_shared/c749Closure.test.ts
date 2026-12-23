@@ -2,6 +2,7 @@
 import { handleRequest as msg91Webhook } from "../msg91-webhook/index.ts";
 import { handleRequest as identify } from "../whatsapp-identify-sender/index.ts";
 import { extractFromMeta, handleRequest as studioInbox } from "../whatsapp-studio-inbox-webhook/index.ts";
+import { resolveProductUtterance } from "../whatsapp-studio-inbox-webhook/_shared/runtime/resolveProductUtterance.ts";
 import { expandTokenSynonymsList } from "../whatsapp-studio-inbox-webhook/_shared/runtime/synonymMap.ts";
 import { processBarcodeScanIngest } from "./barcode-scan-ingest/ingest.ts";
 import { ilikeLiteral, sameEmail } from "./literalEmail.ts";
@@ -150,11 +151,11 @@ Deno.test("identify-sender rejects a non-string phone number", async () => {
 });
 
 Deno.test("studio inbox webhook tolerates malformed provider payloads", async () => {
-  const parsed = extractFromMeta({
+  const [parsed] = extractFromMeta({
     entry: [{ changes: [{ value: { messages: [{ from: "91", timestamp: "abc" }] } }] }],
   });
   assert(parsed.sender_phone === "91" && !Number.isNaN(Date.parse(parsed.received_at)), "bad timestamp");
-  assert(extractFromMeta({ entry: "junk" }).sender_phone === null, "junk entry");
+  assert(extractFromMeta({ entry: "junk" }).length === 0, "junk entry");
 
   await withStubs({ ...ENV, WHATSAPP_APP_SECRET: "s" }, async (bodies) => {
     const bad = await studioInbox(post("{"));
@@ -174,4 +175,43 @@ Deno.test("email lookup cannot select another address through wildcards", () => 
     assert(!sameEmail("john.doe@x.com", other), `${other} must not match`);
   }
   assert(!sameEmail(null, "a@x.com"), "missing address");
+});
+
+Deno.test("studio inbox reads every message and button replies, not status callbacks", () => {
+  const messages = extractFromMeta({
+    entry: [
+      {
+        changes: [{
+          value: {
+            messages: [
+              { from: "1", type: "button", button: { text: "Yes" } },
+              { from: "2", type: "interactive", interactive: { list_reply: { title: "Box" } } },
+            ],
+          },
+        }],
+      },
+      { changes: [{ value: { statuses: [{ status: "read" }] } }] },
+    ],
+  });
+  assert(messages.map((m) => m.message_body).join() === "Yes,Box", "both replies read");
+});
+
+Deno.test("resolver does not auto-suggest inactive products or SKU fragments", () => {
+  const product = (id: string, sku: string, name: string, is_active: boolean) => ({
+    id,
+    sku,
+    name,
+    product_name: null,
+    short_name: null,
+    category: null,
+    subcategory: null,
+    is_active,
+  });
+  const catalog = {
+    products: [product("a", "OAS-XYZ-012", "Walnut Tray", true), product("b", "OAS-OLD-1", "Date Cookie", false)],
+    aliases: [],
+  };
+  assert(resolveProductUtterance("12", catalog).resolved_product_id === null, "fragment");
+  assert(resolveProductUtterance("date cookie", catalog).resolved_product_id === null, "inactive");
+  assert(resolveProductUtterance("OAS-XYZ-012", catalog).resolved_product_id === "a", "full SKU");
 });

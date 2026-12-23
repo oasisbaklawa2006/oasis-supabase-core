@@ -52,17 +52,12 @@ function pickExactAliasWinner(
 ): ScoredCandidate | undefined {
   const r = raw.trim().toLowerCase().replace(/\s+/g, " ");
 
-  for (const alias of catalog.aliases) {
-    const aliasText = alias.alias_text.trim().toLowerCase().replace(/\s+/g, " ");
-    if (aliasText !== r) continue;
-    const rankedMatch = ranked.find((c) => c.product_id === alias.product_id);
-    if (rankedMatch) {
-      return {
-        ...rankedMatch,
-        matched_term: alias.alias_text,
-        match_source: "alias",
-      };
-    }
+  const exact = catalog.aliases.filter((a) => a.alias_text.trim().toLowerCase().replace(/\s+/g, " ") === r);
+  // One alias on two products is not an exact answer; leave it to the ambiguity rules.
+  if (new Set(exact.map((a) => a.product_id)).size > 1) return undefined;
+  const rankedMatch = ranked.find((c) => c.product_id === exact.at(0)?.product_id);
+  if (rankedMatch) {
+    return { ...rankedMatch, matched_term: exact[0].alias_text, match_source: "alias" };
   }
 
   const rSorted = [...r.split(/\s+/)].sort().join(" ");
@@ -204,6 +199,9 @@ export function resolveProductUtterance(
   catalog: RuntimeCatalog,
   config: RuntimeResolverConfig = DEFAULT_RUNTIME_RESOLVER_CONFIG,
 ): ProductUtteranceResolution {
+  const active = catalog.products.filter((p) => p.is_active !== false && !p.archived_at);
+  const activeIds = new Set(active.map((p) => p.id));
+  catalog = { products: active, aliases: catalog.aliases.filter((a) => activeIds.has(a.product_id)) };
   const normalized = normalizeUtterance(input);
   const lexicon = buildCatalogLexicon(catalog);
   const candidateMap = new Map<string, ScoredCandidate>();
