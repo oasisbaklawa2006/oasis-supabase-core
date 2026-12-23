@@ -1,4 +1,4 @@
--- Contract for migration 20261223103300_admin_parser_draft_creation_scope_v1.sql.
+-- Contract for migration 20261223140300_admin_parser_draft_creation_scope_v1.sql.
 
 begin;
 select plan(3);

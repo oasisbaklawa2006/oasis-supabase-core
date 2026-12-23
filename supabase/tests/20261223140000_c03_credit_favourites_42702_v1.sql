@@ -1,4 +1,4 @@
--- Contract for migration 20261223103000_c03_credit_favourites_42702_v1.sql.
+-- Contract for migration 20261223140000_c03_credit_favourites_42702_v1.sql.
 
 begin;
 select plan(4);

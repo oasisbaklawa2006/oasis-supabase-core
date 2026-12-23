@@ -1,4 +1,4 @@
--- Contract for migration 20261223103200_admin_create_parser_order_draft_atomic_v1.sql.
+-- Contract for migration 20261223140200_admin_create_parser_order_draft_atomic_v1.sql.
 
 begin;
 select plan(4);

@@ -1,4 +1,4 @@
--- Contract for migration 20261223103100_c03_gstin_remediation_dynamic_sql_lint_v1.sql.
+-- Contract for migration 20261223140100_c03_gstin_remediation_dynamic_sql_lint_v1.sql.
 
 begin;
 select plan(3);
