@@ -53,8 +53,8 @@ Deno.test("every direct sender checks the policy before the provider call", asyn
   const senders: Array<[string, string]> = [
     ["send-whatsapp", "await sendViaClick2API(apiPhone"],
     ["notify-event", "await sendWhatsAppViaClick2API(to, body)"],
-    ["generate-bi-monthly-ledger", "await sendWhatsAppPdf(phone"],
-    ["generate-rescue-ledger", "await sendSoftWhatsApp(phone"],
+    ["generate-bi-monthly-ledger", "await fetch("],
+    ["generate-rescue-ledger", "await fetch("],
   ];
   for (const [slug, providerCall] of senders) {
     const source = await Deno.readTextFile(
