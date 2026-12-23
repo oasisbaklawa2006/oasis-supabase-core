@@ -22,8 +22,8 @@ type CatalogRow = {
 
 /** Reads every page: one request is silently capped at the project row limit. */
 async function selectAll(admin: SupabaseClient, table: string, columns: string) {
-  const rows: CatalogRow[] = [];
   try {
+    const rows: CatalogRow[] = [];
     for (;;) {
       const { data, error } = await admin
         .from(table)
