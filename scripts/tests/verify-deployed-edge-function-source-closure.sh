@@ -21,6 +21,7 @@ cp supabase/functions/_shared/geminiProvider.ts "$checkout/_shared/"
 cp supabase/functions/_shared/integrationRetryContract.ts "$checkout/_shared/"
 cp supabase/functions/_shared/adminProvisionUser.ts "$checkout/_shared/"
 cp supabase/functions/_shared/trustedServiceRoleAuthorization.ts "$checkout/_shared/"
+cp supabase/functions/_shared/whatsappWebhookSecurity.ts "$checkout/_shared/"
 cp supabase/functions/_shared/whatsappGovernedMediaFetch.ts "$checkout/_shared/"
 
 python3 scripts/edge-function-source-manifest.py \

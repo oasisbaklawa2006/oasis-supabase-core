@@ -1,13 +1,8 @@
 import { decodeJwtRole } from "./adminProvisionUser.ts";
+import { verifyChallengeToken } from "./whatsappWebhookSecurity.ts";
 
 function timingSafeEqualSecret(candidate: string, expected: string): boolean {
-  const encoder = new TextEncoder();
-  const left = encoder.encode(candidate);
-  const right = encoder.encode(expected);
-  if (left.length !== right.length) return false;
-  let diff = 0;
-  for (let i = 0; i < left.length; i += 1) diff |= left[i] ^ right[i];
-  return diff === 0;
+  return verifyChallengeToken(candidate, expected).ok;
 }
 
 /**
