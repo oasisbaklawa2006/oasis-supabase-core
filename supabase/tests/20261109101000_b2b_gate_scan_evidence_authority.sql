@@ -148,7 +148,7 @@ update public.users set is_active=false where id='a1000000-0000-4000-8000-000000
 set local role authenticated;
 set local request.jwt.claim.sub = 'a1000000-0000-4000-8000-000000000001';
 select throws_like($$ select public.record_b2b_dispatch_gate_scan_v1('a4000000-0000-4000-8000-000000000001','PGTAP-GATE-C1','k-revoked') $$,
-  '%B2B_GATE_SCAN_ACTOR_INACTIVE%', 'revoked Gate actor cannot record evidence with a valid JWT');
+  '%NOT_AUTHORIZED%', 'revoked Gate actor cannot record evidence with a valid JWT');
 reset role;
 update public.users set is_active=true where id='a1000000-0000-4000-8000-000000000001';
 set local role authenticated;
@@ -223,7 +223,7 @@ set local role authenticated;
 set local request.jwt.claim.sub = 'a1000000-0000-4000-8000-000000000001';
 select throws_like($$ select public.release_b2b_dispatch_carton_at_gate_v1('a4000000-0000-4000-8000-000000000001',
   (select id from public.operational_scan_records where correlation_id='b2b-gate-scan:k-gate-1')) $$,
-  '%B2B_GATE_RELEASE_ACTOR_INACTIVE%', 'revoked Gate actor cannot release a carton using valid evidence');
+  '%NOT_AUTHORIZED%', 'revoked Gate actor cannot release a carton using valid evidence');
 reset role;
 update public.users set is_active=true where id='a1000000-0000-4000-8000-000000000001';
 

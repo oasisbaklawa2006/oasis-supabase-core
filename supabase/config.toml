@@ -53,7 +53,9 @@ verify_jwt = false
 [functions.admin-provision-user]
 verify_jwt = true
 
-# Governed internal notification dispatcher. Approval fanout re-loads the
+# Governed internal notification dispatcher. The body accepts only a Bearer staff JWT or
+# the service-role key, so gateway JWT verification stays on (Production is still
+# false until the hardened source is released). Approval fanout re-loads the
 # authoritative approved B2B application and is idempotent per application/channel.
 # Browser callers must carry an authenticated internal-staff JWT.
 [functions.notify-event]
@@ -118,4 +120,53 @@ verify_jwt = true
 # Task 07a: service-role-only PDF producer for customer_document_artifacts.
 # Repository-ready; deploy only through an owner-gated Core Edge release (not Production by default).
 [functions.customer-document-artifacts-producer]
+verify_jwt = true
+
+# C-01: functions that were live in Production without repository source. verify_jwt
+# mirrors the Production posture; each false entry authenticates in-body as listed in
+# docs/security/PUBLIC_FUNCTIONS_AUTH_MATRIX.md (several do not yet, see that file).
+# Declaring them does not release them: Production goes through the governed lane.
+[functions.ai-gateway-proxy]
+verify_jwt = false
+
+[functions.banyan-central-parser]
+verify_jwt = false
+
+[functions.barcode-scan-ingest]
+verify_jwt = false
+
+[functions.buyer-login-gateway]
+verify_jwt = false
+
+[functions.msg91-email-session]
+verify_jwt = false
+
+[functions.msg91-webhook]
+verify_jwt = false
+
+[functions.public-order-tracking]
+verify_jwt = false
+
+[functions.send-email]
+verify_jwt = false
+
+[functions.validate-user]
+verify_jwt = false
+
+[functions.whatsapp-classify-intent]
+verify_jwt = false
+
+[functions.whatsapp-identify-sender]
+verify_jwt = false
+
+[functions.whatsapp-message-stitcher]
+verify_jwt = false
+
+[functions.whatsapp-route-packet]
+verify_jwt = false
+
+[functions.whatsapp-studio-inbox-webhook]
+verify_jwt = false
+
+[functions.whatsapp-operator-reply]
 verify_jwt = true
