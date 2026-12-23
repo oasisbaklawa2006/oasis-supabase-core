@@ -75,5 +75,12 @@ class OverlaySafetyTests(unittest.TestCase):
         self.assertTrue(cleaned.startswith(b"CREATE SCHEMA public;"))
         self.assertTrue(cleaned.endswith(b"CREATE TABLE public.checkpoint(id int);\n"))
 
+    def test_suppresses_only_the_pinned_scheduler_restore(self):
+        sql = b"CREATE EXTENSION IF NOT EXISTS pg_cron;\n"
+        stub = overlay.suppress_restore(sql, expected_sha256=overlay.sha256_digest(sql))
+        self.assertNotIn(b"pg_cron", stub)
+        with self.assertRaisesRegex(ValueError, "fingerprint mismatch"):
+            overlay.suppress_restore(sql + b"-- altered")
+
 if __name__ == "__main__":
     unittest.main()

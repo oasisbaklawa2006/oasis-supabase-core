@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fail-closed offline inspection of canonical migrations for Genie QA no-egress.
 
-Only three immutable historical scheduler files are allowed. Their calls cannot
+Only three immutable historical scheduler files and one pinned restore file are
+allowed. Their calls cannot
 run in a QA database without pg_cron/pg_net, whose absence is independently
 required by the protected workflow both before and after migration apply.
 """
@@ -22,6 +23,12 @@ REVIEWED = {
     "20260919140000_whatsapp_operator_reply_consumer_scheduler.sql":
         ("6b7aa7dbe4db010389d8b69abdb1d9e423e03dd25a25370627bca9b906780c3d", 1, 1),
 }
+# The one forward migration that restores the dropped substrate. It is the only
+# file allowed to install an egress extension or call cron.alter_job, and only
+# at these exact bytes. The QA overlay replaces it with QA_STUB before replay.
+RESTORE_NAME = "20261223120000_restore_whatsapp_schedulers_inactive.sql"
+RESTORE_SHA256 = "55633563ccb3beb61c5a3dd83874335ba5dcc63551dda9b0b06345b246e79b84"
+QA_STUB = b"-- QA-ONLY NO-EGRESS: scheduler restore suppressed\n"
 CRON = re.compile(r"\bcron\s*\.\s*schedule\s*\(", re.I)
 NETWORK = re.compile(r"\bnet\s*\.\s*http_(?:get|post|put|patch|delete)\s*\(", re.I)
 # No extension that can autonomously schedule jobs or send remote HTTP from QA.
@@ -157,10 +164,14 @@ def verify(directory: Path, reviewed: dict | None = None) -> int:
                 raise ValueError("Reviewed migration changed: " + path.name)
             found.add(path.name)
         scanned = sql_for_egress_scan(sql)
-        if EGRESS_EXT.search(scanned) or OTHER_EGRESS.search(scanned):
+        restore = path.name == RESTORE_NAME and sha256_digest(raw) == RESTORE_SHA256
+        if not restore and (EGRESS_EXT.search(scanned) or OTHER_EGRESS.search(scanned)):
             raise ValueError("QA extension/egress SQL requires review: " + path.name)
         calls = (len(CRON.findall(scanned)), len(NETWORK.findall(scanned)))
-        if expected is None and calls != (0, 0):
+        if restore:
+            if calls != (1, 0):
+                raise ValueError("Scheduler restore call inventory changed")
+        elif expected is None and calls != (0, 0):
             raise ValueError("Unreviewed scheduler/outbound SQL: " + path.name)
         if expected is not None and calls != expected[1:]:
             raise ValueError("Reviewed scheduler call inventory changed: " + path.name)
