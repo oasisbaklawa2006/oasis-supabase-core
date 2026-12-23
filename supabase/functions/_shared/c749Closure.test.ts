@@ -4,6 +4,7 @@ import { handleRequest as identify } from "../whatsapp-identify-sender/index.ts"
 import { extractFromMeta, handleRequest as studioInbox } from "../whatsapp-studio-inbox-webhook/index.ts";
 import { expandTokenSynonymsList } from "../whatsapp-studio-inbox-webhook/_shared/runtime/synonymMap.ts";
 import { processBarcodeScanIngest } from "./barcode-scan-ingest/ingest.ts";
+import { ilikeLiteral, sameEmail } from "./literalEmail.ts";
 import { projectFunctionUrl } from "./projectEnv.ts";
 import { groupMessagesByStitchingWindow } from "./whatsappStitchingWindow.ts";
 
@@ -164,4 +165,13 @@ Deno.test("studio inbox webhook tolerates malformed provider payloads", async ()
     assert(testProvider.status === 403, "test provider disabled by default");
     assert(bodies.length === 0, "nothing reached the database");
   });
+});
+
+Deno.test("email lookup cannot select another address through wildcards", () => {
+  assert(ilikeLiteral("john_doe%@x.com") === "john\\_doe\\%@x.com", "wildcards escaped");
+  assert(sameEmail(" John.Doe@X.com ", "john.doe@x.com"), "case and padding ignored");
+  for (const other of ["john_doe@x.com", "john*doe@x.com", "john%@x.com"]) {
+    assert(!sameEmail("john.doe@x.com", other), `${other} must not match`);
+  }
+  assert(!sameEmail(null, "a@x.com"), "missing address");
 });

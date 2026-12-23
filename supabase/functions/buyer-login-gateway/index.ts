@@ -7,6 +7,7 @@
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { ilikeLiteral } from "../_shared/literalEmail.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -125,11 +126,11 @@ async function classifyEmail(identifier: string): Promise<Eligibility> {
   if (!email || !email.includes("@")) return result("unknown", "email");
 
   const [usersRes, profilesRes, appsRes] = await Promise.all([
-    admin.from("users").select("id,role,is_active,company_id,email").ilike("email", email).limit(10),
-    admin.from("profiles").select("id,role,status,is_approved,company_id,email").ilike("email", email).limit(10),
+    admin.from("users").select("id,role,is_active,company_id,email").ilike("email", ilikeLiteral(email)).limit(10),
+    admin.from("profiles").select("id,role,status,is_approved,company_id,email").ilike("email", ilikeLiteral(email)).limit(10),
     admin.from("b2b_applications")
       .select("id,status,user_id,resolved_company_id,created_at")
-      .ilike("contact_email", email)
+      .ilike("contact_email", ilikeLiteral(email))
       .order("created_at", { ascending: false })
       .limit(20),
   ]);
