@@ -6,7 +6,7 @@
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
-import { ilikeLiteral, sameEmail } from "../_shared/literalEmail.ts";
+import { fetchExactEmailRows, ilikeLiteral } from "../_shared/literalEmail.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -104,20 +104,24 @@ async function mintTokenHash(email: string) {
 async function resolveApprovedBuyer(email: string): Promise<AuthTarget | { error: string }> {
   if (!admin) return { error: "service_role_unavailable" };
 
-  const { data: candidates, error: appError } = await admin
-    .from("b2b_applications")
-    .select("id,user_id,resolved_company_id,contact_email,reviewed_at,created_at")
-    .eq("status", "approved")
-    .ilike("contact_email", ilikeLiteral(email))
-    .order("reviewed_at", { ascending: false, nullsFirst: false })
-    .order("created_at", { ascending: false })
-    .limit(10);
+  const { data: applications, error: appError } = await fetchExactEmailRows(
+    (from, to) =>
+      admin!.from("b2b_applications")
+        .select("id,user_id,resolved_company_id,contact_email,reviewed_at,created_at")
+        .eq("status", "approved")
+        .ilike("contact_email", ilikeLiteral(email))
+        .order("reviewed_at", { ascending: false, nullsFirst: false })
+        .order("created_at", { ascending: false })
+        .order("id")
+        .range(from, to),
+    (row) => row.contact_email,
+    email,
+  );
 
   if (appError) {
     console.error("[msg91-email-session] application lookup failed", appError.message);
     return { error: "identity_lookup_failed" };
   }
-  const applications = (candidates ?? []).filter((row) => sameEmail(row.contact_email, email));
   if (!applications.length) return { error: "approved_buyer_not_found" };
 
   const companyIds = new Set(applications.map((row) => row.resolved_company_id).filter(Boolean).map(String));
@@ -138,13 +142,14 @@ async function resolveApprovedBuyer(email: string): Promise<AuthTarget | { error
     return { userId, mintEmail, isNew: false };
   }
 
-  const { data: userCandidates, error: publicError } = await admin
-    .from("users")
-    .select("id,role,is_active,email")
-    .ilike("email", ilikeLiteral(email))
-    .limit(10);
+  const { data: publicUsers, error: publicError } = await fetchExactEmailRows(
+    (from, to) =>
+      admin!.from("users").select("id,role,is_active,email")
+        .ilike("email", ilikeLiteral(email)).order("id").range(from, to),
+    (row) => row.email,
+    email,
+  );
   if (publicError) return { error: "identity_lookup_failed" };
-  const publicUsers = (userCandidates ?? []).filter((row) => sameEmail(row.email, email));
 
   const distinctIds = [...new Set((publicUsers || []).map((row) => row.id).filter(Boolean).map(String))];
   if (distinctIds.length > 1) return { error: "ambiguous_email_identity" };

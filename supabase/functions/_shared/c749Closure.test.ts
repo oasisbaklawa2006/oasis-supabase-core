@@ -5,7 +5,7 @@ import { extractFromMeta, handleRequest as studioInbox } from "../whatsapp-studi
 import { resolveProductUtterance } from "../whatsapp-studio-inbox-webhook/_shared/runtime/resolveProductUtterance.ts";
 import { expandTokenSynonymsList } from "../whatsapp-studio-inbox-webhook/_shared/runtime/synonymMap.ts";
 import { processBarcodeScanIngest } from "./barcode-scan-ingest/ingest.ts";
-import { ilikeLiteral, sameEmail } from "./literalEmail.ts";
+import { fetchExactEmailRows, ilikeLiteral, sameEmail } from "./literalEmail.ts";
 import { projectFunctionUrl } from "./projectEnv.ts";
 import { groupMessagesByStitchingWindow } from "./whatsappStitchingWindow.ts";
 
@@ -236,4 +236,14 @@ Deno.test("an alias shared within one product group still wins", () => {
   const catalog = { products: [twin("a"), twin("b")], aliases: [alias("a"), alias("b")] };
   const out = resolveProductUtterance("green roll", catalog);
   assert(out.resolved_product_id !== null && !out.clarification_required, "one group, one answer");
+});
+
+Deno.test("the exact address is found beyond the first page of near matches", async () => {
+  const rows = [...Array(150).fill({ email: "axb@x.com" }), { email: "a*b@x.com" }];
+  const page = (from: number, to: number) => Promise.resolve({ data: rows.slice(from, to + 1), error: null });
+  const found = await fetchExactEmailRows(page, (row) => row.email, "a*b@x.com");
+  assert(found.error === null && found.data.length === 1, "exact row kept");
+  const endless = () => Promise.resolve({ data: rows.slice(0, 100), error: null });
+  const capped = await fetchExactEmailRows(endless, (row) => row.email, "a*b@x.com");
+  assert(capped.error !== null && capped.data.length === 0, "fails closed at the cap");
 });
