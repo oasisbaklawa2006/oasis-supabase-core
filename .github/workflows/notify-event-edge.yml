@@ -8,6 +8,8 @@ on:
       - "supabase/functions/_shared/notifyEventAuthority.ts"
       - "supabase/functions/_shared/notifyEventAuthority.test.ts"
       - "supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts"
+      - "supabase/functions/_shared/whatsappSendPolicy.ts"
+      - "supabase/functions/_shared/whatsappSendPolicy.test.ts"
       - "supabase/config.toml"
       - ".github/workflows/notify-event-edge.yml"
   workflow_dispatch:
@@ -33,6 +35,8 @@ jobs:
           supabase/functions/_shared/notifyEventAuthority.ts
           supabase/functions/_shared/notifyEventAuthority.test.ts
           supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
+          supabase/functions/_shared/whatsappSendPolicy.ts
+          supabase/functions/_shared/whatsappSendPolicy.test.ts
           supabase/functions/notify-event/index.ts
       - name: Lint
         run: >-
@@ -40,11 +44,14 @@ jobs:
           supabase/functions/_shared/notifyEventAuthority.ts
           supabase/functions/_shared/notifyEventAuthority.test.ts
           supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
+          supabase/functions/_shared/whatsappSendPolicy.ts
+          supabase/functions/_shared/whatsappSendPolicy.test.ts
           supabase/functions/notify-event/index.ts
       - name: Contract tests
         run: >-
           deno test --allow-read=supabase/functions
           supabase/functions/_shared/notifyEventAuthority.test.ts
           supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
+          supabase/functions/_shared/whatsappSendPolicy.test.ts
       - name: Edge type check
         run: deno check supabase/functions/notify-event/index.ts
