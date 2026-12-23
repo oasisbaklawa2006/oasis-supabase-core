@@ -14,6 +14,10 @@ import {
   safeProviderMessage,
   sendWithSafeFallback,
 } from "../_shared/notifyEventAuthority.ts";
+import {
+  parseOrderTemplates,
+  sendOrderTemplate,
+} from "../_shared/orderNoticeTemplates.ts";
 import { whatsappSendBlock } from "../_shared/whatsappSendPolicy.ts";
 
 const corsHeaders = {
@@ -239,7 +243,7 @@ async function sendEmail(
 
 async function sendWhatsAppViaClick2API(
   to: string,
-  message: string,
+  content: Record<string, unknown>,
 ): Promise<ProviderResult> {
   const apiKey = Deno.env.get("CLICK2API_API_KEY");
   const accessToken = Deno.env.get("CLICK2API_ACCESS_TOKEN");
@@ -262,8 +266,7 @@ async function sendWhatsAppViaClick2API(
       body: JSON.stringify({
         messaging_product: "whatsapp",
         to,
-        type: "text",
-        text: { body: message },
+        ...content,
       }),
     });
     const body = await response.json().catch(() => ({}));
@@ -341,12 +344,20 @@ async function sendWhatsApp(
   to: string,
   subject: string,
   message: string,
+  closedWindowTemplate?: () => Promise<ProviderResult | null>,
 ): Promise<ProviderResult> {
   const body = `*${subject}*\n\n${message}\n\n${PORTAL_URL}`;
   const block = await whatsappSendBlock(admin, to);
-  if (block) return { ok: false, provider: "whatsapp", error: block };
+  if (block) {
+    // Only a closed window may use a template. An opted-out customer or an
+    // unreadable policy is never sent anything.
+    const template = block === "WA_SERVICE_WINDOW_CLOSED"
+      ? await closedWindowTemplate?.()
+      : null;
+    return template ?? { ok: false, provider: "whatsapp", error: block };
+  }
   const { first, second } = await sendWithSafeFallback(
-    () => sendWhatsAppViaClick2API(to, body),
+    () => sendWhatsAppViaClick2API(to, { type: "text", text: { body } }),
     () => sendWhatsAppViaMSG91(to, body),
   );
   if (!second) return first;
@@ -892,6 +903,9 @@ serve(async (req) => {
       admin,
       payload,
     );
+    const languages = parseOrderTemplates(
+      Deno.env.get("WHATSAPP_ORDER_TEMPLATES"),
+    );
     const results: Array<Record<string, unknown>> = [];
     for (const recipient of recipients) {
       if (recipient.email) {
@@ -905,11 +919,24 @@ serve(async (req) => {
         });
       }
       if (recipient.phone) {
+        const phone = recipient.phone;
         const result = await sendWhatsApp(
           admin,
-          recipient.phone,
+          phone,
           subject,
           message,
+          recipient.label === "buyer"
+            ? () =>
+              sendOrderTemplate({
+                admin,
+                languages,
+                event,
+                orderId: asString(payload.orderId),
+                companyId,
+                phone,
+                send: (content) => sendWhatsAppViaClick2API(phone, content),
+              })
+            : undefined,
         );
         results.push({
           label: recipient.label,

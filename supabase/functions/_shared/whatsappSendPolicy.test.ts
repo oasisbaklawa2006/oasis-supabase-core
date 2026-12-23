@@ -61,7 +61,7 @@ Deno.test("an error, a missing value or an exception refuses the send", async ()
 Deno.test("every direct sender checks the policy before the provider call", async () => {
   const senders: Array<[string, string]> = [
     ["send-whatsapp", "await sendViaClick2API(apiPhone"],
-    ["notify-event", "sendWhatsAppViaClick2API(to, body)"],
+    ["notify-event", "() => sendWhatsAppViaClick2API(to, {"],
     ["generate-bi-monthly-ledger", "await fetch("],
     ["generate-rescue-ledger", "await fetch("],
   ];
