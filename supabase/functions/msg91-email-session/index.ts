@@ -103,10 +103,11 @@ async function mintTokenHash(email: string) {
 
 async function resolveApprovedBuyer(email: string): Promise<AuthTarget | { error: string }> {
   if (!admin) return { error: "service_role_unavailable" };
+  const db = admin;
 
   const { data: applications, error: appError } = await fetchExactEmailRows(
     (from, to) =>
-      admin!.from("b2b_applications")
+      db.from("b2b_applications")
         .select("id,user_id,resolved_company_id,contact_email,reviewed_at,created_at")
         .eq("status", "approved")
         .ilike("contact_email", ilikeLiteral(email))
@@ -144,18 +145,18 @@ async function resolveApprovedBuyer(email: string): Promise<AuthTarget | { error
 
   const { data: publicUsers, error: publicError } = await fetchExactEmailRows(
     (from, to) =>
-      admin!.from("users").select("id,role,is_active,email")
+      db.from("users").select("id,role,is_active,email")
         .ilike("email", ilikeLiteral(email)).order("id").range(from, to),
     (row) => row.email,
     email,
   );
   if (publicError) return { error: "identity_lookup_failed" };
 
-  const distinctIds = [...new Set((publicUsers || []).map((row) => row.id).filter(Boolean).map(String))];
+  const distinctIds = [...new Set(publicUsers.map((row) => row.id).filter(Boolean).map(String))];
   if (distinctIds.length > 1) return { error: "ambiguous_email_identity" };
 
   if (distinctIds.length === 1) {
-    const candidate = publicUsers?.find((row) => String(row.id) === distinctIds[0]);
+    const candidate = publicUsers.find((row) => String(row.id) === distinctIds[0]);
     const role = String(candidate?.role || "").trim().toUpperCase();
     if (candidate?.is_active !== false && role && !["PENDING", "PENDING_BUYER", "B2B_BUYER", "BUYER", "CLIENT", "CUSTOMER_USER", "SPECIAL_BUYER", "HORECA_BUYER", "WHOLESALE_BUYER", "BULK_BUYER"].includes(role)) {
       return { error: "employee_identity_conflict" };
