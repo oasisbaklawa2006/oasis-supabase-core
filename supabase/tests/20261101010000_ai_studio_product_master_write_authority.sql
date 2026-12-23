@@ -103,12 +103,13 @@ SELECT is(
      AND (COALESCE(qual, '') || COALESCE(with_check, '')) LIKE '%is_admin(%'),
   3, 'A16 historical variant backup table stays on global is_admin()');
 
--- Global is_admin() must be byte-for-byte the production definition (whitespace-normalised).
+-- Global is_admin() is pinned (whitespace-normalised). C-02 (20261223100000) deliberately
+-- made it case-insensitive and soft-delete aware, superseding the earlier no-elevation rule.
 SELECT is(
   (SELECT md5(regexp_replace(prosrc, '\s+', ' ', 'g')) FROM pg_proc
     WHERE oid = 'public.is_admin()'::regprocedure),
-  'cf07373b925bdc1db85e6cd40fb5ce6c',
-  'A17 global is_admin() source is unchanged');
+  '62dbb122f8735d2fcc142399a68d934e',
+  'A17 global is_admin() source matches the C-02 definition');
 SELECT ok(
   (SELECT prosecdef AND proconfig @> ARRAY['search_path=""'] AND provolatile = 's'
      FROM pg_proc WHERE oid = 'public.is_admin()'::regprocedure),
@@ -122,7 +123,7 @@ SELECT is(
   (SELECT count(*)::integer FROM pg_policies
    WHERE schemaname = 'public'
      AND (COALESCE(qual, '') || COALESCE(with_check, '')) LIKE '%is_admin(%'),
-  13, 'A20 remaining global is_admin() policies after product-master and P1 user-policy migrations');
+  25, 'A20 remaining global is_admin() policies after product-master and P1 user-policy migrations');
 
 SELECT ok((SELECT relrowsecurity FROM pg_class WHERE oid = 'public.product_master_authors'::regclass),
   'A21 author allowlist has RLS enabled');
@@ -146,16 +147,16 @@ CREATE TEMP TABLE c407_ids (label text PRIMARY KEY, sub text, role_value text, a
 INSERT INTO c407_ids VALUES
   ('admin',          '94700000-0000-0000-0000-000000000001', 'admin',                 TRUE,  TRUE,  TRUE),
   ('super_admin',    '94700000-0000-0000-0000-000000000002', 'super_admin',           TRUE,  TRUE,  TRUE),
-  ('legacy_super',   '94700000-0000-0000-0000-000000000003', 'SUPER_ADMIN',           TRUE,  TRUE,  FALSE),
-  ('upper_admin',    '94700000-0000-0000-0000-000000000004', 'ADMIN',                 TRUE,  FALSE, FALSE),
+  ('legacy_super',   '94700000-0000-0000-0000-000000000003', 'SUPER_ADMIN',           TRUE,  TRUE,  TRUE),
+  ('upper_admin',    '94700000-0000-0000-0000-000000000004', 'ADMIN',                 TRUE,  FALSE, TRUE),
   ('inactive_super', '94700000-0000-0000-0000-000000000005', 'SUPER_ADMIN',           FALSE, FALSE, FALSE),
   ('contributor',    '94700000-0000-0000-0000-000000000006', 'catalogue_contributor', TRUE,  FALSE, FALSE),
   ('manager',        '94700000-0000-0000-0000-000000000007', 'product_manager',       TRUE,  FALSE, FALSE),
   ('owner',          '94700000-0000-0000-0000-000000000008', 'owner',                 TRUE,  FALSE, FALSE),
   ('inactive_admin', '94700000-0000-0000-0000-000000000009', 'admin',                 FALSE, FALSE, FALSE),
   -- Active uppercase SUPER_ADMIN holders that are NOT individually approved.
-  ('future_super',   '94700000-0000-0000-0000-000000000010', 'SUPER_ADMIN',           TRUE,  FALSE, FALSE),
-  ('revoked_super',  '94700000-0000-0000-0000-000000000011', 'SUPER_ADMIN',           TRUE,  FALSE, FALSE),
+  ('future_super',   '94700000-0000-0000-0000-000000000010', 'SUPER_ADMIN',           TRUE,  FALSE, TRUE),
+  ('revoked_super',  '94700000-0000-0000-0000-000000000011', 'SUPER_ADMIN',           TRUE,  FALSE, TRUE),
   ('deleted_super',  '94700000-0000-0000-0000-000000000012', 'SUPER_ADMIN',           TRUE,  FALSE, FALSE);
 -- Identities without a public.users row.
 INSERT INTO c407_ids VALUES
@@ -266,7 +267,7 @@ SELECT set_config('request.jwt.claim.sub', sub, true) FROM c407_ids WHERE label 
 SELECT is(public.can_write_product_master(), TRUE, 'C02 canonical super_admin: authority granted');
 SELECT set_config('request.jwt.claim.sub', sub, true) FROM c407_ids WHERE label = 'legacy_super';
 SELECT is(public.can_write_product_master(), TRUE, 'C03 approved legacy uppercase SUPER_ADMIN: authority granted');
-SELECT is(public.is_admin(), FALSE, 'C04 global is_admin() still refuses legacy SUPER_ADMIN (no global elevation)');
+SELECT is(public.is_admin(), TRUE, 'C04 global is_admin() accepts legacy uppercase SUPER_ADMIN (C-02)');
 SELECT set_config('request.jwt.claim.sub', sub, true) FROM c407_ids WHERE label = 'upper_admin';
 SELECT is(public.can_write_product_master(), FALSE, 'C05 uppercase ADMIN: denied');
 SELECT set_config('request.jwt.claim.sub', sub, true) FROM c407_ids WHERE label = 'inactive_super';
@@ -292,7 +293,7 @@ SELECT is(
      FROM (SELECT label, (SELECT set_config('request.jwt.claim.sub', sub, true)) s,
                   public.is_admin() r FROM c407_ids) x),
   (SELECT string_agg(label || '=' || expect_is_admin::text, ',' ORDER BY label) FROM c407_ids),
-  'C14 global is_admin() matrix unchanged for all identity classes');
+  'C14 global is_admin() matrix is case-insensitive and rejects inactive/deleted identities');
 
 -- Future / unapproved / revoked / soft-deleted SUPER_ADMIN holders are denied by the resolver.
 SELECT set_config('request.jwt.claim.sub', sub, true) FROM c407_ids WHERE label = 'future_super';
@@ -320,12 +321,12 @@ SELECT pg_temp.c407_attempt('main', 'contributor', (SELECT sub FROM c407_ids WHE
 RESET ROLE;
 UPDATE c407_results SET label = 'ANON_with_admin_claim' WHERE phase = 'main' AND rpc IS NULL;
 
--- D1: each identity/table matches the scoped write RPC; hard-delete remains
--- on global is_admin() for products, even for legacy SUPER_ADMIN.
+-- D1: insert/update match the scoped write RPC; product hard-delete remains on
+-- global is_admin(), which since C-02 includes uppercase ADMIN/SUPER_ADMIN.
 SELECT is(r.outcome,
   CASE
+    WHEN r.tbl = 'products' AND r.label IN ('upper_admin', 'future_super', 'revoked_super') THEN 'i=denied/u=0/d=1'
     WHEN r.rpc IS FALSE THEN 'i=denied/u=0/d=0'
-    WHEN r.tbl = 'products' AND r.label = 'legacy_super' THEN 'i=ok/u=1/d=0'
     ELSE 'i=ok/u=1/d=1'
   END,
   'D01 RLS agrees with authority RPC: ' || r.label || ' on ' || r.tbl)
@@ -345,12 +346,11 @@ SELECT is(
   'product_media:i=denied/u=0/d=0,product_variants:i=denied/u=0/d=0,products:i=denied/u=0/d=0',
   'D03 anonymous role cannot insert, update or delete any Product Master row');
 
--- D4: denied identities lost no data; legacy SUPER_ADMIN retains the product row
--- after DELETE is denied, while allowed users can still delete their media/variant rows.
+-- D4: identities with neither authority lost no product rows.
 SELECT is(
   (SELECT count(*)::integer FROM public.products WHERE name LIKE 'c407-main-p-%' AND name NOT LIKE '%-new'),
-  (SELECT count(*)::integer FROM c407_ids i WHERE NOT i.expect_rpc) + 1,
-  'D04 products: denied identities plus the legacy SUPER_ADMIN hard-delete-denied row remain');
+  (SELECT count(*)::integer FROM c407_ids i WHERE NOT i.expect_rpc AND NOT i.expect_is_admin),
+  'D04 products: only rows of identities with neither write nor admin authority remain');
 SELECT is(
   (SELECT count(*)::integer FROM public.product_media WHERE file_url LIKE 'c407-main-m-%' AND file_url NOT LIKE '%-new'),
   (SELECT count(*)::integer FROM c407_ids i WHERE NOT i.expect_rpc),
@@ -407,7 +407,7 @@ SELECT is(
   (SELECT count(*)::integer FROM pg_policies
    WHERE schemaname = 'public'
      AND (COALESCE(qual, '') || COALESCE(with_check, '')) LIKE '%is_admin(%'),
-  21, 'E03 rollback restores product-master policies; P1 user-policy replacement remains in effect');
+  33, 'E03 rollback restores product-master policies; P1 user-policy replacement remains in effect');
 SELECT is(
   (SELECT p || '/' || m || '/' || v FROM (
      SELECT (SELECT count(*) FROM public.products WHERE name LIKE 'c407-rb-%') p,
@@ -428,14 +428,14 @@ SELECT is(
 SELECT is(
   (SELECT string_agg(label || ':' || tbl || ':' || outcome, ' ' ORDER BY label, tbl) FROM c407_results
     WHERE phase = 'rb' AND label IN ('legacy_super', 'upper_admin')),
-  'legacy_super:product_media:i=denied/u=0/d=0 legacy_super:product_variants:i=denied/u=0/d=0 legacy_super:products:i=denied/u=0/d=0 '
-  || 'upper_admin:product_media:i=denied/u=0/d=0 upper_admin:product_variants:i=denied/u=0/d=0 upper_admin:products:i=denied/u=0/d=0',
-  'E06 after rollback legacy SUPER_ADMIN is back to the pre-migration (denied) state');
+  'legacy_super:product_media:i=ok/u=1/d=1 legacy_super:product_variants:i=ok/u=1/d=1 legacy_super:products:i=ok/u=1/d=1 '
+  || 'upper_admin:product_media:i=ok/u=1/d=1 upper_admin:product_variants:i=ok/u=1/d=1 upper_admin:products:i=ok/u=1/d=1',
+  'E06 after rollback uppercase admins follow the case-insensitive global is_admin()');
 SELECT is(
   (SELECT count(*)::integer FROM public.products WHERE name IN ('c407-rb-p-legacy_super', 'c407-rb-p-upper_admin')) +
   (SELECT count(*)::integer FROM public.product_media WHERE file_url IN ('c407-rb-m-legacy_super', 'c407-rb-m-upper_admin')) +
   (SELECT count(*)::integer FROM public.product_variants WHERE variant_key IN ('c407-rb-v-legacy_super', 'c407-rb-v-upper_admin')),
-  6, 'E07 denied identities'' rows survive the rolled-back state');
+  0, 'E07 uppercase admins can delete their rows in the rolled-back state');
 
 SELECT * FROM finish();
 ROLLBACK;
