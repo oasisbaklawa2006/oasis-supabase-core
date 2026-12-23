@@ -37,7 +37,16 @@ Deno.test("an error, a missing value or an exception refuses the send", async ()
   const clients = [
     client({ data: null, error: { message: "function not found" } }),
     client({ error: null }),
+    client({ data: null }),
+    client({ data: null, error: false }),
     client({ data: false, error: null }),
+    client({ data: "", error: null }),
+    client(null),
+    {
+      rpc: () => {
+        throw new Error("synchronous RPC error");
+      },
+    },
     { rpc: () => Promise.reject(new Error("network")) },
   ];
   for (const candidate of clients) {
