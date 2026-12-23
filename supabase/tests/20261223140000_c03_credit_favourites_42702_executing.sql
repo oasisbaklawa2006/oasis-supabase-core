@@ -17,6 +17,9 @@ declare
   v_buyer uuid := 'c0300000-0000-4000-8000-0000000000b1';
   v_fav_company uuid := 'c0300000-0000-4000-8000-0000000000c1';
   v_product uuid := 'c0300000-0000-4000-8000-000000000051';
+  v_other_product uuid := 'c0300000-0000-4000-8000-000000000052';
+  v_target_rows int;
+  v_other_rows int;
   v_snapshot jsonb;
   v_snapshot_fp text;
   v_request_id uuid;
@@ -84,6 +87,16 @@ begin
   values (v_product, 'b2b', 'approved', 100, 100, 'INR', 'kg', 5, false) on conflict do nothing;
   insert into public.product_moq_rules(product_id, channel, moq_applicable, moq_value, increment_value, min_carton_qty)
   values (v_product, 'b2b', true, 1, 1, 1) on conflict do nothing;
+  insert into public.products(
+    id, sku, product_name, name, category, hsn_code, is_active, visible_in_catalog, is_catalogue_ready,
+    moq_value, increment_value, base_price, price_b2b
+  ) values (
+    v_other_product, 'C03-SKU-2', 'C03 Product 2', 'C03 Product 2', 'Bakery', '19059090', true, true, true, 1, 1, 100, 100
+  ) on conflict (id) do nothing;
+  insert into public.product_pricing_rules(product_id, price_channel, approval_status, base_price, calculated_price, currency, uom, gst_rate, tax_inclusive)
+  values (v_other_product, 'b2b', 'approved', 100, 100, 'INR', 'kg', 5, false) on conflict do nothing;
+  insert into public.product_moq_rules(product_id, channel, moq_applicable, moq_value, increment_value, min_carton_qty)
+  values (v_other_product, 'b2b', true, 1, 1, 1) on conflict do nothing;
 
   set local session_replication_role = default;
 
@@ -112,16 +125,36 @@ begin
 
   perform set_config('request.jwt.claims', json_build_object('sub', v_buyer::text, 'role', 'authenticated')::text, true);
 
+  perform 1 from public.set_customer_product_favourite_v1(v_other_product, true);
+
   select f.product_id, f.is_favourite into v_out_product, v_out_fav
   from public.set_customer_product_favourite_v1(v_product, true) f;
   if v_out_product is distinct from v_product or v_out_fav is distinct from true then
     raise exception 'C03_FAVOURITE_SET_FAILED';
+  end if;
+  select count(*) filter (where cpf.product_id = v_product)::int,
+         count(*) filter (where cpf.product_id = v_other_product)::int
+    into v_target_rows, v_other_rows
+  from public.customer_product_favourites cpf
+  where cpf.company_id = v_fav_company and cpf.user_id = v_buyer
+    and cpf.product_id in (v_product, v_other_product);
+  if v_target_rows <> 1 or v_other_rows <> 1 then
+    raise exception 'C03_FAVOURITE_SET_ROW_STATE_FAILED target=% other=%', v_target_rows, v_other_rows;
   end if;
 
   select f.product_id, f.is_favourite into v_out_product, v_out_fav
   from public.set_customer_product_favourite_v1(v_product, false) f;
   if v_out_product is distinct from v_product or v_out_fav is distinct from false then
     raise exception 'C03_FAVOURITE_UNSET_FAILED';
+  end if;
+  select count(*) filter (where cpf.product_id = v_product)::int,
+         count(*) filter (where cpf.product_id = v_other_product)::int
+    into v_target_rows, v_other_rows
+  from public.customer_product_favourites cpf
+  where cpf.company_id = v_fav_company and cpf.user_id = v_buyer
+    and cpf.product_id in (v_product, v_other_product);
+  if v_target_rows <> 0 or v_other_rows <> 1 then
+    raise exception 'C03_FAVOURITE_UNSET_ROW_STATE_FAILED target=% other=%', v_target_rows, v_other_rows;
   end if;
 
   select f.product_id, f.is_favourite into v_out_product, v_out_fav
@@ -130,6 +163,15 @@ begin
   from public.set_customer_product_favourite_v1(v_product, true) f;
   if v_out_product is distinct from v_product or v_out_fav is distinct from true then
     raise exception 'C03_FAVOURITE_IDEMPOTENT_SET_FAILED';
+  end if;
+  select count(*) filter (where cpf.product_id = v_product)::int,
+         count(*) filter (where cpf.product_id = v_other_product)::int
+    into v_target_rows, v_other_rows
+  from public.customer_product_favourites cpf
+  where cpf.company_id = v_fav_company and cpf.user_id = v_buyer
+    and cpf.product_id in (v_product, v_other_product);
+  if v_target_rows <> 1 or v_other_rows <> 1 then
+    raise exception 'C03_FAVOURITE_IDEMPOTENT_ROW_STATE_FAILED target=% other=%', v_target_rows, v_other_rows;
   end if;
 end;
 $t$;
