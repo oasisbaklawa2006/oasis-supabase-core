@@ -5,7 +5,8 @@
  * An unescaped address can therefore select someone else's account.
  */
 export function ilikeLiteral(value: string): string {
-  return value.replace(/[\\%_]/g, "\\$&");
+  // "*" cannot be escaped, so it is narrowed to one character; sameEmail decides.
+  return value.replace(/[\\%_]/g, "\\$&").replace(/\*/g, "_");
 }
 
 /** The final check: keeps only rows whose address is this one, ignoring case. */

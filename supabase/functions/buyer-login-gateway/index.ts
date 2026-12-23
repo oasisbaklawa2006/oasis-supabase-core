@@ -7,7 +7,7 @@
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
-import { ilikeLiteral } from "../_shared/literalEmail.ts";
+import { ilikeLiteral, sameEmail } from "../_shared/literalEmail.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -129,7 +129,7 @@ async function classifyEmail(identifier: string): Promise<Eligibility> {
     admin.from("users").select("id,role,is_active,company_id,email").ilike("email", ilikeLiteral(email)).limit(10),
     admin.from("profiles").select("id,role,status,is_approved,company_id,email").ilike("email", ilikeLiteral(email)).limit(10),
     admin.from("b2b_applications")
-      .select("id,status,user_id,resolved_company_id,created_at")
+      .select("id,status,user_id,resolved_company_id,created_at,contact_email")
       .ilike("contact_email", ilikeLiteral(email))
       .order("created_at", { ascending: false })
       .limit(20),
@@ -140,19 +140,23 @@ async function classifyEmail(identifier: string): Promise<Eligibility> {
     return result("ambiguous", "email");
   }
 
+  // ilike is only the prefilter: keep rows for exactly this address before reading any state.
+  const users = (usersRes.data || []).filter((row) => sameEmail(row?.email, email));
+  const profiles = (profilesRes.data || []).filter((row) => sameEmail(row?.email, email));
+
   const staff = [
-    ...(usersRes.data || []).filter((row) => row?.is_active !== false),
-    ...(profilesRes.data || []).filter((row) => row?.status !== "disabled"),
+    ...users.filter((row) => row?.is_active !== false),
+    ...profiles.filter((row) => row?.status !== "disabled"),
   ].some((row) => isEmployeeRole(row?.role));
   if (staff) return result("employee", "email");
 
-  const activeBuyer = (usersRes.data || []).some((row) =>
+  const activeBuyer = users.some((row) =>
     row?.is_active !== false && BUYER_ROLES.has(normalizeRole(row?.role)) && Boolean(row?.company_id)
-  ) || (profilesRes.data || []).some((row) =>
+  ) || profiles.some((row) =>
     row?.is_approved === true && BUYER_ROLES.has(normalizeRole(row?.role)) && Boolean(row?.company_id)
   );
 
-  const apps = appsRes.data || [];
+  const apps = (appsRes.data || []).filter((row) => sameEmail(row?.contact_email, email));
   const approved = apps.filter((row) => String(row?.status || "").toLowerCase() === "approved" && row?.resolved_company_id);
   const approvedCompanies = new Set(approved.map((row) => String(row.resolved_company_id)));
   if (approvedCompanies.size > 1) return result("ambiguous", "email");

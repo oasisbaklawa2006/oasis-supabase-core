@@ -215,3 +215,25 @@ Deno.test("resolver does not auto-suggest inactive products or SKU fragments", (
   assert(resolveProductUtterance("date cookie", catalog).resolved_product_id === null, "inactive");
   assert(resolveProductUtterance("OAS-XYZ-012", catalog).resolved_product_id === "a", "full SKU");
 });
+
+Deno.test("an asterisk is never sent to ilike as a many-character wildcard", () => {
+  assert(ilikeLiteral("*@x.com") === "_@x.com", "narrowed to one character");
+  assert(!sameEmail("a@x.com", "*@x.com"), "post-filter rejects the near match");
+});
+
+Deno.test("an alias shared within one product group still wins", () => {
+  const twin = (id: string) => ({
+    id,
+    sku: `S-${id}`,
+    name: "Pista Roll",
+    product_name: null,
+    short_name: null,
+    category: null,
+    subcategory: null,
+    is_active: true,
+  });
+  const alias = (product_id: string) => ({ product_id, alias_text: "green roll", canonical_name: "Pista Roll" });
+  const catalog = { products: [twin("a"), twin("b")], aliases: [alias("a"), alias("b")] };
+  const out = resolveProductUtterance("green roll", catalog);
+  assert(out.resolved_product_id !== null && !out.clarification_required, "one group, one answer");
+});

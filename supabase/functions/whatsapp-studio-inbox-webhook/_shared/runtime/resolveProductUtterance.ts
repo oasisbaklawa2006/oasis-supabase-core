@@ -1,5 +1,5 @@
 import { buildCatalogLexicon, type CatalogLexiconEntry } from "./catalogLexicon.ts";
-import { collapseCandidatesByLogicalGroup } from "./candidateGrouping.ts";
+import { collapseCandidatesByLogicalGroup, logicalGroupKey } from "./candidateGrouping.ts";
 import { cashewTartFamilyConfidenceBoost } from "./productFamilies.ts";
 import {
   actionForBand,
@@ -53,9 +53,15 @@ function pickExactAliasWinner(
   const r = raw.trim().toLowerCase().replace(/\s+/g, " ");
 
   const exact = catalog.aliases.filter((a) => a.alias_text.trim().toLowerCase().replace(/\s+/g, " ") === r);
-  // One alias on two products is not an exact answer; leave it to the ambiguity rules.
-  if (new Set(exact.map((a) => a.product_id)).size > 1) return undefined;
-  const rankedMatch = ranked.find((c) => c.product_id === exact.at(0)?.product_id);
+  // One alias across two logical groups is not an exact answer; leave it to the ambiguity rules.
+  const productById = new Map(catalog.products.map((p) => [p.id, p]));
+  const groupOf = (productId: string) => {
+    const product = productById.get(productId);
+    return product ? logicalGroupKey(product) : `unknown::${productId}`;
+  };
+  const groups = new Set(exact.map((a) => groupOf(a.product_id)));
+  if (groups.size > 1) return undefined;
+  const rankedMatch = ranked.find((c) => groups.has(groupOf(c.product_id)));
   if (rankedMatch) {
     return { ...rankedMatch, matched_term: exact[0].alias_text, match_source: "alias" };
   }
