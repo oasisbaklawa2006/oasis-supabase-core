@@ -1,12 +1,13 @@
--- Contract for 20261223131000_whatsapp_reply_templates_v1.sql and 20261223132000_whatsapp_enquiry_update_template_v1.sql.
+-- Contract for 20261223131000_whatsapp_reply_templates_v1.sql,
+-- 20261223132000_whatsapp_enquiry_update_template_v1.sql and 20261223133000_whatsapp_enquiry_update_template_active_v1.sql.
 begin;
-select plan(16);
+select plan(15);
 
 select results_eq(
   $$select template_name, language_code, body_text, is_active from public.whatsapp_reply_templates$$,
   $$values ('enquiry_update', 'en',
-    'Hello, this is Oasis Baklawa. We have an update on your enquiry. Please reply to this message so we can help you.', false)$$,
-  'only the enquiry update is listed, and it is switched off');
+    'Hello, this is Oasis Baklawa. We have an update on your enquiry. Please reply to this message so we can help you.', true)$$,
+  'only the approved enquiry update is listed, and it is switched on');
 
 insert into auth.users(id, email) values
   ('d1310000-0000-0000-0000-000000000001', 'wa-template-support@example.test'),
@@ -39,9 +40,7 @@ $$;
 select pg_temp.sign_in(1);
 select is((pg_temp.send('fixture_follow_up', 'ok')).message_body, 'We have an update for you. Please reply here.',
   'the approved wording replaces the wording the client sent');
-select throws_ok($$select pg_temp.send('enquiry_update', 'early')$$, 'P0001', 'WA_TEMPLATE_NOT_APPROVED', 'the enquiry update cannot be sent while it is switched off');
-update public.whatsapp_reply_templates set is_active = true where template_name = 'enquiry_update';
-select is((pg_temp.send('enquiry_update', 'enquiry')).status, 'QUEUED', 'the approved enquiry update is accepted by every reply rule once switched on');
+select is((pg_temp.send('enquiry_update', 'enquiry')).status, 'QUEUED', 'the approved enquiry update is accepted by every reply rule');
 select throws_ok($$select pg_temp.send('fixture_unknown', 'unknown')$$, 'P0001', 'WA_TEMPLATE_NOT_APPROVED', 'an unlisted template is refused');
 select throws_ok($$select pg_temp.send('fixture_retired', 'retired')$$, 'P0001', 'WA_TEMPLATE_NOT_APPROVED', 'an inactive template is refused');
 select throws_ok($$select pg_temp.send('fixture_follow_up', 'language', 'hi')$$, 'P0001', 'WA_TEMPLATE_NOT_APPROVED', 'an unapproved language is refused');
