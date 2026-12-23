@@ -4,6 +4,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2.45.0";
 import { requireWaIntakeRead, waCorsHeaders } from "../_shared/waIntakeAccess.ts";
+import { projectServiceConfig } from "../_shared/projectEnv.ts";
 
 /** Roles that route to internal / admin / ops surfaces (see src/lib/auth-routing STAFF_ROLE_DESTINATIONS). */
 const STAFF_ROLES = [
@@ -47,12 +48,6 @@ const STAFF_ROLES = [
   "GATE_SECURITY",
 ] as const;
 
-interface IdentifyPayload {
-  phone_number: string;
-  /** Optional last inbound snippet for lightweight spam heuristics */
-  message_text?: string;
-  wa_contact_id?: string;
-}
 
 export type SenderKind = "customer" | "employee" | "spam" | "unknown";
 
@@ -113,16 +108,21 @@ export async function handleRequest(req: Request): Promise<Response> {
       );
     }
 
-    const body = (await req.json()) as IdentifyPayload;
-    if (!body.phone_number?.trim()) {
+    const raw: unknown = await req.json().catch(() => null);
+    const fields = new Map(Object.entries(typeof raw === "object" && raw !== null ? raw : {}));
+    const phoneNumber: unknown = fields.get("phone_number");
+    const messageText: unknown = fields.get("message_text");
+    const rawWaContactId: unknown = fields.get("wa_contact_id");
+    const waContactId = typeof rawWaContactId === "string" ? rawWaContactId.trim() : "";
+    if (typeof phoneNumber !== "string" || !phoneNumber.trim()) {
       return new Response(
         JSON.stringify({ success: false, error: "phone_number is required" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
 
-    const apiPhone = normalizeApiPhone(body.phone_number);
-    const sSpam = spamScore(body.message_text);
+    const apiPhone = normalizeApiPhone(phoneNumber);
+    const sSpam = spamScore(typeof messageText === "string" ? messageText : undefined);
     if (sSpam >= 0.65) {
       return new Response(
         JSON.stringify({
@@ -136,12 +136,16 @@ export async function handleRequest(req: Request): Promise<Response> {
       );
     }
 
-    const supabaseAdmin = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-    );
+    const project = projectServiceConfig();
+    if (!project) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Service configuration unavailable" }),
+        { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+    const supabaseAdmin = createClient(project.url, project.serviceKey);
 
-    const variants = phoneVariants(apiPhone, body.phone_number);
+    const variants = phoneVariants(apiPhone, phoneNumber);
 
     for (const phone of variants) {
       const { data: staff, error: staffErr } = await supabaseAdmin
@@ -212,11 +216,11 @@ export async function handleRequest(req: Request): Promise<Response> {
       wa_contact_id: string | null;
     } | null = null;
 
-    if (body.wa_contact_id?.trim()) {
+    if (waContactId) {
       const { data, error: cErr } = await supabaseAdmin
         .from("whatsapp_contacts")
         .select("id, phone_number, customer_name, company_name, wa_contact_id")
-        .eq("wa_contact_id", body.wa_contact_id.trim())
+        .eq("wa_contact_id", waContactId)
         .maybeSingle();
       if (cErr) console.warn("[whatsapp-identify-sender] contact by wa_id:", cErr.message);
       contact = data;

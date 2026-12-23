@@ -4,18 +4,19 @@ function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   if (a.length === 0) return b.length;
   if (b.length === 0) return a.length;
-  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i++) {
-    let prev = i;
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      const next = Math.min(row[j] + 1, prev + 1, row[j - 1] + cost);
-      row[j - 1] = prev;
-      prev = next;
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  const bChars = b.split("");
+  for (const [i, charA] of a.split("").entries()) {
+    let left = i + 1;
+    const nextRow = [left];
+    for (const [j, charB] of bChars.entries()) {
+      const cost = charA === charB ? 0 : 1;
+      left = Math.min((row.at(j + 1) ?? 0) + 1, left + 1, (row.at(j) ?? 0) + cost);
+      nextRow.push(left);
     }
-    row[b.length] = prev;
+    row = nextRow;
   }
-  return row[b.length];
+  return row.at(-1) ?? 0;
 }
 
 function tokenMatchScore(q: string, c: string): number {
@@ -132,7 +133,7 @@ export function exactUtteranceAliasBoost(rawUtterance: string, aliasText: string
   const aliasTokens = alias.split(" ");
   if (
     rawTokens.length === aliasTokens.length &&
-    rawTokens.every((t, i) => t === aliasTokens[i])
+    rawTokens.every((t, i) => t === aliasTokens.at(i))
   ) {
     return 0.08;
   }

@@ -8,6 +8,7 @@ import {
   validateIngestHeaders,
 } from "../_shared/barcode-scan-ingest/ingest.ts";
 import type { BarcodeScanIngestResponse } from "../_shared/barcode-scan-ingest/types.ts";
+import { projectServiceConfig } from "../_shared/projectEnv.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -76,11 +77,11 @@ serve(async (req) => {
     return jsonResponse({ ok: false, reason: "invalid_json", message: "Request body must be valid JSON" }, 400);
   }
 
-  const supabase = createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-    { auth: { persistSession: false } },
-  );
+  const project = projectServiceConfig();
+    if (!project) {
+    return jsonResponse({ ok: false, reason: "not_configured", message: "Service configuration unavailable" }, 503);
+    }
+    const supabase = createClient(project.url, project.serviceKey, { auth: { persistSession: false } });
 
   try {
     const result = await processBarcodeScanIngest({

@@ -196,7 +196,7 @@ async function classifyMobile(identifier: string): Promise<Eligibility> {
   if (staff) return result("employee", "mobile");
 
   const activeBuyer = [...userMap.values()].some((row) =>
-    row?.is_active !== false && BUYER_ROLES.has(normalizeRole(row?.role)) && Boolean(row?.company_id)
+    row.is_active !== false && BUYER_ROLES.has(normalizeRole(row.role)) && Boolean(row.company_id)
   ) || (profilesRes.data || []).some((row) =>
     row?.is_approved === true && BUYER_ROLES.has(normalizeRole(row?.role)) && Boolean(row?.company_id)
   );

@@ -6,6 +6,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.45.0";
 import { flushGovernedWhatsappBuffer } from "../_shared/whatsappBufferReconciler.ts";
 import { groupMessagesByStitchingWindow, partitionUnstitchedByContactAuthority } from "../_shared/whatsappStitchingWindow.ts";
+import { projectFunctionUrl } from "../_shared/projectEnv.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -140,8 +141,10 @@ async function invokePacketAiWorker(
   packetId: string,
 ): Promise<{ packetId: string; ok: boolean; status: number; error?: string }> {
   try {
-    const response = await fetch(`${supabaseUrl.replace(/\/$/, "")}/functions/v1/whatsapp-packet-ai-worker`, {
+    const response = await fetch(projectFunctionUrl(supabaseUrl, "whatsapp-packet-ai-worker"), {
       method: "POST",
+      // A redirect would carry the service-role key to another host.
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${serviceKey}`,
@@ -166,18 +169,16 @@ async function runAiWorkersBounded(
   serviceKey: string,
   packetIds: string[],
 ): Promise<Array<{ packetId: string; ok: boolean; status: number; error?: string }>> {
-  const results: Array<{ packetId: string; ok: boolean; status: number; error?: string }> = [];
-  let cursor = 0;
+  const results: Array<[number, { packetId: string; ok: boolean; status: number; error?: string }]> = [];
+  // One iterator shared by all workers, so each packet is taken exactly once.
+  const queue = packetIds.entries();
   const workers = Array.from({ length: Math.min(AI_WORKER_CONCURRENCY, packetIds.length) }, async () => {
-    for (;;) {
-      const index = cursor;
-      cursor += 1;
-      if (index >= packetIds.length) return;
-      results[index] = await invokePacketAiWorker(supabaseUrl, serviceKey, packetIds[index]);
+    for (const [index, packetId] of queue) {
+      results.push([index, await invokePacketAiWorker(supabaseUrl, serviceKey, packetId)]);
     }
   });
   await Promise.all(workers);
-  return results;
+  return results.sort(([a], [b]) => a - b).map(([, result]) => result);
 }
 
 serve(async (req) => {

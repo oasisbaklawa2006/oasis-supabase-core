@@ -2,6 +2,7 @@ import { corsHeaders } from "npm:@supabase/supabase-js@2.95.0/cors";
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import { verifyMetaWebhookSignature } from "./_shared/metaSignature.ts";
 import { resolveInboundAtEdge } from "./_shared/resolveInboundAtEdge.ts";
+import { projectServiceConfig } from "../_shared/projectEnv.ts";
 
 /**
  * Phase 2F — Meta WhatsApp webhook with signature verification and edge resolver ingest.
@@ -19,25 +20,43 @@ type WebhookBody = {
   raw_payload?: Record<string, unknown> | null;
 };
 
-function extractFromMeta(raw: Record<string, unknown>) {
-  const entry = (raw.entry as unknown[])?.[0] as Record<string, unknown> | undefined;
-  const change = (entry?.changes as unknown[])?.[0] as Record<string, unknown> | undefined;
-  const value = change?.value as Record<string, unknown> | undefined;
-  const message = (value?.messages as unknown[])?.[0] as Record<string, unknown> | undefined;
-  const contact = (value?.contacts as unknown[])?.[0] as Record<string, unknown> | undefined;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return isRecord(value) ? value : {};
+}
+
+function firstRecord(value: unknown): Record<string, unknown> {
+  return record(Array.isArray(value) ? value.at(0) : undefined);
+}
+
+function textOrNull(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+/** Meta sends epoch seconds. An unusable value falls back to the arrival time. */
+function receivedAt(timestamp: unknown): string {
+  const date = new Date(Number(timestamp || NaN) * 1000);
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+}
+
+export function extractFromMeta(raw: Record<string, unknown>) {
+  const value = record(firstRecord(firstRecord(raw.entry).changes).value);
+  const message = firstRecord(value.messages);
+  const contact = firstRecord(value.contacts);
   return {
-    provider_message_id: message?.id ? String(message.id) : null,
-    sender_phone: message?.from ? String(message.from) : null,
-    sender_name: (contact?.profile as { name?: string } | undefined)?.name ?? null,
-    message_body: (message?.text as { body?: string } | undefined)?.body ?? null,
-    message_type: message?.type ? String(message.type) : "text",
-    received_at: message?.timestamp
-      ? new Date(Number(message.timestamp) * 1000).toISOString()
-      : new Date().toISOString(),
+    provider_message_id: message.id ? String(message.id) : null,
+    sender_phone: message.from ? String(message.from) : null,
+    sender_name: textOrNull(record(contact.profile).name),
+    message_body: textOrNull(record(message.text).body),
+    message_type: message.type ? String(message.type) : "text",
+    received_at: receivedAt(message.timestamp),
   };
 }
 
-Deno.serve(async (req) => {
+export async function handleRequest(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
   const url = new URL(req.url);
@@ -58,7 +77,13 @@ Deno.serve(async (req) => {
 
   try {
     const rawBody = await req.text();
-    const body = (JSON.parse(rawBody || "{}") || {}) as WebhookBody | Record<string, unknown>;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBody || "{}");
+    } catch {
+      return json({ ok: false, error: "invalid_json" }, 400);
+    }
+    const body = record(parsed) as WebhookBody | Record<string, unknown>;
     const provider =
       (body as WebhookBody).provider ??
       ((body as Record<string, unknown>).entry ? "meta_whatsapp" : "test");
@@ -92,9 +117,9 @@ Deno.serve(async (req) => {
     }
     if (!message_body) return json({ ok: false, error: "message_body is required for text messages" }, 400);
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const admin = createClient(supabaseUrl, serviceKey);
+    const project = projectServiceConfig();
+    if (!project) return json({ ok: false, error: "service_configuration_unavailable" }, 503);
+    const admin = createClient(project.url, project.serviceKey);
 
     const resolved = await resolveInboundAtEdge(admin, message_body);
 
@@ -110,7 +135,10 @@ Deno.serve(async (req) => {
       _resolver_result_json: resolved.resolver_result_json,
     });
 
-    if (error) return json({ ok: false, error: error.message }, 500);
+    if (error) {
+      console.error("[whatsapp-studio-inbox-webhook] ingest failed:", error.message);
+      return json({ ok: false, error: "ingest_failed" }, 500);
+    }
 
     return json({
       ok: true,
@@ -119,9 +147,10 @@ Deno.serve(async (req) => {
       order_quantity: resolved.resolver_result_json?.order_quantity ?? 1,
     }, 200);
   } catch (e) {
-    return json({ ok: false, error: (e as Error).message }, 500);
+    console.error("[whatsapp-studio-inbox-webhook] failed:", e instanceof Error ? e.message : e);
+    return json({ ok: false, error: "internal_error" }, 500);
   }
-});
+}
 
 function json(body: unknown, status: number) {
   return new Response(JSON.stringify(body), {
@@ -129,3 +158,5 @@ function json(body: unknown, status: number) {
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
 }
+
+if (import.meta.main) Deno.serve(handleRequest);

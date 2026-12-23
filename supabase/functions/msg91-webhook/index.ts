@@ -16,9 +16,14 @@ function json(body: unknown, status: number): Response {
   });
 }
 
-function pick(obj: any, keys: string[]): string | null {
+function fieldsOf(value: unknown): Map<string, unknown> {
+  return new Map(typeof value === "object" && value !== null ? Object.entries(value) : []);
+}
+
+function pick(obj: unknown, keys: string[]): string | null {
+  const fields = fieldsOf(obj);
   for (const k of keys) {
-    const v = obj?.[k];
+    const v = fields.get(k);
     if (v !== undefined && v !== null && String(v).length > 0) return String(v);
   }
   return null;
@@ -45,21 +50,24 @@ export async function handleRequest(req: Request): Promise<Response> {
     ? createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } })
     : null;
 
-  let payload: any = {};
+  // Read the body once: after a failed req.json() it cannot be read again.
+  const rawBody = await req.text().catch(() => "");
+  let payload: unknown;
   try {
-    payload = await req.json();
+    payload = JSON.parse(rawBody);
   } catch {
-    try { payload = { raw: await req.text() }; } catch { payload = {}; }
+    payload = { raw: rawBody };
   }
 
   // MSG91 wraps events in either a flat object or { data: [...] } array.
-  const events: any[] = Array.isArray(payload?.data)
-    ? payload.data
+  const wrapped = fieldsOf(payload).get("data");
+  const events: unknown[] = Array.isArray(wrapped)
+    ? wrapped
     : Array.isArray(payload)
       ? payload
       : [payload];
 
-  const rows = events.map((ev: any) => {
+  const rows = events.map((ev) => {
     const status = pick(ev, ["status", "delivery_status", "state"]);
     const event_name = pick(ev, ["event", "event_name", "eventName", "type"]) || "delivery";
     const failure_reason = pick(ev, ["failure_reason", "failureReason", "err", "error", "errorMessage", "reason", "description"]);
@@ -100,7 +108,7 @@ export async function handleRequest(req: Request): Promise<Response> {
           .select("id")
           .in("role", ["ADMIN", "SUPER_ADMIN", "admin", "super_admin"])
           .limit(20);
-        const adminIds = (admins || []).map((a: any) => a.id);
+        const adminIds = (admins ?? []).map((a: { id: string }) => a.id);
         if (adminIds.length > 0) {
           // Static text only: provider-supplied strings never reach admin notifications.
           const notifs = adminIds.map((uid) => ({

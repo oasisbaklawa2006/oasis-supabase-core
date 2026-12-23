@@ -3,6 +3,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2.45.0";
 import { requireWaIntakeRead, waCorsHeaders } from "../_shared/waIntakeAccess.ts";
+import { projectServiceConfig } from "../_shared/projectEnv.ts";
 
 type IntentType =
   | "order_inquiry"
@@ -130,10 +131,14 @@ export async function handleRequest(req: Request): Promise<Response> {
       );
     }
 
-    const supabaseAdmin = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-    );
+    const project = projectServiceConfig();
+    if (!project) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Service configuration unavailable" }),
+        { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+    const supabaseAdmin = createClient(project.url, project.serviceKey);
 
     let query = supabaseAdmin
       .from("whatsapp_messages")

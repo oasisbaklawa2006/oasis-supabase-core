@@ -21,15 +21,18 @@ export function groupMessagesByStitchingWindow<T extends StitchableMessage>(
   unstitchedMessages: T[],
   windowSeconds: number,
 ): ContactStitchingGroups<T>[] {
-  const groupedByContact: { [key: string]: T[] } = {};
+  const groupedByContact = new Map<string, T[]>();
   for (const msg of unstitchedMessages) {
-    const contactId = String(msg.contact_id ?? "");
+    // Rows come from the database, where contact_id can be null despite the type.
+    const rawContactId: unknown = msg.contact_id;
+    const contactId = rawContactId === null || rawContactId === undefined ? "" : String(rawContactId);
     if (!contactId) continue;
-    if (!groupedByContact[contactId]) groupedByContact[contactId] = [];
-    groupedByContact[contactId].push(msg);
+    const bucket = groupedByContact.get(contactId);
+    if (bucket) bucket.push(msg);
+    else groupedByContact.set(contactId, [msg]);
   }
   const packetsByContact: ContactStitchingGroups<T>[] = [];
-  for (const [contactId, messages] of Object.entries(groupedByContact)) {
+  for (const [contactId, messages] of groupedByContact) {
     const groups: StitchingWindowGroup<T>[] = [];
     let currentGroup: StitchingWindowGroup<T> = {
       messages: [],

@@ -8,21 +8,17 @@ export type EdgeResolveResult = {
   resolver_result_json: ProductUtteranceResolution | null;
 };
 
-export async function resolveInboundAtEdge(
+export function resolveInboundAtEdge(
   admin: SupabaseClient,
   messageBody: string,
 ): Promise<EdgeResolveResult> {
-  try {
-    const catalog = await loadCatalogForEdge(admin);
-    const resolution = resolveProductUtterance(messageBody, catalog);
-    return {
+  return loadCatalogForEdge(admin)
+    .then((catalog): EdgeResolveResult => ({
       resolver_status: "resolved",
-      resolver_result_json: resolution,
-    };
-  } catch {
-    return {
-      resolver_status: "failed",
-      resolver_result_json: null,
-    };
-  }
+      resolver_result_json: resolveProductUtterance(messageBody, catalog),
+    }))
+    .catch((error: unknown): EdgeResolveResult => {
+      console.error("[resolveInboundAtEdge] resolver failed:", error instanceof Error ? error.message : error);
+      return { resolver_status: "failed", resolver_result_json: null };
+    });
 }

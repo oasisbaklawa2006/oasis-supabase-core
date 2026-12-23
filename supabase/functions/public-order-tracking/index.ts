@@ -1,11 +1,19 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { projectServiceConfig } from "../_shared/projectEnv.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
 };
+
+/** Reads one column of an embedded relation, which PostgREST may return as null. */
+function field(row: unknown, name: string): unknown {
+  return typeof row === "object" && row !== null
+    ? new Map<string, unknown>(Object.entries(row)).get(name)
+    : undefined;
+}
 
 serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -22,10 +30,14 @@ serve(async (req) => {
     });
   }
 
-  const supabaseAdmin = createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-  );
+  const project = projectServiceConfig();
+  if (!project) {
+    return new Response(JSON.stringify({ error: "Tracking is unavailable" }), {
+      status: 503,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+  const supabaseAdmin = createClient(project.url, project.serviceKey);
 
   const { data: order, error } = await supabaseAdmin
     .from("orders")
@@ -54,13 +66,16 @@ serve(async (req) => {
     actual_dispatch: order.actual_despatch_date,
     tracking_number: order.tracking_number,
     courier: order.courier_name,
-    company_name: (order.company as any)?.business_name || "—",
-    items: ((order.order_items as any[]) || []).map((item: any) => ({
-      name: item.product?.name || "Product",
-      quantity: item.quantity,
-      image_url: item.product?.image_url,
-      pack_size: item.product?.pack_size,
-    })),
+    company_name: field(order.company, "business_name") || "—",
+    items: (Array.isArray(order.order_items) ? order.order_items : []).map((item: unknown) => {
+      const product = field(item, "product");
+      return {
+        name: field(product, "name") || "Product",
+        quantity: field(item, "quantity"),
+        image_url: field(product, "image_url"),
+        pack_size: field(product, "pack_size"),
+      };
+    }),
   };
 
   return new Response(JSON.stringify(safeOrder), {

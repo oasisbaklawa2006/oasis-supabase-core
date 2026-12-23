@@ -39,17 +39,20 @@ export async function requireWaIntakeRead(
   if (authorization.caller.kind === "service_role") return { ok: true };
 
   // has_whatsapp_permission evaluates auth.uid(), so it runs under the caller's JWT.
-  const userClient = createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    (Deno.env.get("SUPABASE_ANON_KEY") ??
-      Deno.env.get("SUPABASE_PUBLISHABLE_KEY"))!,
-    {
-      auth: { persistSession: false, autoRefreshToken: false },
-      global: {
-        headers: { Authorization: req.headers.get("Authorization")! },
-      },
-    },
-  );
+  const url = Deno.env.get("SUPABASE_URL") ?? "";
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ??
+    Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "";
+  if (!url || !anonKey) {
+    console.error("[waIntakeAccess] project URL or anon key is not configured");
+    return { ok: false, status: 500, error: "Unable to verify permission" };
+  }
+  const callerAuthorization = req.headers.get("Authorization");
+  if (!callerAuthorization) return { ok: false, status: 401, error: "Unauthorized" };
+
+  const userClient = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: callerAuthorization } },
+  });
   const { data, error } = await userClient.rpc("has_whatsapp_permission", {
     p_permission_key: "wa.intake.read",
   });

@@ -1,5 +1,6 @@
 /** Static additive synonym config — no DB migration. */
-const TOKEN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
+// A Map, so words such as "constructor" never resolve to Object.prototype members.
+const TOKEN_SYNONYMS: ReadonlyMap<string, readonly string[]> = new Map(Object.entries({
   pista: ["pistachio", "pista"],
   pistachio: ["pista", "pistachio"],
   kaju: ["cashew", "kaju"],
@@ -33,7 +34,7 @@ const TOKEN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   mor: ["mor"],
   kitta: ["kitta"],
   pyramid: ["pyramid"],
-};
+}));
 
 const PHRASE_SYNONYMS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
   { pattern: /\bkunafa\s+cheese\b/gi, replacement: "kunafa cheese frozen" },
@@ -57,7 +58,7 @@ export function applyPhraseSynonyms(text: string): string {
 }
 
 export function expandTokenSynonyms(token: string): string[] {
-  const syns = TOKEN_SYNONYMS[token];
+  const syns = TOKEN_SYNONYMS.get(token);
   if (!syns) return [token];
   return [...new Set([token, ...syns])];
 }

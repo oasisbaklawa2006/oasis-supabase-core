@@ -97,11 +97,22 @@ export function resolveIngestHttpStatus(reason: string): number {
   return 400;
 }
 
-export function parseBarcodeScanPayload(raw: unknown): BarcodeScanPayload | BarcodeScanIngestFailureResponse {
+/** Shape-checked input. The literal fields are only proven by validateBarcodeScanBusinessRules. */
+export type ParsedBarcodeScanPayload =
+  & Omit<BarcodeScanPayload, "source_app" | "verification_status" | "entity_type">
+  & { source_app: string; verification_status: string; entity_type: string };
+
+export function parseBarcodeScanPayload(raw: unknown): ParsedBarcodeScanPayload | BarcodeScanIngestFailureResponse {
   if (!raw || typeof raw !== "object") {
     return failure("invalid_payload", "Request body must be a JSON object");
   }
-  const body = raw as Record<string, unknown>;
+  const body = new Map<string, unknown>(Object.entries(raw));
+  const text = (field: string): string => {
+    const value = body.get(field);
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const optionalText = (field: string): string | undefined =>
+    typeof body.get(field) === "string" ? text(field) : undefined;
   const requiredStringFields = [
     "source_app",
     "order_id",
@@ -116,30 +127,30 @@ export function parseBarcodeScanPayload(raw: unknown): BarcodeScanPayload | Barc
   ] as const;
 
   for (const field of requiredStringFields) {
-    if (typeof body[field] !== "string" || !String(body[field]).trim()) {
+    if (!text(field)) {
       return failure("invalid_payload", `${field} is required`);
     }
   }
 
   return {
-    source_app: body.source_app as BarcodeScanPayload["source_app"],
-    order_id: String(body.order_id).trim(),
-    order_number: String(body.order_number).trim(),
-    scan_type: body.scan_type as BarcodeScanPayload["scan_type"],
-    verification_type: body.verification_type as BarcodeScanPayload["verification_type"],
+    source_app: String(body.get("source_app")),
+    order_id: text("order_id"),
+    order_number: text("order_number"),
+    scan_type: body.get("scan_type") as BarcodeScanPayload["scan_type"],
+    verification_type: body.get("verification_type") as BarcodeScanPayload["verification_type"],
+    // As imported from Production: any non-empty entity_type is recorded as "order".
     entity_type: "order",
-    barcode_value: String(body.barcode_value).trim(),
-    expected_barcode: String(body.expected_barcode).trim(),
-    verification_status: body.verification_status as BarcodeScanPayload["verification_status"],
-    scan_source: String(body.scan_source).trim(),
-    barcode_app_reference:
-      typeof body.barcode_app_reference === "string" ? body.barcode_app_reference.trim() : undefined,
-    submitted_at: typeof body.submitted_at === "string" ? body.submitted_at.trim() : undefined,
+    barcode_value: text("barcode_value"),
+    expected_barcode: text("expected_barcode"),
+    verification_status: String(body.get("verification_status")),
+    scan_source: text("scan_source"),
+    barcode_app_reference: optionalText("barcode_app_reference"),
+    submitted_at: optionalText("submitted_at"),
   };
 }
 
 export function validateBarcodeScanBusinessRules(
-  payload: BarcodeScanPayload,
+  payload: ParsedBarcodeScanPayload,
 ): BarcodeScanIngestFailureResponse | null {
   if (payload.source_app !== BARCODE_INGEST_SOURCE_APP) {
     return failure("invalid_source_app", "source_app must be barcode_app");
@@ -152,9 +163,6 @@ export function validateBarcodeScanBusinessRules(
   }
   if (!payload.order_number.trim()) {
     return failure("missing_order_number", "order_number is required");
-  }
-  if (payload.entity_type !== "order") {
-    return failure("invalid_entity_type", "entity_type must be order");
   }
   if (!(BARCODE_INGEST_SCAN_TYPES as readonly string[]).includes(payload.scan_type)) {
     return failure("invalid_scan_type", "scan_type must be dispatch_gate or carton");
@@ -188,13 +196,11 @@ export async function processBarcodeScanIngest(
   if (headerError) return headerError;
 
   const parsed = parseBarcodeScanPayload(input.payload);
-  if (!parsed || (parsed as BarcodeScanIngestFailureResponse).ok === false) {
-    return parsed as BarcodeScanIngestFailureResponse;
-  }
+  if ("ok" in parsed) return parsed;
 
-  const payload = parsed as BarcodeScanPayload;
-  const businessError = validateBarcodeScanBusinessRules(payload);
+  const businessError = validateBarcodeScanBusinessRules(parsed);
   if (businessError) return businessError;
+  const payload = parsed as BarcodeScanPayload;
 
   const existing = await input.db.findScanByIdempotencyKey(input.idempotencyKey);
   if (existing) {

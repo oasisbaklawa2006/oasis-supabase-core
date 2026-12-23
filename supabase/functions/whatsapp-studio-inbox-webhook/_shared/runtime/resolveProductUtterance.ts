@@ -242,10 +242,10 @@ export function resolveProductUtterance(
 
   const midyaAmbiguous = isMidyaSingleTokenAmbiguous(normalized, catalog);
   const exactWinner = midyaAmbiguous ? undefined : pickExactAliasWinner(catalog, ranked, normalized.raw);
-  const top = exactWinner ?? ranked[0];
+  const top: (typeof ranked)[number] | undefined = exactWinner ?? ranked.at(0);
   const second = exactWinner
     ? ranked.find((r) => r.product_id !== exactWinner.product_id)
-    : ranked[1];
+    : ranked.at(1);
 
   const asiyahAmbiguous = isNutAsiyahAmbiguous(normalized, catalog);
   const deltaAmbiguous =
