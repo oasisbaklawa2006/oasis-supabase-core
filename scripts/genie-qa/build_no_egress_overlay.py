@@ -9,7 +9,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from verify_no_outbound import sha256_digest, verify
+from verify_no_outbound import (
+    QA_STUB, RESTORE_NAME, RESTORE_SHA256, sha256_digest, verify,
+)
 
 BASELINE_NAME = "20260723161256_legacy_role_authority_baseline.sql"
 BASELINE_BLOB = "2b7df9c40a556b6be5e8b6cb37c4a028f31fa931cf11f5d34595151dbcbbc3ca"
@@ -45,6 +47,13 @@ def remove_baseline_egress(raw: bytes, *, expected_blob: str = BASELINE_BLOB) ->
     return output
 
 
+def suppress_restore(raw: bytes, *, expected_sha256: str = RESTORE_SHA256) -> bytes:
+    """Replace the pinned scheduler restore; keep its version in the QA ledger."""
+    if sha256_digest(raw) != expected_sha256:
+        raise ValueError("Scheduler restore fingerprint mismatch")
+    return QA_STUB
+
+
 def build_overlay(repo: Path, output: Path) -> int:
     """Make a minimal migration workdir outside the repository; fail closed."""
     repo = repo.resolve(strict=True)
@@ -65,6 +74,10 @@ def build_overlay(repo: Path, output: Path) -> int:
     # Validate before creating output. A modified original must fail rather
     # than silently becoming an approved QA-only alternative.
     replacement = remove_baseline_egress(baseline.read_bytes())
+    restore = source_dir / RESTORE_NAME
+    if not restore.is_file() or restore.is_symlink():
+        raise ValueError("Scheduler restore migration missing or unsafe")
+    restore_stub = suppress_restore(restore.read_bytes())
     target_dir = output / "supabase" / "migrations"
     target_dir.mkdir(parents=True)
     config = repo / "supabase" / "config.toml"
@@ -77,7 +90,12 @@ def build_overlay(repo: Path, output: Path) -> int:
     for source in originals:
         if source.is_symlink() or not source.is_file():
             raise ValueError("Unsafe canonical migration file")
-        raw = replacement if source.name == BASELINE_NAME else source.read_bytes()
+        if source.name == BASELINE_NAME:
+            raw = replacement
+        elif source.name == RESTORE_NAME:
+            raw = restore_stub
+        else:
+            raw = source.read_bytes()
         (target_dir / source.name).write_bytes(raw)
     # All three known guarded scheduler sources must remain byte-identical;
     # newly introduced outbound DDL or functions deny replay.
