@@ -1,3 +1,5 @@
+import { decodeJwtRole } from "./adminProvisionUser.ts";
+
 function timingSafeEqualSecret(candidate: string, expected: string): boolean {
   const encoder = new TextEncoder();
   const left = encoder.encode(candidate);
@@ -27,26 +29,5 @@ export const trustedServiceRoleAuthorization = (
     return true;
   }
 
-  const parts = token.split(".");
-  if (parts.length !== 3) return false;
-
-  try {
-    const encoded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=");
-    const decoded = atob(padded);
-    const bytes = Uint8Array.from(
-      decoded,
-      (character) => character.charCodeAt(0),
-    );
-    const payload = JSON.parse(new TextDecoder().decode(bytes));
-
-    return Boolean(
-      payload &&
-        typeof payload === "object" &&
-        !Array.isArray(payload) &&
-        (payload as Record<string, unknown>).role === "service_role",
-    );
-  } catch {
-    return false;
-  }
+  return decodeJwtRole(token) === "service_role";
 };
