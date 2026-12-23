@@ -30,11 +30,13 @@ env:
   SUPABASE_CLI_VERSION: 2.117.0
   SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-webhook
-  EXPECTED_LIVE_VERSION: "179"
-  EXPECTED_LIVE_BUNDLE_SHA: 90016f4bece97aa664acfa6976bf61e2d626120352385be4d6a38c0fe20a63bf
-  DB_PREREQ_RUN_ID: "47303683729"
-  DB_PREREQ_SHA: 99124a5d5175a7acc9658317bf0c3e3f5f88d004
-  DB_PREREQ_ARTIFACT: production-migration-deployment-99124a5d5175a7acc9658317bf0c3e3f5f88d004
+  # Supabase raises a function's version without a deployment (project-wide changes do this), so the version is a floor.
+  # The exact bundle hash is what identifies the reviewed live code.
+  EXPECTED_LIVE_VERSION: "196"
+  EXPECTED_LIVE_BUNDLE_SHA: 086c494e2a43cb1c6b7ddf7027b7ee9ae7221dc40eec65c4adbd5891d270f195
+  DB_PREREQ_RUN_ID: "51333159868"
+  DB_PREREQ_SHA: ec80358934c8be41c7e9843adafbf3afe1389f48
+  DB_PREREQ_ARTIFACT: production-migration-deployment-ec80358934c8be41c7e9843adafbf3afe1389f48
 
 jobs:
   preflight:
@@ -138,7 +140,7 @@ jobs:
           curl -fsS             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME"             -o live-function-before.json
           jq -e             --arg fn "$FUNCTION_NAME"             --argjson expected_version "$EXPECTED_LIVE_VERSION"             --arg expected_sha "$EXPECTED_LIVE_BUNDLE_SHA"             '.slug == $fn
              and .status == "ACTIVE"
-             and .version == $expected_version
+             and .version >= $expected_version
              and .verify_jwt == false
              and .ezbr_sha256 == $expected_sha'             live-function-before.json >/dev/null
 
@@ -146,7 +148,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          jq -n             --arg run_id "$GITHUB_RUN_ID"             --arg run_attempt "$GITHUB_RUN_ATTEMPT"             --arg release_sha "$GITHUB_SHA"             --arg project_ref "$SUPABASE_PROJECT_REF"             --arg function_name "$FUNCTION_NAME"             --arg target_closure "$(jq -r '.closureSha256' target-source-manifest.json)"             --argjson previous_version "$EXPECTED_LIVE_VERSION"             --arg previous_bundle_sha "$EXPECTED_LIVE_BUNDLE_SHA"             --arg db_prereq_run_id "$DB_PREREQ_RUN_ID"             --arg db_prereq_sha "$DB_PREREQ_SHA"             '{
+          jq -n             --arg run_id "$GITHUB_RUN_ID"             --arg run_attempt "$GITHUB_RUN_ATTEMPT"             --arg release_sha "$GITHUB_SHA"             --arg project_ref "$SUPABASE_PROJECT_REF"             --arg function_name "$FUNCTION_NAME"             --arg target_closure "$(jq -r '.closureSha256' target-source-manifest.json)"             --argjson previous_version "$(jq -er '.version' live-function-before.json)"             --arg previous_bundle_sha "$EXPECTED_LIVE_BUNDLE_SHA"             --arg db_prereq_run_id "$DB_PREREQ_RUN_ID"             --arg db_prereq_sha "$DB_PREREQ_SHA"             '{
               status: "PREFLIGHT_VERIFIED",
               runId: $run_id,
               runAttempt: $run_attempt,
@@ -255,7 +257,7 @@ jobs:
           curl -fsS             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME"             -o live-function-immediate-before.json
           jq -e             --arg fn "$FUNCTION_NAME"             --argjson expected_version "$EXPECTED_LIVE_VERSION"             --arg expected_sha "$EXPECTED_LIVE_BUNDLE_SHA"             '.slug == $fn
              and .status == "ACTIVE"
-             and .version == $expected_version
+             and .version >= $expected_version
              and .verify_jwt == false
              and .ezbr_sha256 == $expected_sha'             live-function-immediate-before.json >/dev/null
 
@@ -275,17 +277,17 @@ jobs:
 
           python3 scripts/edge-function-source-manifest.py \
             "$rollback_functions" "$FUNCTION_NAME" \
-            --output whatsapp-webhook-predeploy-v179-source-manifest.json
+            --output whatsapp-webhook-predeploy-v196-source-manifest.json
           jq -e '.function == "whatsapp-webhook" and .fileCount > 5 and (.closureSha256 | test("^[0-9a-f]{64}$"))' \
-            whatsapp-webhook-predeploy-v179-source-manifest.json >/dev/null
+            whatsapp-webhook-predeploy-v196-source-manifest.json >/dev/null
 
-          tar -C "$rollback_root/supabase"             -czf whatsapp-webhook-predeploy-v179.tar.gz functions
-          test -s whatsapp-webhook-predeploy-v179.tar.gz
-          tar -tzf whatsapp-webhook-predeploy-v179.tar.gz > whatsapp-webhook-predeploy-v179-archive-files.txt
-          grep -Fxq "functions/$FUNCTION_NAME/index.ts" whatsapp-webhook-predeploy-v179-archive-files.txt
+          tar -C "$rollback_root/supabase"             -czf whatsapp-webhook-predeploy-v196.tar.gz functions
+          test -s whatsapp-webhook-predeploy-v196.tar.gz
+          tar -tzf whatsapp-webhook-predeploy-v196.tar.gz > whatsapp-webhook-predeploy-v196-archive-files.txt
+          grep -Fxq "functions/$FUNCTION_NAME/index.ts" whatsapp-webhook-predeploy-v196-archive-files.txt
 
-          rollback_archive_sha="$(sha256sum whatsapp-webhook-predeploy-v179.tar.gz | awk '{print $1}')"
-          rollback_source_closure_sha="$(jq -r '.closureSha256' whatsapp-webhook-predeploy-v179-source-manifest.json)"
+          rollback_archive_sha="$(sha256sum whatsapp-webhook-predeploy-v196.tar.gz | awk '{print $1}')"
+          rollback_source_closure_sha="$(jq -r '.closureSha256' whatsapp-webhook-predeploy-v196-source-manifest.json)"
           [[ "$rollback_archive_sha" =~ ^[0-9a-f]{64}$ ]]
           [[ "$rollback_source_closure_sha" =~ ^[0-9a-f]{64}$ ]]
           {
@@ -305,7 +307,7 @@ jobs:
           curl -fsS             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME"             -o live-function-after-capture.json
           jq -e             --arg fn "$FUNCTION_NAME"             --argjson expected_version "$EXPECTED_LIVE_VERSION"             --arg expected_sha "$EXPECTED_LIVE_BUNDLE_SHA"             '.slug == $fn
              and .status == "ACTIVE"
-             and .version == $expected_version
+             and .version >= $expected_version
              and .verify_jwt == false
              and .ezbr_sha256 == $expected_sha'             live-function-after-capture.json >/dev/null
 
@@ -317,17 +319,17 @@ jobs:
             test -s "$metadata"
             jq -e               --arg fn "$FUNCTION_NAME"               --argjson expected_version "$EXPECTED_LIVE_VERSION"               --arg expected_sha "$EXPECTED_LIVE_BUNDLE_SHA"               '.slug == $fn
                and .status == "ACTIVE"
-               and .version == $expected_version
+               and .version >= $expected_version
                and .verify_jwt == false
                and .ezbr_sha256 == $expected_sha'               "$metadata" >/dev/null
           done
 
-          test -s whatsapp-webhook-predeploy-v179.tar.gz
-          test -s whatsapp-webhook-predeploy-v179-source-manifest.json
-          tar -tzf whatsapp-webhook-predeploy-v179.tar.gz > whatsapp-webhook-predeploy-v179-archive-files.txt
-          grep -Fxq "functions/$FUNCTION_NAME/index.ts" whatsapp-webhook-predeploy-v179-archive-files.txt
+          test -s whatsapp-webhook-predeploy-v196.tar.gz
+          test -s whatsapp-webhook-predeploy-v196-source-manifest.json
+          tar -tzf whatsapp-webhook-predeploy-v196.tar.gz > whatsapp-webhook-predeploy-v196-archive-files.txt
+          grep -Fxq "functions/$FUNCTION_NAME/index.ts" whatsapp-webhook-predeploy-v196-archive-files.txt
           jq -e '.function == "whatsapp-webhook" and .fileCount > 5 and (.closureSha256 | test("^[0-9a-f]{64}$"))' \
-            whatsapp-webhook-predeploy-v179-source-manifest.json >/dev/null
+            whatsapp-webhook-predeploy-v196-source-manifest.json >/dev/null
 
           test -s whatsapp-webhook-rollback-context.env
           grep -Fxq "RELEASE_SHA=$GITHUB_SHA" whatsapp-webhook-rollback-context.env
@@ -338,10 +340,10 @@ jobs:
 
           recorded_archive_sha="$(awk -F= '$1 == "ROLLBACK_ARCHIVE_SHA256" {print $2}' whatsapp-webhook-rollback-context.env)"
           recorded_source_closure_sha="$(awk -F= '$1 == "ROLLBACK_SOURCE_CLOSURE_SHA256" {print $2}' whatsapp-webhook-rollback-context.env)"
-          manifest_source_closure_sha="$(jq -r '.closureSha256' whatsapp-webhook-predeploy-v179-source-manifest.json)"
+          manifest_source_closure_sha="$(jq -r '.closureSha256' whatsapp-webhook-predeploy-v196-source-manifest.json)"
           [[ "$recorded_archive_sha" =~ ^[0-9a-f]{64}$ ]]
           [[ "$recorded_source_closure_sha" =~ ^[0-9a-f]{64}$ ]]
-          test "$(sha256sum whatsapp-webhook-predeploy-v179.tar.gz | awk '{print $1}')" = "$recorded_archive_sha"
+          test "$(sha256sum whatsapp-webhook-predeploy-v196.tar.gz | awk '{print $1}')" = "$recorded_archive_sha"
           test "$manifest_source_closure_sha" = "$recorded_source_closure_sha"
 
       - name: Fail if access credential leaked into rollback capture evidence
@@ -361,8 +363,8 @@ jobs:
               "live-function-immediate-before.json",
               "live-function-after-capture.json",
               "whatsapp-webhook-rollback-context.env",
-              "whatsapp-webhook-predeploy-v179-source-manifest.json",
-              "whatsapp-webhook-predeploy-v179.tar.gz",
+              "whatsapp-webhook-predeploy-v196-source-manifest.json",
+              "whatsapp-webhook-predeploy-v196.tar.gz",
           ]
           for name in candidates:
               path = Path(name)
@@ -379,8 +381,8 @@ jobs:
           path: |
             live-function-immediate-before.json
             live-function-after-capture.json
-            whatsapp-webhook-predeploy-v179.tar.gz
-            whatsapp-webhook-predeploy-v179-source-manifest.json
+            whatsapp-webhook-predeploy-v196.tar.gz
+            whatsapp-webhook-predeploy-v196-source-manifest.json
             whatsapp-webhook-rollback-context.env
           if-no-files-found: error
           retention-days: 90
@@ -394,7 +396,7 @@ jobs:
           curl -fsS             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME"             -o live-function-final-before.json
           jq -e             --arg fn "$FUNCTION_NAME"             --argjson expected_version "$EXPECTED_LIVE_VERSION"             --arg expected_sha "$EXPECTED_LIVE_BUNDLE_SHA"             '.slug == $fn
              and .status == "ACTIVE"
-             and .version == $expected_version
+             and .version >= $expected_version
              and .verify_jwt == false
              and .ezbr_sha256 == $expected_sha'             live-function-final-before.json >/dev/null
 
@@ -409,7 +411,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME"             -o live-function-after.json
-          jq -e             --arg fn "$FUNCTION_NAME"             --argjson old_version "$EXPECTED_LIVE_VERSION"             '.slug == $fn
+          jq -e             --arg fn "$FUNCTION_NAME"             --argjson old_version "$(jq -er '.version' live-function-final-before.json)"             '.slug == $fn
              and .status == "ACTIVE"
              and .version > $old_version
              and .verify_jwt == false'             live-function-after.json >/dev/null
@@ -469,7 +471,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          jq -n             --arg run_id "$GITHUB_RUN_ID"             --arg run_attempt "$GITHUB_RUN_ATTEMPT"             --arg release_sha "$GITHUB_SHA"             --arg project_ref "$SUPABASE_PROJECT_REF"             --arg function_name "$FUNCTION_NAME"             --arg target_closure "$(jq -r '.closureSha256' target-source-manifest.json)"             --arg live_closure "$(jq -r '.closureSha256' live-source-manifest.json)"             --argjson previous_version "$EXPECTED_LIVE_VERSION"             --argjson deployed_version "$(jq -r '.version' live-function-after.json)"             --arg previous_bundle_sha "$EXPECTED_LIVE_BUNDLE_SHA"             --arg deployed_bundle_sha "$(jq -r '.ezbr_sha256' live-function-after.json)"             '{
+          jq -n             --arg run_id "$GITHUB_RUN_ID"             --arg run_attempt "$GITHUB_RUN_ATTEMPT"             --arg release_sha "$GITHUB_SHA"             --arg project_ref "$SUPABASE_PROJECT_REF"             --arg function_name "$FUNCTION_NAME"             --arg target_closure "$(jq -r '.closureSha256' target-source-manifest.json)"             --arg live_closure "$(jq -r '.closureSha256' live-source-manifest.json)"             --argjson previous_version "$(jq -er '.version' live-function-final-before.json)"             --argjson deployed_version "$(jq -r '.version' live-function-after.json)"             --arg previous_bundle_sha "$EXPECTED_LIVE_BUNDLE_SHA"             --arg deployed_bundle_sha "$(jq -r '.ezbr_sha256' live-function-after.json)"             '{
               status: "VERIFIED",
               runId: $run_id,
               runAttempt: $run_attempt,
@@ -614,7 +616,7 @@ jobs:
             --arg expected_sha "$EXPECTED_LIVE_BUNDLE_SHA" \
             '.slug == $fn
              and .status == "ACTIVE"
-             and .version == $expected_version
+             and .version >= $expected_version
              and .verify_jwt == false
              and .ezbr_sha256 == $expected_sha' \
             live-function-certification.json >/dev/null
@@ -728,7 +730,7 @@ jobs:
             --arg expected_sha "$EXPECTED_LIVE_BUNDLE_SHA" \
             '.slug == $fn
              and .status == "ACTIVE"
-             and .version == $expected_version
+             and .version >= $expected_version
              and .verify_jwt == false
              and .ezbr_sha256 == $expected_sha' \
             live-function-certification-final.json >/dev/null
