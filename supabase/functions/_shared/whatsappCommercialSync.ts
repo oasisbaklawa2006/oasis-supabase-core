@@ -39,11 +39,19 @@ async function record(
   values: Record<string, unknown>,
 ): Promise<void> {
   // A newer version must stay pending, so the write applies only to the version read.
-  const { error } = await admin.from(TABLE)
-    .update({ ...values, updated_at: new Date().toISOString() })
-    .eq("packet_id", row.packet_id)
-    .eq("version", row.version);
-  if (error) console.warn("[whatsapp-commercial-sync] ledger write failed", error.message);
+  // A failed write leaves the row pending, so it must not stop the other packets.
+  try {
+    const { error } = await admin.from(TABLE)
+      .update({ ...values, updated_at: new Date().toISOString() })
+      .eq("packet_id", row.packet_id)
+      .eq("version", row.version);
+    if (error) throw new Error(error.message);
+  } catch (error) {
+    console.warn(
+      "[whatsapp-commercial-sync] ledger write failed",
+      error instanceof Error ? error.message : "unknown",
+    );
+  }
 }
 
 export async function runCommercialSync(
