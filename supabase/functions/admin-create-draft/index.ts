@@ -91,7 +91,8 @@ serve(async (req) => {
       whatsapp_message,
     } = body;
 
-    // --- WAMID IDEMPOTENCY: short-circuit if order already exists for this message ---
+    // --- WAMID REPLAY: return before any company update runs a second time ---
+    // The RPC in STEP 4 still settles two requests racing on the same WAMID.
     if (wamid) {
       const { data: existingByWamid, error: wamidLookupError } = await supabaseAdmin
         .from("orders")
@@ -101,7 +102,6 @@ serve(async (req) => {
         .maybeSingle();
       if (wamidLookupError) {
         // A failed dedup lookup is not evidence that the message is new.
-        // Never create another order after an uncertain WAMID read.
         return new Response(JSON.stringify({ error: "WAMID_LOOKUP_UNAVAILABLE" }), {
           status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
@@ -314,42 +314,65 @@ serve(async (req) => {
       }
     }
 
-    // --- STEP 4: Insert order with confidence + clarification + duplicate flags ---
+    // --- STEP 4: Atomic idempotent order + line insert (WAMID-safe) via Core RPC ---
     const orderStatus = isDuplicate
       ? "potential_duplicate"
       : needsClarification ? "awaiting_clarification" : "draft";
-    const { data: order, error: orderErr } = await supabaseAdmin
-      .from("orders")
-      .insert({
-        company_id: resolvedCompanyId,
-        status: orderStatus,
-        dispatch_urgency: "standard",
-        tracking_token: generateHexToken(16),
-        total_weight_kg: orderTotalKg > 0 ? orderTotalKg : null,
-        parser_confidence: minConfidence,
-        needs_clarification: needsClarification,
-        is_duplicate: isDuplicate,
-        duplicate_of_order_id: duplicateOfOrderId,
-        wamid: wamid || null,
-      })
-      .select("id")
-      .single();
+    const trackingToken = generateHexToken(16);
+    const { data: draftResult, error: draftRpcError } = await supabaseAdmin.rpc(
+      "admin_create_parser_order_draft_atomic_v1",
+      {
+        p_company_id: resolvedCompanyId,
+        p_wamid: wamid || null,
+        p_status: orderStatus,
+        p_dispatch_urgency: "standard",
+        p_tracking_token: trackingToken,
+        p_total_weight_kg: orderTotalKg > 0 ? orderTotalKg : null,
+        p_parser_confidence: minConfidence,
+        p_needs_clarification: needsClarification,
+        p_is_duplicate: isDuplicate,
+        p_duplicate_of_order_id: duplicateOfOrderId,
+        p_items: orderItemsPayload,
+      },
+    );
 
-    if (orderErr || !order) {
-      return new Response(JSON.stringify({ error: "Failed to create draft order", detail: orderErr?.message }), {
+    if (draftRpcError || !draftResult || typeof draftResult !== "object") {
+      const rpcMessage = draftRpcError?.message ?? "unknown";
+      const status = rpcMessage.includes("WAMID") || rpcMessage.includes("duplicate")
+        ? 503
+        : 500;
+      return new Response(JSON.stringify({
+        error: status === 503 ? "WAMID_LOOKUP_UNAVAILABLE" : "Failed to create draft order",
+        detail: rpcMessage,
+      }), {
+        status, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const draftRecord = draftResult as Record<string, unknown>;
+    const orderId = typeof draftRecord.order_id === "string" ? draftRecord.order_id : null;
+    if (!orderId) {
+      return new Response(JSON.stringify({ error: "Failed to create draft order", detail: "missing order_id" }), {
         status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    if (orderItemsPayload.length > 0) {
-      const itemsToInsert = orderItemsPayload.map((p) => ({ ...p, order_id: order.id }));
-      const { error: itemsErr } = await supabaseAdmin.from("order_items").insert(itemsToInsert);
-      if (itemsErr) {
-        await supabaseAdmin.from("orders").delete().eq("id", order.id);
-        return new Response(JSON.stringify({ error: "Failed to insert order items — rolled back", detail: itemsErr.message }), {
-          status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
+    if (draftRecord.deduped === true && wamid) {
+      console.log(`[admin-create-draft] WAMID ${wamid} already processed → returning existing order ${orderId}`);
+      return new Response(JSON.stringify({
+        ok: true,
+        deduped: "wamid",
+        order_id: orderId,
+        company_id: draftRecord.company_id,
+        status: draftRecord.status,
+        total_weight_kg: draftRecord.total_weight_kg,
+        parser_confidence: draftRecord.parser_confidence,
+        needs_clarification: draftRecord.needs_clarification,
+        is_duplicate: draftRecord.is_duplicate,
+        whatsapp_notification_status: send_whatsapp_to || whatsapp_message
+          ? "NOT_SENT_RELEASE_GATED"
+          : "NOT_REQUESTED",
+      }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
     // --- STEP 5: Mark webhooks as processed ---
@@ -376,7 +399,7 @@ serve(async (req) => {
 
     return new Response(JSON.stringify({
       ok: true,
-      order_id: order.id,
+      order_id: orderId,
       company_id: resolvedCompanyId,
       sales_exec_id: salesExecId,
       total_weight_kg: orderTotalKg,

@@ -70,7 +70,7 @@ class DeploymentAttestationWorkflowTest(unittest.TestCase):
         self.assertIn('CERTIFICATION_SOURCE_DEPLOY_RUN_ID: "39688382529"', certify)
         self.assertIn('test "$RELEASE_SHA_INPUT" = "$CERTIFICATION_RELEASE_SHA"', certify)
         self.assertIn('CERTIFIED_DEPLOY_VERSION: "19"', self.workflow)
-        self.assertIn('CANDIDATE_WORKER_CLOSURE_SHA256: 6809b969c34a2ad886d4c6058df8962a5965a8539eed3e07150c8dfd52144906', self.workflow)
+        self.assertIn('CANDIDATE_WORKER_CLOSURE_SHA256: ade7fb306e13d61324933e225f75aae16e4e234488b76093020b151ae1550976', self.workflow)
         self.assertIn('jq -e --arg expected "$CANDIDATE_WORKER_CLOSURE_SHA256"', self.workflow)
         self.assertIn('"live-v${EXPECTED_LIVE_VERSION}-source-manifest.json"', self.workflow)
         self.assertIn('live-v${{ env.EXPECTED_LIVE_VERSION }}-source-manifest.json', self.workflow)
