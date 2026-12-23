@@ -63,6 +63,12 @@ class NoOutboundTests(unittest.TestCase):
                     gate.verify(self.dir, self.reviewed)
                 p.unlink()
 
+    def test_restore_name_alone_does_not_allow_egress(self):
+        path = self.dir / gate.RESTORE_NAME
+        path.write_text("CREATE EXTENSION IF NOT EXISTS pg_cron;\n" + CRON)
+        with self.assertRaisesRegex(ValueError, "requires review"):
+            gate.verify(self.dir, self.reviewed)
+
     def test_any_egress_extension_ddl_fails(self):
         for name in ("pg_cron", "pg_net", "http", "dblink"):
             for verb in ("CREATE EXTENSION IF NOT EXISTS", "ALTER EXTENSION", "DROP EXTENSION IF EXISTS"):

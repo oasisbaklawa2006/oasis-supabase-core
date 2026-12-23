@@ -10,8 +10,11 @@ import {
   normalizeEmail,
   normalizePhone,
   type NotificationChannel,
+  providerAcceptanceUnknown,
   safeProviderMessage,
+  sendWithSafeFallback,
 } from "../_shared/notifyEventAuthority.ts";
+import { whatsappSendBlock } from "../_shared/whatsappSendPolicy.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -53,6 +56,8 @@ type ProviderResult = {
   messageId?: string | null;
   status?: number;
   error?: string;
+  /** The provider may have sent the message, so nothing may resend it. */
+  acceptanceUnknown?: boolean;
 };
 
 const encoder = new TextEncoder();
@@ -274,12 +279,14 @@ async function sendWhatsAppViaClick2API(
         provider: "click2api",
         status: response.status,
         error: safeProviderMessage(body?.message),
+        acceptanceUnknown: providerAcceptanceUnknown(response.status),
       };
   } catch (error) {
     return {
       ok: false,
       provider: "click2api",
       error: safeProviderMessage(error),
+      acceptanceUnknown: true,
     };
   }
 }
@@ -317,30 +324,42 @@ async function sendWhatsAppViaMSG91(
         provider: "msg91",
         status: response.status,
         error: safeProviderMessage(body?.message),
+        acceptanceUnknown: providerAcceptanceUnknown(response.status),
       };
   } catch (error) {
-    return { ok: false, provider: "msg91", error: safeProviderMessage(error) };
+    return {
+      ok: false,
+      provider: "msg91",
+      error: safeProviderMessage(error),
+      acceptanceUnknown: true,
+    };
   }
 }
 
 async function sendWhatsApp(
+  admin: AdminClient,
   to: string,
   subject: string,
   message: string,
 ): Promise<ProviderResult> {
   const body = `*${subject}*\n\n${message}\n\n${PORTAL_URL}`;
-  const click = await sendWhatsAppViaClick2API(to, body);
-  if (click.ok) return click;
-  const msg91 = await sendWhatsAppViaMSG91(to, body);
-  if (msg91.ok) return msg91;
+  const block = await whatsappSendBlock(admin, to);
+  if (block) return { ok: false, provider: "whatsapp", error: block };
+  const { first, second } = await sendWithSafeFallback(
+    () => sendWhatsAppViaClick2API(to, body),
+    () => sendWhatsAppViaMSG91(to, body),
+  );
+  if (!second) return first;
+  if (second.ok) return second;
   return {
     ok: false,
-    provider: `${click.provider}+${msg91.provider}`,
-    error: `${click.error ?? "failed"}; ${msg91.error ?? "failed"}`.slice(
+    provider: `${first.provider}+${second.provider}`,
+    error: `${first.error ?? "failed"}; ${second.error ?? "failed"}`.slice(
       0,
       500,
     ),
-    status: msg91.status ?? click.status,
+    status: second.status ?? first.status,
+    acceptanceUnknown: second.acceptanceUnknown,
   };
 }
 
@@ -498,6 +517,31 @@ async function getOrCreateApprovalOutbox(
     throw new Error("approval_notification_idempotency_conflict");
   }
   return replay;
+}
+
+/** Quarantined rows are never claimed again, so nothing resends them. */
+async function quarantineNotification(
+  admin: AdminClient,
+  notificationId: string,
+  workerId: string,
+  reason: string,
+): Promise<{ message: string } | null> {
+  const { data, error } = await admin
+    .from("notification_outbox")
+    .update({
+      status: "quarantined",
+      error_log: safeProviderMessage(reason),
+      locked_at: null,
+      locked_by: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", notificationId)
+    .eq("status", "processing")
+    .eq("locked_by", workerId)
+    .select("id")
+    .maybeSingle();
+  if (error) return error;
+  return data ? null : { message: "notification_lease_lost" };
 }
 
 async function dispatchApproval(
@@ -670,6 +714,7 @@ async function dispatchApproval(
     const provider = channel === "email"
       ? await sendEmail(recipient, notification.subject, notification.message)
       : await sendWhatsApp(
+        admin,
         recipient,
         notification.subject,
         notification.message,
@@ -689,21 +734,24 @@ async function dispatchApproval(
         // let staleProcessing reclaim and resend it once the lease expires.
         // Quarantine instead: quarantined is excluded from `claimable`, so
         // it can never be auto-retried; a human must reconcile it.
-        await admin
-          .from("notification_outbox")
-          .update({
-            status: "quarantined",
-            error_log: safeProviderMessage(
-              `ambiguous_success:${transitionError.message}`,
-            ),
-            locked_at: null,
-            locked_by: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", claimed.id)
-          .eq("status", "processing")
-          .eq("locked_by", workerId);
+        await quarantineNotification(
+          admin,
+          claimed.id,
+          workerId,
+          `ambiguous_success:${transitionError.message}`,
+        );
       }
+    } else if (provider.acceptanceUnknown) {
+      // The buyer may already have this message. A retry could send it twice,
+      // so a person must check with the provider first.
+      transitionError = await quarantineNotification(
+        admin,
+        claimed.id,
+        workerId,
+        `acceptance_unknown:${provider.provider}:${
+          safeProviderMessage(provider.error)
+        }`,
+      );
     } else {
       const { error } = await admin.rpc("fail_notification_v1", {
         p_notification_id: claimed.id,
@@ -730,6 +778,8 @@ async function dispatchApproval(
         ? "outbox_transition_failed"
         : provider.ok
         ? null
+        : provider.acceptanceUnknown
+        ? "acceptance_unknown"
         : "delivery_failed",
     });
   }
@@ -855,13 +905,19 @@ serve(async (req) => {
         });
       }
       if (recipient.phone) {
-        const result = await sendWhatsApp(recipient.phone, subject, message);
+        const result = await sendWhatsApp(
+          admin,
+          recipient.phone,
+          subject,
+          message,
+        );
         results.push({
           label: recipient.label,
           channel: "whatsapp",
           ok: result.ok,
           provider: result.provider,
           status: result.status ?? null,
+          acceptance_unknown: result.acceptanceUnknown ?? false,
         });
       }
     }

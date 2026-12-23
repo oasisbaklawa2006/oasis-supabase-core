@@ -3,7 +3,18 @@ import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import { erpTimestampToIso, mapErpWhatsAppMessage } from "../_shared/erpInboxBridge/mapErpWhatsAppMessage.ts";
 import { processErpInboundRow } from "../_shared/erpInboxBridge/processErpInboundRow.ts";
 import { resolveInboundAtEdge } from "../_shared/resolveInboundAtEdge.ts";
-import type { ErpWhatsAppMessageRow } from "../_shared/erpInboxBridge/types.ts";
+import type {
+  ErpInboundMapResult,
+  ErpWhatsAppMessageRow,
+} from "../_shared/erpInboxBridge/types.ts";
+
+function mappedInboundValue(
+  mapped: ErpInboundMapResult,
+) {
+  if (!mapped.ok) return null;
+  if ("skipped" in mapped) return null;
+  return mapped.value;
+}
 
 type BridgeRequest = {
   dry_run?: boolean;
@@ -102,13 +113,16 @@ Deno.serve(async (req) => {
         preview.push({ erp_row_id: row.id, skipped: true, reason: mapped.reason });
         continue;
       }
-      preview.push({
-        erp_row_id: row.id,
-        provider_message_id: mapped.value.provider_message_id,
-        sender_phone: mapped.value.sender_phone,
-        message_body: mapped.value.message_body,
-        received_at: mapped.value.received_at,
-      });
+      const inbound = mappedInboundValue(mapped);
+      if (inbound) {
+        preview.push({
+          erp_row_id: row.id,
+          provider_message_id: inbound.provider_message_id,
+          sender_phone: inbound.sender_phone,
+          message_body: inbound.message_body,
+          received_at: inbound.received_at,
+        });
+      }
     }
 
     return json({
@@ -123,9 +137,7 @@ Deno.serve(async (req) => {
 
   for (const row of rows) {
     const mapped = mapErpWhatsAppMessage(row);
-    const providerId = mapped.ok && !("skipped" in mapped && mapped.skipped)
-      ? mapped.value.provider_message_id
-      : null;
+    const providerId = mappedInboundValue(mapped)?.provider_message_id ?? null;
 
     const result = await processErpInboundRow(row, {
       resolve: async (messageBody) => resolveInboundAtEdge(admin, messageBody),

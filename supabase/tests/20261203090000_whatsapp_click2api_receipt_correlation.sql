@@ -8,6 +8,9 @@ insert into public.users(id, email, name, role, is_active)
 values ('97600000-0000-0000-0000-000000000001', 'wa-receipt@example.test', 'Receipt fixture', 'admin', true);
 insert into public.whatsapp_contacts(id, phone_number, customer_name)
 values ('97600000-0000-0000-0000-000000000010', '919760000010', 'Receipt fixture');
+-- An open 24-hour service window lets free-form replies be queued.
+insert into public.whatsapp_messages(contact_id, direction, content, provider, provider_message_id, status)
+values ('97600000-0000-0000-0000-000000000010', 'inbound', 'Fixture message', 'whatsapp', 'window-97600000-10', 'received');
 insert into public.whatsapp_message_packets(id, contact_id, stitched_content, first_message_at, last_message_at)
 values ('97600000-0000-0000-0000-000000000020', '97600000-0000-0000-0000-000000000010', '{}', now(), now());
 
