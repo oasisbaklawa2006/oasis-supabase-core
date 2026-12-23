@@ -98,6 +98,33 @@ export function safeProviderMessage(value: unknown): string {
   return "provider_send_failed";
 }
 
+/**
+ * Whether a failed provider response leaves it unknown if the message was sent.
+ * Only a client-error reply is a definite refusal; 408 is a timeout and 409 can
+ * mean that an earlier copy of the request was accepted.
+ */
+export function providerAcceptanceUnknown(httpStatus: number): boolean {
+  const refused = httpStatus >= 400 && httpStatus < 500 &&
+    httpStatus !== 408 && httpStatus !== 409;
+  return !refused;
+}
+
+/**
+ * Tries a second provider only after a definite refusal by the first. After a
+ * timeout the first may already have sent the message, and a second send would
+ * reach the customer twice.
+ */
+export async function sendWithSafeFallback<
+  T extends { ok: boolean; acceptanceUnknown?: boolean },
+>(
+  sendFirst: () => Promise<T>,
+  sendSecond: () => Promise<T>,
+): Promise<{ first: T; second: T | null }> {
+  const first = await sendFirst();
+  if (first.ok || first.acceptanceUnknown) return { first, second: null };
+  return { first, second: await sendSecond() };
+}
+
 export function nextApprovalAttempt(
   attemptCount: number | null | undefined,
   maxAttempts: number | null | undefined,

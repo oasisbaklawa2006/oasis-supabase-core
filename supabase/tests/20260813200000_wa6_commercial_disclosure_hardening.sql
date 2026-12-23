@@ -15,6 +15,9 @@ insert into public.users(id,email,name,role,is_active) values('86000000-0000-000
 insert into public.user_role_map(user_id,role_id) select '86000000-0000-0000-0000-000000000001',id from public.roles where role_key='admin';
 insert into public.companies(id,business_name,status) values('86000000-0000-0000-0000-000000000002','WA6 Company','approved');
 insert into public.whatsapp_contacts(id,phone_number,customer_name) values('86000000-0000-0000-0000-000000000003','919333333333','WA6 Recipient');
+-- An open 24-hour service window lets free-form replies be queued.
+insert into public.whatsapp_messages(contact_id, direction, content, provider, provider_message_id, status)
+values ('86000000-0000-0000-0000-000000000003', 'inbound', 'Fixture message', 'whatsapp', 'window-86000000-03', 'received');
 insert into public.whatsapp_message_packets(id,contact_id,stitched_content,first_message_at,last_message_at) values('86000000-0000-0000-0000-000000000004','86000000-0000-0000-0000-000000000003','{}',now(),now());
 insert into public.whatsapp_inbound_messages(id,provider_message_id,sender_phone,message_body,raw_payload,resolver_status) values('86000000-0000-0000-0000-000000000005','wa6-source','919333333333','order query','{}','resolved');
 select set_config('request.jwt.claims',json_build_object('sub','86000000-0000-0000-0000-000000000001','role','service_role','aal','aal2')::text,true);

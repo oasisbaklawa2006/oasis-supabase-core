@@ -12,6 +12,9 @@ select public.whatsapp_core_c_ensure_system_principal();
 insert into public.whatsapp_contacts(id, phone_number, customer_name)
 values ('f5400000-0000-0000-0000-000000000010', '919540000010', 'WA100 fixture');
 
+-- An open 24-hour service window lets free-form replies be queued.
+insert into public.whatsapp_messages(contact_id, direction, content, provider, provider_message_id, status)
+values ('f5400000-0000-0000-0000-000000000010', 'inbound', 'Fixture message', 'whatsapp', 'window-f5400000-10', 'received');
 insert into public.whatsapp_message_packets(
   id, contact_id, stitched_content, first_message_at, last_message_at
 ) values (

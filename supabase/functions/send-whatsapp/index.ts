@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.45.0";
 import { requireInternalStaff } from "../_shared/requireInternalStaff.ts";
 import { selectClick2ApiProviderMessageId } from "../_shared/whatsappProviderAcceptance.ts";
+import { whatsappSendBlock } from "../_shared/whatsappSendPolicy.ts";
 
 const PORTAL_URL = Deno.env.get("B2B_PORTAL_URL") ||
   "https://b2b.oasisbaklawa.com";
@@ -204,6 +205,9 @@ if (import.meta.main) {
       const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
         auth: { persistSession: false },
       });
+
+      const block = await whatsappSendBlock(supabaseAdmin, apiPhone);
+      if (block) return json({ success: false, error: block }, 409);
 
       const result = await sendViaClick2API(apiPhone, fullMessage);
       await supabaseAdmin.from("debug_webhooks").insert({
