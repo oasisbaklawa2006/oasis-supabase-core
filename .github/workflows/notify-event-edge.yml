@@ -7,6 +7,7 @@ on:
       - "supabase/functions/notify-event/**"
       - "supabase/functions/_shared/notifyEventAuthority.ts"
       - "supabase/functions/_shared/notifyEventAuthority.test.ts"
+      - "supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts"
       - "supabase/config.toml"
       - ".github/workflows/notify-event-edge.yml"
   workflow_dispatch:
@@ -31,14 +32,19 @@ jobs:
           deno fmt --check
           supabase/functions/_shared/notifyEventAuthority.ts
           supabase/functions/_shared/notifyEventAuthority.test.ts
+          supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
           supabase/functions/notify-event/index.ts
       - name: Lint
         run: >-
           deno lint
           supabase/functions/_shared/notifyEventAuthority.ts
           supabase/functions/_shared/notifyEventAuthority.test.ts
+          supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
           supabase/functions/notify-event/index.ts
       - name: Contract tests
-        run: deno test supabase/functions/_shared/notifyEventAuthority.test.ts
+        run: >-
+          deno test --allow-read=supabase/functions
+          supabase/functions/_shared/notifyEventAuthority.test.ts
+          supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
       - name: Edge type check
         run: deno check supabase/functions/notify-event/index.ts
