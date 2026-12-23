@@ -39,7 +39,7 @@ serve(async (req) => {
       const providerPayload = claimed.data.message_type === "TEMPLATE"
         ? { messaging_product: "whatsapp", to: claimed.data.recipient_phone_e164.replace(/^\+/, ""), type: "template", template: { name: claimed.data.template_name, language: { code: claimed.data.template_language } } }
         : { messaging_product: "whatsapp", to: claimed.data.recipient_phone_e164.replace(/^\+/, ""), type: "text", text: { body: claimed.data.message_body } };
-      providerResponse = await fetch(endpoint, { method: "POST", signal: AbortSignal.timeout(20_000), headers: { "Content-Type": "application/json", apikey: apiKey, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(providerPayload) });
+      providerResponse = await fetch(endpoint, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(20_000), headers: { "Content-Type": "application/json", apikey: apiKey, ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(providerPayload) });
     } catch (error) {
       await admin.rpc("fail_whatsapp_operator_reply", { p_reply_id: claimed.data.id, p_lease_token: claimed.data.lease_token, p_error_code: "NETWORK_TIMEOUT", p_error_detail: error instanceof Error ? error.message : String(error), p_acceptance_unknown: true });
       return reply({ success: false, reply_id: claimed.data.id, status: "ACCEPTANCE_UNKNOWN", error: "Provider acceptance unknown; duplicate retry suppressed" }, 202);
@@ -51,7 +51,11 @@ serve(async (req) => {
       if (completed.error) return reply({ success: false, reply_id: claimed.data.id, status: "RECONCILIATION_PENDING", error: "Provider accepted; local reconciliation pending" }, 202);
       return reply({ success: true, reply_id: claimed.data.id, provider_message_id: providerId, status: "ACCEPTED" }, 200);
     }
-    const acceptanceUnknown = providerResponse.ok;
+    // A redirect is not followed (it would carry the apikey header to another host),
+    // and it does not prove rejection, so it must not be retried automatically.
+    const redirected = providerResponse.type === "opaqueredirect" ||
+      (providerResponse.status >= 300 && providerResponse.status < 400);
+    const acceptanceUnknown = providerResponse.ok || redirected;
     await admin.rpc("fail_whatsapp_operator_reply", {
       p_reply_id: claimed.data.id,
       p_lease_token: claimed.data.lease_token,
