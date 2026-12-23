@@ -48,7 +48,7 @@ const NOTICES = new Map<
 const TEMPLATE_NAMES = new Set(
   Array.from(NOTICES.values(), (notice) => notice.template),
 );
-const LANGUAGE = /^[a-z]{2}(?:_[A-Z]{2})?$/;
+const LANGUAGES = new Set(["en", "en_US", "en_GB"]);
 const MAX_PARAMETER_LENGTH = 60;
 const MAX_ATTEMPTS = 5;
 const SOURCE_APPLICATION = "notify_event";
@@ -64,7 +64,7 @@ export function parseOrderTemplates(
     const [name, language] = parts;
     if (
       parts.length !== 2 || !TEMPLATE_NAMES.has(name) ||
-      !LANGUAGE.test(language) || languages.has(name)
+      !LANGUAGES.has(language) || languages.has(name)
     ) {
       console.error("[order-templates] WHATSAPP_ORDER_TEMPLATES is invalid");
       return new Map();
