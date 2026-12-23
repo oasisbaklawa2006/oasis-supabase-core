@@ -22,12 +22,13 @@ select ok(
     select bool_or(
       pg_get_constraintdef(oid) like '%CUSTOMER_CHECKOUT%'
       and pg_get_constraintdef(oid) like '%WHATSAPP_DRAFT_PROMOTION%'
+      and pg_get_constraintdef(oid) like '%ADMIN_PARSER_DRAFT%'
     )
     from pg_constraint
     where conrelid='public.sales_order_creation_scopes'::regclass
       and contype='c'
   ),false),
-  'scope vocabulary is restricted to the two canonical order creation authorities'
+  'scope vocabulary is restricted to the canonical order creation authorities'
 );
 
 select ok(
@@ -97,8 +98,8 @@ select is(
    where n.nspname='public'
      and p.prokind='f'
      and p.prosrc ~* 'insert[[:space:]]+into[[:space:]]+(public[[:space:]]*\.)?[[:space:]]*orders([[:space:]]*\(|;)'),
-  2,
-  'only the two canonical public functions insert into orders'
+  3,
+  'only the canonical public functions insert into orders'
 );
 
 select ok(
