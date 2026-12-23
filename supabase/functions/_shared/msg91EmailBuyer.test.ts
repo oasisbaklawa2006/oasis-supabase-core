@@ -3,7 +3,7 @@ import { resolveApprovedBuyer, resolverErrorStatus } from "./msg91EmailBuyer.ts"
 const EMAIL = "buyer@example.com";
 const app = { user_id: "u1", resolved_company_id: "c1", contact_email: EMAIL };
 
-function fakeAdmin(options: { apps?: unknown[]; users?: unknown[]; account?: unknown; authEmail?: string }) {
+function fakeAdmin(options: { apps?: unknown[]; users?: unknown[]; account?: unknown; authEmail?: string; authError?: { status: number } }) {
   const table = (name: string) => {
     const rows = name === "b2b_applications" ? options.apps ?? [app] : options.users ?? [];
     const query: Record<string, unknown> = {};
@@ -12,7 +12,10 @@ function fakeAdmin(options: { apps?: unknown[]; users?: unknown[]; account?: unk
     query.maybeSingle = () => Promise.resolve({ data: options.account ?? null, error: null });
     return query;
   };
-  const getUserById = () => Promise.resolve({ data: { user: { email: options.authEmail ?? EMAIL } }, error: null });
+  const getUserById = () => {
+    const user = options.authError ? null : { email: options.authEmail ?? EMAIL };
+    return Promise.resolve({ data: { user }, error: options.authError ?? null });
+  };
   const fake = { from: table, auth: { admin: { getUserById } } };
   return fake as unknown as Parameters<typeof resolveApprovedBuyer>[0];
 }
@@ -47,6 +50,16 @@ Deno.test("inactive and employee accounts are refused on both paths", async () =
 
 Deno.test("a single application without a company is incomplete, not ambiguous", async () => {
   await expectResult({ apps: [{ ...app, resolved_company_id: null }] }, "approved_application_incomplete");
+});
+
+Deno.test("an Auth outage is a server fault, not a missing account", async () => {
+  await expectResult({ authError: { status: 500 } }, "identity_lookup_failed");
+  await expectResult({ authError: { status: 404 } }, "bound_auth_identity_missing");
+  await expectResult({
+    apps: [{ ...app, user_id: null }],
+    users: [{ id: "u2", email: EMAIL, role: "BUYER", is_active: true }],
+    authError: { status: 500 },
+  }, "identity_lookup_failed");
 });
 
 Deno.test("server failures are not reported as access denials", () => {

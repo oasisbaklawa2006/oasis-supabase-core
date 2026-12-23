@@ -242,6 +242,8 @@ serve(async (req) => {
     const recoveryPacketId = await resolveRecoveryPacketId(admin, recoveryProviderMessageId);
     if (recoveryPacketId) packetIds.add(recoveryPacketId);
 
+    const sync = (packetId: string) => syncCommercialEvidenceForPacket(admin, packetId);
+
     for (const contact of groupsByContact) {
       for (const group of contact.groups) {
         if (group.messages.length === 0) continue;
@@ -251,6 +253,8 @@ serve(async (req) => {
           p_window_seconds: windowSeconds,
         });
         if (rpcError || !packetId) {
+          // A group that keeps failing must not stop retries for committed packets.
+          await runCommercialSync(admin, [...packetIds], sync);
           throw new Error(`Core packet authority failed for contact ${contact.contact_id}: ${rpcError?.message ?? "missing packet id"}`);
         }
         packetIds.add(String(packetId));
@@ -259,11 +263,7 @@ serve(async (req) => {
       }
     }
 
-    const commercialSync = await runCommercialSync(
-      admin,
-      [...packetIds],
-      (packetId) => syncCommercialEvidenceForPacket(admin, packetId),
-    );
+    const commercialSync = await runCommercialSync(admin, [...packetIds], sync);
     const commercialFailures = commercialSync.failures;
     commercialFragmentsLinked += commercialSync.linked;
     if (commercialFailures.length > 0) {

@@ -23,6 +23,11 @@ function accountRefusal(row: { role?: unknown; is_active?: unknown } | null | un
   return role && !SESSION_ROLES.has(role) ? "employee_identity_conflict" : null;
 }
 
+/** An Auth outage is a server fault; only "no such user" says the account is missing. */
+function authLookupFailed(error: { status?: number } | null): boolean {
+  return Boolean(error) && error?.status !== 404;
+}
+
 export function resolverErrorStatus(code: string): number {
   if (SERVER_FAILURES.has(code)) return 500;
   return code.includes("ambiguous") || code.includes("conflict") ? 409 : 403;
@@ -64,7 +69,8 @@ export async function resolveApprovedBuyer(admin: SupabaseClient, email: string)
     const refusal = accountRefusal(account);
     if (refusal) return { error: refusal };
     const { data: authData, error: authError } = await admin.auth.admin.getUserById(userId);
-    if (authError || !authData?.user) return { error: "bound_auth_identity_missing" };
+    if (authLookupFailed(authError)) return { error: "identity_lookup_failed" };
+    if (!authData?.user) return { error: "bound_auth_identity_missing" };
     const mintEmail = authData.user.email?.trim();
     if (!mintEmail) {
       const { error: bindError } = await admin.auth.admin.updateUserById(userId, { email, email_confirm: true });
@@ -93,7 +99,8 @@ export async function resolveApprovedBuyer(admin: SupabaseClient, email: string)
     const refusal = accountRefusal(candidate);
     if (refusal) return { error: refusal };
     const { data: authData, error: authError } = await admin.auth.admin.getUserById(distinctIds[0]);
-    if (!authError && authData?.user) {
+    if (authLookupFailed(authError)) return { error: "identity_lookup_failed" };
+    if (authData?.user) {
       const authEmail = authData.user.email?.trim();
       if (authEmail && !sameEmail(authEmail, email)) return { error: "auth_email_mismatch_conflict" };
       const mintEmail = authEmail || email;
