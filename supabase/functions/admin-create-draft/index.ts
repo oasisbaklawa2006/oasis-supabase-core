@@ -91,6 +91,35 @@ serve(async (req) => {
       whatsapp_message,
     } = body;
 
+    // --- WAMID REPLAY: return before any company update runs a second time ---
+    // The RPC in STEP 4 still settles two requests racing on the same WAMID.
+    if (wamid) {
+      const { data: existingByWamid, error: wamidLookupError } = await supabaseAdmin
+        .from("orders")
+        .select("id, company_id, status, total_weight_kg, parser_confidence, needs_clarification, is_duplicate")
+        .eq("wamid", wamid)
+        .limit(1)
+        .maybeSingle();
+      if (wamidLookupError) {
+        // A failed dedup lookup is not evidence that the message is new.
+        return new Response(JSON.stringify({ error: "WAMID_LOOKUP_UNAVAILABLE" }), {
+          status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (existingByWamid?.id) {
+        console.log(`[admin-create-draft] WAMID ${wamid} already processed → returning existing order ${existingByWamid.id}`);
+        return new Response(JSON.stringify({
+          ok: true,
+          deduped: "wamid",
+          order_id: existingByWamid.id,
+          ...existingByWamid,
+          whatsapp_notification_status: send_whatsapp_to || whatsapp_message
+            ? "NOT_SENT_RELEASE_GATED"
+            : "NOT_REQUESTED",
+        }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+    }
+
     let resolvedCompanyId: string | null = company_id ?? null;
     let senderStaffUserId: string | null = null;
     if (phone) {

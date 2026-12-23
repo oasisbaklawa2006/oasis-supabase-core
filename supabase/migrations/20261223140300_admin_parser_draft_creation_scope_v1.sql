@@ -100,8 +100,11 @@ begin
   on conflict (backend_pid, transaction_id) do update
     set authority = excluded.authority, created_at = statement_timestamp();
 
+  -- MANUAL: an admin raises this order. WHATSAPP is reserved for orders promoted from a
+  -- sales_order_drafts row, and its commercial snapshot refuses orders without one.
   insert into public.orders(
     company_id,
+    order_origin,
     status,
     dispatch_urgency,
     tracking_token,
@@ -114,6 +117,7 @@ begin
   )
   values (
     p_company_id,
+    'MANUAL',
     p_status,
     coalesce(nullif(btrim(p_dispatch_urgency), ''), 'standard'),
     btrim(p_tracking_token),

@@ -50,6 +50,17 @@ Deno.test("draft creation retains wamid order dedup but does not conflate it wit
   assert(!source.includes("sendViaClick2API"));
 });
 
+Deno.test("WAMID replay returns before any company write", () => {
+  const lookup = source.indexOf("error: wamidLookupError");
+  const failure = source.indexOf("if (wamidLookupError)", lookup);
+  const replay = source.indexOf("if (existingByWamid?.id)", failure);
+  const companyInsert = source.indexOf(".insert({");
+  const companyUpdate = source.indexOf(".update(updatePayload)");
+  assert(lookup >= 0 && failure > lookup && replay > failure);
+  assert(companyInsert > replay && companyUpdate > replay);
+  assert(source.slice(failure, replay).includes("status: 503"));
+});
+
 Deno.test("atomic draft RPC failure cannot continue to order creation", () => {
   const rpcCall = source.indexOf(
     "admin_create_parser_order_draft_atomic_v1",
