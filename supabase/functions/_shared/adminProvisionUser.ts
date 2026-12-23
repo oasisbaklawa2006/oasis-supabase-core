@@ -148,7 +148,9 @@ const BASE64URL_UNDERSCORE = /_/g;
 
 // Payload read only after upstream signature verification (gateway verify_jwt,
 // supabase-js auth.getUser(), or equivalent). Never use as the sole auth gate.
-const decodeJwtPayload = (token: string): Record<string, unknown> | undefined => {
+const decodeJwtPayload = (
+  token: string,
+): Record<string, unknown> | undefined => {
   const parts = token.split(".");
   if (parts.length !== 3) return undefined;
   try {

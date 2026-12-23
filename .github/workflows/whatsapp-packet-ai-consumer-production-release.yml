@@ -40,7 +40,7 @@ env:
   EXPECTED_LIVE_BUNDLE_SHA: f0eb2d130beb00973ea42fca4bf968c2ed6e223c20a3d8bb21fad41b9a3edca3
   # Complete bundled dependency closure of the reviewed candidate (consumer, worker,
   # sanitizer, media fetch, provider, retry contract, type module), not the entrypoint alone.
-  CANDIDATE_CONSUMER_CLOSURE_SHA256: 76251031ff41b8d69f48c12770d29364dc46fd9968667610afb962b22285a3f7
+  CANDIDATE_CONSUMER_CLOSURE_SHA256: f4aa0fa76c3bfd81a04e18cca1e700ba15524e33275ec02c574690c13f08eb0b
   REQUIRED_HEALTHY_TICKS: "15"
   # Consumer-shaped results recorded per minute: the packet-AI and operator-reply cron jobs. Pinned because the
   # least-privilege release role cannot read the cron schema; a change needs review.

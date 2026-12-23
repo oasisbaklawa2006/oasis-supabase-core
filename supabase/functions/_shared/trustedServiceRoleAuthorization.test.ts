@@ -23,9 +23,11 @@ Deno.test("trustedServiceRoleAuthorization accepts secret and service_role JWT p
   assert(
     trustedServiceRoleAuthorization(`Bearer ${serviceRoleJwt}`, secret),
   );
-  assert(!trustedServiceRoleAuthorization(
-    `Bearer ${encodeBase64Url({ alg: "HS256" })}.${
-      encodeBase64Url({ role: "authenticated" })
-    }.sig`,
-  ));
+  assert(
+    !trustedServiceRoleAuthorization(
+      `Bearer ${encodeBase64Url({ alg: "HS256" })}.${
+        encodeBase64Url({ role: "authenticated" })
+      }.sig`,
+    ),
+  );
 });
