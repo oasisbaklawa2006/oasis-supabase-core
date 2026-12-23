@@ -30,6 +30,9 @@ select ('d1300000-0000-0000-0000-0000000000' || n)::uuid, 'inbound', 'text', 'Ne
 from (values (10, interval '23 hours 59 minutes'), (11, interval '24 hours 1 minute'),
   (13, interval '1 hour'), (14, interval '1 hour')) v(n, age);
 
+insert into public.whatsapp_reply_templates(template_name, language_code, label, body_text, approval_reference)
+values ('order_update', 'en', 'Order update', 'We have an update for you', 'fixture-approval');
+
 create function pg_temp.enqueue(n integer, p_key text, p_type text default 'TEXT')
 returns public.whatsapp_operator_reply_outbox language sql as $$
   select public.enqueue_whatsapp_operator_reply(
