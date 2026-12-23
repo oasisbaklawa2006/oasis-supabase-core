@@ -1,15 +1,8 @@
 // supabase/functions/whatsapp-classify-intent/index.ts
 // TOOL 3: Intent suggestion (read-only). Returns JSON only — no database writes.
 
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.45.0";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+import { requireWaIntakeRead, waCorsHeaders } from "../_shared/waIntakeAccess.ts";
 
 type IntentType =
   | "order_inquiry"
@@ -105,7 +98,9 @@ function classifyInboundText(text: string): IntentResult {
   };
 }
 
-serve(async (req) => {
+export async function handleRequest(req: Request): Promise<Response> {
+  const corsHeaders = waCorsHeaders(req);
+
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
@@ -118,6 +113,14 @@ serve(async (req) => {
   }
 
   try {
+    const access = await requireWaIntakeRead(req);
+    if (!access.ok) {
+      return new Response(
+        JSON.stringify({ success: false, error: access.error }),
+        { status: access.status, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
     const body = (await req.json().catch(() => ({}))) as ClassifyPayload;
     const packetId = typeof body.packet_id === "string" ? body.packet_id.trim() : "";
     if (!packetId) {
@@ -148,7 +151,7 @@ serve(async (req) => {
     if (error) {
       console.error("[whatsapp-classify-intent] select failed:", error.message);
       return new Response(
-        JSON.stringify({ success: false, error: error.message }),
+        JSON.stringify({ success: false, error: "Lookup failed" }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
@@ -202,9 +205,11 @@ serve(async (req) => {
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Unknown error";
     console.error("[whatsapp-classify-intent]", msg);
-    return new Response(JSON.stringify({ success: false, error: msg }), {
+    return new Response(JSON.stringify({ success: false, error: "Internal error" }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
-});
+}
+
+if (import.meta.main) Deno.serve(handleRequest);

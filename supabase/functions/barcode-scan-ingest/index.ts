@@ -88,7 +88,10 @@ serve(async (req) => {
       payload,
       idempotencyKey: headers.idempotencyKey.trim(),
       submittedAt: new Date().toISOString(),
-      db: createSupabaseBarcodeScanIngestDb(supabase),
+      // Type-only cast: the adapter declares a narrower structural client than supabase-js exposes.
+      db: createSupabaseBarcodeScanIngestDb(
+        supabase as unknown as Parameters<typeof createSupabaseBarcodeScanIngestDb>[0],
+      ),
     });
 
     if (!result.ok) {

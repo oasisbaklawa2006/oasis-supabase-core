@@ -39,6 +39,22 @@ expected=(
   customer-document-artifacts-producer
   generate-bi-monthly-ledger
   generate-rescue-ledger
+  # C-01: captured Production functions.
+  ai-gateway-proxy
+  banyan-central-parser
+  barcode-scan-ingest
+  buyer-login-gateway
+  msg91-email-session
+  msg91-webhook
+  public-order-tracking
+  send-email
+  validate-user
+  whatsapp-classify-intent
+  whatsapp-identify-sender
+  whatsapp-message-stitcher
+  whatsapp-route-packet
+  whatsapp-studio-inbox-webhook
+  whatsapp-operator-reply
 )
 cert_runner='supabase/functions/whatsapp-stage1b-cert-runner/index.ts'
 if [[ -f "$cert_runner" ]]; then expected+=(whatsapp-stage1b-cert-runner); fi

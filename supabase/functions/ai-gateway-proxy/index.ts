@@ -9,6 +9,7 @@
 
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { z } from "npm:zod@3";
+import { matchesServiceRoleToken } from "../_shared/requireInternalStaff.ts";
 
 const GATEWAY_URL = "https://ai.gateway.lovable.dev/v1/chat/completions";
 
@@ -50,7 +51,7 @@ function jsonResponse(status: number, body: unknown) {
   });
 }
 
-Deno.serve(async (req) => {
+export async function handleRequest(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
@@ -68,7 +69,8 @@ Deno.serve(async (req) => {
   const token = authHeader.startsWith("Bearer ")
     ? authHeader.slice("Bearer ".length).trim()
     : "";
-  if (!token || token !== proxySecret) {
+  // Digest comparison: no early exit on the first differing byte.
+  if (!token || !(await matchesServiceRoleToken(token, proxySecret))) {
     return jsonResponse(401, { error: "unauthorized" });
   }
 
@@ -127,4 +129,6 @@ Deno.serve(async (req) => {
   } catch {
     return jsonResponse(502, { error: "gateway_unreachable" });
   }
-});
+}
+
+if (import.meta.main) Deno.serve(handleRequest);

@@ -2,15 +2,8 @@
 // TOOL 2: Sender identification engine — classify inbound sender as customer, employee, spam, or unknown.
 // (Source file /mnt/user-data/outputs/whatsapp-identify-sender-index.ts was not available in this environment.)
 
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.45.0";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+import { requireWaIntakeRead, waCorsHeaders } from "../_shared/waIntakeAccess.ts";
 
 /** Roles that route to internal / admin / ops surfaces (see src/lib/auth-routing STAFF_ROLE_DESTINATIONS). */
 const STAFF_ROLES = [
@@ -97,7 +90,9 @@ function spamScore(text: string | undefined): number {
   return Math.min(1, score);
 }
 
-serve(async (req) => {
+export async function handleRequest(req: Request): Promise<Response> {
+  const corsHeaders = waCorsHeaders(req);
+
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
@@ -110,6 +105,14 @@ serve(async (req) => {
   }
 
   try {
+    const access = await requireWaIntakeRead(req);
+    if (!access.ok) {
+      return new Response(
+        JSON.stringify({ success: false, error: access.error }),
+        { status: access.status, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
     const body = (await req.json()) as IdentifyPayload;
     if (!body.phone_number?.trim()) {
       return new Response(
@@ -260,9 +263,11 @@ serve(async (req) => {
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Unknown error";
     console.error("[whatsapp-identify-sender]", msg);
-    return new Response(JSON.stringify({ success: false, error: msg }), {
+    return new Response(JSON.stringify({ success: false, error: "Internal error" }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
-});
+}
+
+if (import.meta.main) Deno.serve(handleRequest);

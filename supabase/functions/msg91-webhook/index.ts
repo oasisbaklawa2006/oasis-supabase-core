@@ -3,23 +3,18 @@
 // Receives "On Delivered" / status callback events from MSG91 and logs them
 // into `public.auth_logs` for War Room login-success analytics.
 //
-// Public endpoint — verify_jwt = false. MSG91 does not send a JWT; we accept
-// any POST and persist the raw payload + extracted summary fields.
-import "https://deno.land/x/xhr@0.1.0/mod.ts";
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+// verify_jwt = false. MSG91 does not send a JWT; the caller must present the
+// shared secret MSG91_WEBHOOK_SECRET in the x-msg91-webhook-secret header
+// (configured as a custom header on the MSG91 webhook). Fails closed.
+import { createClient } from "npm:@supabase/supabase-js@2.45.0";
+import { matchesServiceRoleToken } from "../_shared/requireInternalStaff.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
-
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
-const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-const supabaseAdmin = SUPABASE_URL && SERVICE_ROLE_KEY
-  ? createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } })
-  : null;
+function json(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
 
 function pick(obj: any, keys: string[]): string | null {
   for (const k of keys) {
@@ -29,14 +24,26 @@ function pick(obj: any, keys: string[]): string | null {
   return null;
 }
 
-serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
+export async function handleRequest(req: Request): Promise<Response> {
   if (req.method !== "POST") {
-    return new Response(JSON.stringify({ ok: false, error: "method_not_allowed" }), {
-      status: 405,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return json({ ok: false, error: "method_not_allowed" }, 405);
   }
+
+  const expected = (Deno.env.get("MSG91_WEBHOOK_SECRET") ?? "").trim();
+  if (!expected) {
+    console.error("[msg91-webhook] MSG91_WEBHOOK_SECRET is not configured");
+    return json({ ok: false, error: "webhook_not_configured" }, 503);
+  }
+  const provided = req.headers.get("x-msg91-webhook-secret") ?? "";
+  if (!provided || !(await matchesServiceRoleToken(provided, expected))) {
+    return json({ ok: false, error: "unauthorized" }, 401);
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const supabaseAdmin = supabaseUrl && serviceKey
+    ? createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } })
+    : null;
 
   let payload: any = {};
   try {
@@ -71,20 +78,14 @@ serve(async (req) => {
 
   if (!supabaseAdmin) {
     console.error("[msg91-webhook] service role unavailable — cannot persist", rows.length, "events");
-    return new Response(JSON.stringify({ ok: false, error: "service_role_unavailable" }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return json({ ok: false, error: "service_role_unavailable" }, 500);
   }
 
   try {
     const { error } = await supabaseAdmin.from("auth_logs").insert(rows);
     if (error) {
       console.error("[msg91-webhook] insert failed:", error.message);
-      return new Response(JSON.stringify({ ok: false, error: error.message }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return json({ ok: false, error: "persist_failed" }, 500);
     }
 
     // Real-time War Room 'Low Confidence' alert: status === "2" is MSG91's
@@ -101,14 +102,13 @@ serve(async (req) => {
           .limit(20);
         const adminIds = (admins || []).map((a: any) => a.id);
         if (adminIds.length > 0) {
-          const notifs = failures.flatMap((f) =>
-            adminIds.map((uid) => ({
-              user_id: uid,
-              type: "auth_failure_low_confidence",
-              message: `⚠️ Low Confidence Login (MSG91): ${f.phone || "unknown phone"} via ${f.channel || "?"} — ${f.failure_reason || f.description || `status=${f.status}`}`,
-              is_read: false,
-            })),
-          );
+          // Static text only: provider-supplied strings never reach admin notifications.
+          const notifs = adminIds.map((uid) => ({
+            user_id: uid,
+            type: "auth_failure_low_confidence",
+            message: `⚠️ Low Confidence Login (MSG91): ${failures.length} delivery failure(s). Review auth_logs.`,
+            is_read: false,
+          }));
           await supabaseAdmin.from("notifications").insert(notifs);
         }
       } catch (notifyErr) {
@@ -117,15 +117,11 @@ serve(async (req) => {
     }
 
     console.log(`[msg91-webhook] logged ${rows.length} delivery event(s), ${failures.length} failure(s)`);
-    return new Response(JSON.stringify({ ok: true, logged: rows.length, failures: failures.length }), {
-      status: 200,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return json({ ok: true, logged: rows.length, failures: failures.length }, 200);
   } catch (e) {
     console.error("[msg91-webhook] fatal:", e);
-    return new Response(
-      JSON.stringify({ ok: false, error: e instanceof Error ? e.message : "unknown" }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
-    );
+    return json({ ok: false, error: "internal_error" }, 500);
   }
-});
+}
+
+if (import.meta.main) Deno.serve(handleRequest);
