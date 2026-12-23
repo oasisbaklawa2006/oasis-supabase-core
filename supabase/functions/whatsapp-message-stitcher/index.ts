@@ -136,12 +136,13 @@ async function resolveRecoveryPacketId(
 }
 
 async function invokePacketAiWorker(
-  supabaseUrl: string,
   serviceKey: string,
   packetId: string,
 ): Promise<{ packetId: string; ok: boolean; status: number; error?: string }> {
   try {
-    const response = await fetch(projectFunctionUrl(supabaseUrl, "whatsapp-packet-ai-worker"), {
+    // Built from the runtime's own project URL, never from request data.
+    const endpoint = projectFunctionUrl(Deno.env.get("SUPABASE_URL") ?? "", "whatsapp-packet-ai-worker");
+    const response = await fetch(endpoint, {
       method: "POST",
       // A redirect would carry the service-role key to another host.
       redirect: "error",
@@ -165,7 +166,6 @@ async function invokePacketAiWorker(
 }
 
 async function runAiWorkersBounded(
-  supabaseUrl: string,
   serviceKey: string,
   packetIds: string[],
 ): Promise<Array<{ packetId: string; ok: boolean; status: number; error?: string }>> {
@@ -174,7 +174,7 @@ async function runAiWorkersBounded(
   const queue = packetIds.entries();
   const workers = Array.from({ length: Math.min(AI_WORKER_CONCURRENCY, packetIds.length) }, async () => {
     for (const [index, packetId] of queue) {
-      results.push([index, await invokePacketAiWorker(supabaseUrl, serviceKey, packetId)]);
+      results.push([index, await invokePacketAiWorker(serviceKey, packetId)]);
     }
   });
   await Promise.all(workers);
@@ -266,7 +266,7 @@ serve(async (req) => {
     }
 
     const packetIdList = [...packetIds];
-    const aiResults = await runAiWorkersBounded(supabaseUrl, serviceKey, packetIdList);
+    const aiResults = await runAiWorkersBounded(serviceKey, packetIdList);
     const aiFailures = aiResults.filter((result) => !result.ok);
     if (aiFailures.length > 0) {
       console.warn("[whatsapp-message-stitcher] packet AI failures", JSON.stringify(aiFailures));

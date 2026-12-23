@@ -2,6 +2,9 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.45.0";
 
 const ALLOWED_ORIGIN = "https://b2b.oasisbaklawa.com";
+/** RFC 5322 mailbox for the Resend "from" header. A fixed constant; not HTML. */
+const SENDER_MAILBOX = "Oasis Baklawa <team@oasisbaklawa.com>";
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
   "Access-Control-Allow-Headers":
@@ -106,7 +109,7 @@ serve(async (req) => {
         Authorization: `Bearer ${resendApiKey}`,
       },
       body: JSON.stringify({
-        from: "Oasis Baklawa <team@oasisbaklawa.com>",
+        from: SENDER_MAILBOX,
         to,
         subject,
         ...(html ? { html } : { text }),
