@@ -120,6 +120,8 @@ select throws_ok($$select bpc_t.put(bpc_t.path('a1', 'a', 'order_a', 'photo.jpg'
 select throws_ok($$select bpc_t.put(bpc_t.path('a1', 'a', 'order_a', '11111111-1111-4111-8111-111111111112.svg'))$$, '42501', null, 'an unlisted file type is refused');
 select throws_ok($$select bpc_t.put(bpc_t.path('a1', 'a', 'order_a', 'x/11111111-1111-4111-8111-111111111112.jpg'))$$, '42501', null, 'a deeper path is refused');
 select throws_ok($$insert into storage.objects (bucket_id, name, owner_id) values ('complaint-evidence', bpc_t.path('a1', 'a', 'order_a', '11111111-1111-4111-8111-111111111112.jpg'), '00000000-0000-4000-8000-00000000000b')$$, '42501', null, 'another owner id is refused');
+-- Storage blocks direct SQL deletes outright; allow them here so that the access policy itself is what is tested.
+select set_config('storage.allow_delete_query', 'true', true);
 update storage.objects set name = name || '.x' where bucket_id = 'complaint-evidence';
 delete from storage.objects where bucket_id = 'complaint-evidence';
 select is((select count(*)::int from storage.objects where bucket_id = 'complaint-evidence' and name = bpc_t.path('a1', 'a', 'order_a')), 1, 'the uploader cannot change or delete evidence');
