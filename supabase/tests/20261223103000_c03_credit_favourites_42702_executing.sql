@@ -1,4 +1,5 @@
 -- Executing regression for C-03 T10/T11 ambiguous-column fixes.
+-- Migration 20261223103000_c03_credit_favourites_42702_v1
 
 begin;
 select plan(1);

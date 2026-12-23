@@ -71,6 +71,9 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.request_credit_authority_v1(uuid,uuid,uuid,uuid,text,numeric,text,text,text,text,text,timestamptz,uuid) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.request_credit_authority_v1(uuid,uuid,uuid,uuid,text,numeric,text,text,text,text,text,timestamptz,uuid) TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.set_customer_product_favourite_v1(
   p_product_id uuid,
   p_is_favourite boolean
@@ -112,3 +115,8 @@ BEGIN
   RETURN QUERY SELECT p_product_id,p_is_favourite;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.set_customer_product_favourite_v1(uuid,boolean)
+  FROM PUBLIC,anon,service_role;
+GRANT EXECUTE ON FUNCTION public.set_customer_product_favourite_v1(uuid,boolean)
+  TO authenticated;

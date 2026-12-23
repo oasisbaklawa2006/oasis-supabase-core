@@ -1209,7 +1209,8 @@ async function handleRequest(req: Request): Promise<Response> {
   const authorization = req.headers.get("Authorization") ?? "";
   if (
     !serviceRoleKey ||
-    !trustedServiceRoleAuthorization(authorization, serviceRoleKey)
+    (!trustedServiceRoleAuthorization(authorization) &&
+      !trustedServiceRoleAuthorization(authorization, serviceRoleKey))
   ) {
     return respond(
       { success: false, error: "TRUSTED_PROCESSOR_REQUIRED" },

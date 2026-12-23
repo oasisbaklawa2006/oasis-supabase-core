@@ -193,3 +193,6 @@ begin
   end if;
 end;
 $$;
+
+revoke all on function public.remediate_oasis_admin_master_duplicate_gstin_v1() from public, anon, authenticated;
+grant execute on function public.remediate_oasis_admin_master_duplicate_gstin_v1() to service_role;
