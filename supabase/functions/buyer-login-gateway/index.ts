@@ -168,7 +168,8 @@ async function classifyEmail(identifier: string): Promise<Eligibility> {
   const activeBuyer = users.some((row) =>
     row?.is_active !== false && BUYER_ROLES.has(normalizeRole(row?.role)) && Boolean(row?.company_id)
   ) || profiles.some((row) =>
-    row.is_approved === true && BUYER_ROLES.has(normalizeRole(row.role)) && Boolean(row.company_id)
+    row.status !== "disabled" && row.is_approved === true &&
+    BUYER_ROLES.has(normalizeRole(row.role)) && Boolean(row.company_id)
   );
 
   const apps = appsRes.data;
@@ -218,7 +219,8 @@ async function classifyMobile(identifier: string): Promise<Eligibility> {
   const activeBuyer = [...userMap.values()].some((row) =>
     row.is_active !== false && BUYER_ROLES.has(normalizeRole(row.role)) && Boolean(row.company_id)
   ) || (profilesRes.data || []).some((row) =>
-    row?.is_approved === true && BUYER_ROLES.has(normalizeRole(row?.role)) && Boolean(row?.company_id)
+    row?.status !== "disabled" && row?.is_approved === true &&
+    BUYER_ROLES.has(normalizeRole(row?.role)) && Boolean(row?.company_id)
   );
 
   const apps = appsRes.data || [];

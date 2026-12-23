@@ -6,7 +6,7 @@
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
-import { fetchExactEmailRows, ilikeLiteral } from "../_shared/literalEmail.ts";
+import { resolveApprovedBuyer, resolverErrorStatus } from "../_shared/msg91EmailBuyer.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -21,7 +21,6 @@ const admin = SUPABASE_URL && SERVICE_ROLE_KEY
   : null;
 
 type UnknownRecord = Record<string, unknown>;
-type AuthTarget = { userId: string; mintEmail: string; isNew: boolean };
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -101,95 +100,6 @@ async function mintTokenHash(email: string) {
     : { error: "session_token_mint_failed" } as const;
 }
 
-async function resolveApprovedBuyer(email: string): Promise<AuthTarget | { error: string }> {
-  if (!admin) return { error: "service_role_unavailable" };
-  const db = admin;
-
-  const { data: applications, error: appError } = await fetchExactEmailRows(
-    (from, to) =>
-      db.from("b2b_applications")
-        .select("id,user_id,resolved_company_id,contact_email,reviewed_at,created_at")
-        .eq("status", "approved")
-        .ilike("contact_email", ilikeLiteral(email))
-        .order("reviewed_at", { ascending: false, nullsFirst: false })
-        .order("created_at", { ascending: false })
-        .order("id")
-        .range(from, to),
-    (row) => row.contact_email,
-    email,
-  );
-
-  if (appError) {
-    console.error("[msg91-email-session] application lookup failed", appError.message);
-    return { error: "identity_lookup_failed" };
-  }
-  if (!applications.length) return { error: "approved_buyer_not_found" };
-
-  const companyIds = new Set(applications.map((row) => row.resolved_company_id).filter(Boolean).map(String));
-  const boundIds = new Set(applications.map((row) => row.user_id).filter(Boolean).map(String));
-  if (companyIds.size !== 1 || boundIds.size > 1) return { error: "ambiguous_email_identity" };
-  if (!applications[0].resolved_company_id) return { error: "approved_application_incomplete" };
-
-  if (boundIds.size === 1) {
-    const userId = [...boundIds][0];
-    const { data: authData, error: authError } = await admin.auth.admin.getUserById(userId);
-    if (authError || !authData?.user) return { error: "bound_auth_identity_missing" };
-    const mintEmail = authData.user.email?.trim();
-    if (!mintEmail) {
-      const { error: bindError } = await admin.auth.admin.updateUserById(userId, { email, email_confirm: true });
-      if (bindError) return { error: "auth_email_bind_failed" };
-      return { userId, mintEmail: email, isNew: false };
-    }
-    return { userId, mintEmail, isNew: false };
-  }
-
-  const { data: publicUsers, error: publicError } = await fetchExactEmailRows(
-    (from, to) =>
-      db.from("users").select("id,role,is_active,email")
-        .ilike("email", ilikeLiteral(email)).order("id").range(from, to),
-    (row) => row.email,
-    email,
-  );
-  if (publicError) return { error: "identity_lookup_failed" };
-
-  const distinctIds = [...new Set(publicUsers.map((row) => row.id).filter(Boolean).map(String))];
-  if (distinctIds.length > 1) return { error: "ambiguous_email_identity" };
-
-  if (distinctIds.length === 1) {
-    const candidate = publicUsers.find((row) => String(row.id) === distinctIds[0]);
-    const role = String(candidate?.role || "").trim().toUpperCase();
-    if (candidate?.is_active !== false && role && !["PENDING", "PENDING_BUYER", "B2B_BUYER", "BUYER", "CLIENT", "CUSTOMER_USER", "SPECIAL_BUYER", "HORECA_BUYER", "WHOLESALE_BUYER", "BULK_BUYER"].includes(role)) {
-      return { error: "employee_identity_conflict" };
-    }
-    const { data: authData, error: authError } = await admin.auth.admin.getUserById(distinctIds[0]);
-    if (!authError && authData?.user) {
-      const mintEmail = authData.user.email?.trim() || email;
-      if (!authData.user.email) {
-        const { error: bindError } = await admin.auth.admin.updateUserById(distinctIds[0], { email, email_confirm: true });
-        if (bindError) return { error: "auth_email_bind_failed" };
-      }
-      return { userId: distinctIds[0], mintEmail, isNew: false };
-    }
-  }
-
-  const { data: created, error: createError } = await admin.auth.admin.createUser({
-    email,
-    email_confirm: true,
-  });
-  if (createError || !created?.user) {
-    console.error("[msg91-email-session] auth creation failed", createError?.message || "missing_user");
-    return { error: "email_identity_conflict" };
-  }
-
-  const { error: pendingError } = await admin.from("users").upsert(
-    { id: created.user.id, email, role: "PENDING", is_active: true, invite_status: "pending" },
-    { onConflict: "id", ignoreDuplicates: true },
-  );
-  if (pendingError) return { error: "pending_profile_create_failed" };
-
-  return { userId: created.user.id, mintEmail: email, isNew: true };
-}
-
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   if (req.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
@@ -200,6 +110,9 @@ serve(async (req) => {
     const claimedEmail = normalizeEmail(body.email || "");
     if (!accessToken || !claimedEmail || !claimedEmail.includes("@")) return json({ ok: false, error: "invalid_request" }, 400);
 
+    if (!MSG91_AUTH_KEY) return json({ ok: false, error: "provider_not_configured" }, 503);
+    if (!admin) return json({ ok: false, error: "service_role_unavailable" }, 500);
+
     const provider = await verifyAccessToken(accessToken);
     if (!provider.ok) return json({ ok: false, error: "provider_verification_failed" }, 401);
 
@@ -207,8 +120,8 @@ serve(async (req) => {
     if (!verifiedEmail) return json({ ok: false, error: "verified_email_missing" }, 401);
     if (verifiedEmail !== claimedEmail) return json({ ok: false, error: "email_verification_mismatch" }, 409);
 
-    const target = await resolveApprovedBuyer(verifiedEmail);
-    if ("error" in target) return json({ ok: false, error: target.error }, target.error.includes("ambiguous") || target.error.includes("conflict") ? 409 : 403);
+    const target = await resolveApprovedBuyer(admin, verifiedEmail);
+    if ("error" in target) return json({ ok: false, error: target.error }, resolverErrorStatus(target.error));
 
     const mint = await mintTokenHash(target.mintEmail);
     if ("error" in mint) return json({ ok: false, error: mint.error }, 502);

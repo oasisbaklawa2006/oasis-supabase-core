@@ -26,6 +26,9 @@ const isAdminRole = (role: string | null | undefined) => {
   return normalized === "ADMIN" || normalized === "SUPER_ADMIN";
 };
 
+// Rows a worker has leased, or that are cancelled or quarantined, are never touched.
+const OPEN_OUTBOX_STATUSES = ["pending", "retry", "failed"];
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -143,7 +146,7 @@ serve(async (req) => {
           await supabaseAdmin.from("notification_outbox").update({
             status: "failed",
             error_log: responseData?.message || "Resend API error",
-          }).eq("id", outboxId);
+          }).eq("id", outboxId).in("status", OPEN_OUTBOX_STATUSES);
         } catch (e) {
           console.error("Failed to update outbox status:", e);
         }
@@ -157,7 +160,7 @@ serve(async (req) => {
         await supabaseAdmin.from("notification_outbox").update({
           status: "sent",
           sent_at: new Date().toISOString(),
-        }).eq("id", outboxId);
+        }).eq("id", outboxId).in("status", OPEN_OUTBOX_STATUSES);
         console.log(`Outbox ${outboxId} marked as sent`);
       } catch (e) {
         console.error("Failed to update outbox status:", e);
