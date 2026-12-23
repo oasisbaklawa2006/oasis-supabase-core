@@ -210,9 +210,20 @@ serve(async (req) => {
       .eq("is_raw", true)
       .is("packet_id", null)
       .eq("direction", "inbound")
+      // Rows without a contact can never be stitched; they must not fill every batch.
+      .not("contact_id", "is", null)
       .order("created_at", { ascending: true })
       .limit(batchSize);
     if (error) throw new Error(`Failed to find unstitched messages: ${error.message}`);
+
+    const { count: orphaned } = await admin
+      .from("whatsapp_messages")
+      .select("id", { count: "exact", head: true })
+      .eq("is_raw", true)
+      .is("packet_id", null)
+      .eq("direction", "inbound")
+      .is("contact_id", null);
+    if (orphaned) console.warn("[whatsapp-message-stitcher] inbound rows without a contact", orphaned);
 
     const unstitched = (data ?? []) as UnstitchedMessage[];
     const { stitchable, rejectedIds } = partitionUnstitchedByContactAuthority(unstitched);

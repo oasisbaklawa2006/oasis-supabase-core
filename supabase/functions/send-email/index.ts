@@ -102,6 +102,22 @@ serve(async (req) => {
       return jsonResponse({ error: "html or text body required" }, 400);
     }
 
+    // An outbox row may only be updated by the email it was queued for.
+    if (outboxId) {
+      const { data: outbox, error: outboxError } = await supabaseAdmin
+        .from("notification_outbox")
+        .select("channel, recipient_email")
+        .eq("id", outboxId)
+        .maybeSingle();
+      if (outboxError) return jsonResponse({ error: "Outbox lookup failed" }, 500);
+      if (
+        String(outbox?.channel ?? "").toLowerCase() !== "email" ||
+        String(outbox?.recipient_email ?? "").trim().toLowerCase() !== to.trim().toLowerCase()
+      ) {
+        return jsonResponse({ error: "outboxId does not match this email" }, 409);
+      }
+    }
+
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
@@ -121,7 +137,8 @@ serve(async (req) => {
     if (!response.ok) {
       console.error("Resend API error:", responseData);
 
-      if (outboxId) {
+      // Rate limits and provider faults leave the row claimable for a retry.
+      if (outboxId && response.status !== 429 && response.status < 500) {
         try {
           await supabaseAdmin.from("notification_outbox").update({
             status: "failed",
