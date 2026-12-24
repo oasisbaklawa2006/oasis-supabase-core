@@ -144,7 +144,7 @@ AS $function$
         WHEN 'view' THEN ARRAY['SUPER_ADMIN', 'ADMIN', 'OPERATIONS_MANAGER', 'PRODUCTION_MANAGER',
           'HOD_ASSEMBLY', 'ASSEMBLY_MANAGER', 'PACKING_SUPERVISOR', 'INVENTORY_MANAGER', 'STORE_INCHARGE',
           'STORE_READY_GOODS', 'RGS_ADMIN', 'STORE_3RD_PARTY', 'DISPATCH_MANAGER', 'DISPATCH_INCHARGE',
-          'DISPATCH_HEAD']
+          'DISPATCH_HEAD', 'TV_3PGS']
         ELSE ARRAY[]::text[] END)
   );
 $function$;
@@ -218,7 +218,7 @@ DECLARE
   v_result jsonb;
 BEGIN
   IF auth.uid() IS NULL OR NOT (public.packing_floor_can('view')
-     OR public.current_tv_group() IS NOT DISTINCT FROM 'PACKING_ASSEMBLY') THEN
+     OR coalesce(public.current_tv_group() IN ('PACKING_ASSEMBLY', 'RGS'), false)) THEN
     RAISE EXCEPTION 'PACKING_FLOOR_ROLE_REQUIRED' USING ERRCODE = '42501';
   END IF;
   SELECT * INTO v_settings FROM public.packing_floor_settings;

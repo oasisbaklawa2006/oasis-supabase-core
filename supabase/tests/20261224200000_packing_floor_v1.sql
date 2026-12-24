@@ -1,15 +1,15 @@
 -- Contract for migration 20261224200000: the Packing and Assembly wall follows orders by itself,
 -- keeps every action once, refuses work that does not add up, and moves no stock.
 begin;
-select plan(65);
+select plan(68);
 
 insert into auth.users (id, email)
-select ('d2000000-0000-4000-8000-00000000000' || n)::uuid, 'floor-' || n || '@example.invalid' from generate_series(1, 8) n;
+select ('d2000000-0000-4000-8000-00000000000' || n)::uuid, 'floor-' || n || '@example.invalid' from generate_series(1, 9) n;
 insert into public.users (id, email, full_name, role, is_active)
 select ('d2000000-0000-4000-8000-00000000000' || n)::uuid, 'floor-' || n || '@example.invalid', 'Floor ' || n, r, a
 from (values (1, 'HOD_ASSEMBLY', true), (2, 'packing_supervisor', true), (3, 'STORE_READY_GOODS', true),
   (4, 'STORE_3RD_PARTY', true), (5, 'b2b_buyer', true), (6, 'HOD_ASSEMBLY', false), (7, 'tv_assembly', true),
-  (8, 'tv_assembly', true)) v(n, r, a);
+  (8, 'tv_assembly', true), (9, 'tv_3pgs', true)) v(n, r, a);
 insert into public.tv_devices (auth_user_id, device_label, tv_group) values
   ('d2000000-0000-4000-8000-000000000007', 'Packing wall', 'PACKING_ASSEMBLY'),
   ('d2000000-0000-4000-8000-000000000008', 'Bakery wall', 'BAKERY');
@@ -71,6 +71,14 @@ select throws_ok($$ select public.packing_floor_board_v1() $$, '42501', 'PACKING
 select pg_temp.act_as(7);
 select isnt(pg_temp.slip(1), null, 'the packing TV reads the wall');
 select throws_ok($$ select pg_temp.cmd('accept', 1, null, '{}', 1) $$, '42501', 'PACKING_FLOOR_ROLE_REQUIRED', 'the TV cannot change the wall');
+select pg_temp.act_as(9);
+select isnt(pg_temp.slip(1), null, 'the 3PGS TV reads what Packing waits for');
+select throws_ok($$ select pg_temp.cmd('accept', 1, null, '{}', 1) $$, '42501', 'PACKING_FLOOR_ROLE_REQUIRED', 'the 3PGS TV cannot change the wall');
+reset role;
+update public.tv_devices set tv_group = 'RGS' where auth_user_id = 'd2000000-0000-4000-8000-000000000008';
+set local role authenticated;
+select pg_temp.act_as(8);
+select isnt(pg_temp.slip(1), null, 'the Ready Goods TV reads what Packing waits for');
 
 -- the slip
 select pg_temp.act_as(1);
