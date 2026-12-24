@@ -71,6 +71,8 @@ function fakeAdmin(target: { data: Row | null; error: unknown }) {
   return { from, rpc, rows, calls };
 }
 
+const ORDER_ID = "d1900000-0000-4000-8000-000000000024";
+
 function harness(
   options: {
     target?: Row | null;
@@ -93,12 +95,16 @@ function harness(
         messageId: "m1",
       } as TemplateSendResult,
   };
-  const call = (notice = "order_dispatched", client: unknown = admin) =>
+  const call = (
+    notice = "order_dispatched",
+    client: unknown = admin,
+    orderId = ORDER_ID,
+  ) =>
     sendOrderNotice({
       admin: client,
       languages: parseOrderTemplates(options.config ?? ALL),
       notice,
-      orderId: "order-1",
+      orderId,
       sendBlock: () => Promise.resolve(options.block ?? null),
       send: (phone, content) => {
         sends.push([phone, content]);
@@ -107,6 +113,23 @@ function harness(
     });
   return { admin, sends, state, call };
 }
+
+Deno.test("another spelling of an order cannot repeat its notice", async () => {
+  const { admin, sends, call } = harness();
+  await call();
+  for (
+    const spelling of [
+      ORDER_ID.toUpperCase(),
+      `{${ORDER_ID}}`,
+      ORDER_ID.replaceAll("-", ""),
+      ` ${ORDER_ID}`,
+    ]
+  ) {
+    const result = await call(undefined, undefined, spelling);
+    assertEquals(result.error, "WA_ORDER_NOTICE_INVALID", spelling);
+  }
+  assertEquals([sends.length, admin.rows.length], [1, 1], "sent once");
+});
 
 Deno.test("templates are off unless the setting is fully valid", () => {
   assertEquals([...parseOrderTemplates(undefined)], [], "unset");
@@ -173,7 +196,7 @@ Deno.test("Core's recipient and facts reach the provider", async () => {
   assertEquals((await call()).ok, true, "sent in a closed window");
   assertEquals(admin.calls, [[
     "whatsapp_order_notice_target_v1",
-    { p_order_id: "order-1", p_notice: "order_dispatched" },
+    { p_order_id: ORDER_ID, p_notice: "order_dispatched" },
   ]], "Core was asked");
   assertEquals(sends, [["919800000000", {
     type: "template",

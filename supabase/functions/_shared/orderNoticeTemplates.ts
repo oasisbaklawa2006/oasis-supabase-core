@@ -245,6 +245,14 @@ const refused = (error: string): TemplateSendResult => ({
 });
 
 /**
+ * PostgreSQL reads several spellings of one UUID as the same order, but the
+ * outbox key is text. Only the canonical spelling is accepted, so one order
+ * cannot get the same notice twice.
+ */
+const CANONICAL_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
  * Sends one order notice. The caller supplies only the order and the notice;
  * Core decides whether the event is proven, who may receive it and the facts
  * in it. An open or closed 24-hour window allows a template; an opt-out or an
@@ -263,7 +271,9 @@ export async function sendOrderNotice(input: {
 }): Promise<TemplateSendResult> {
   const { languages, notice, orderId } = input;
   const rule = NOTICES.get(notice);
-  if (!rule) return refused("WA_ORDER_NOTICE_INVALID");
+  if (!rule || !CANONICAL_UUID.test(orderId)) {
+    return refused("WA_ORDER_NOTICE_INVALID");
+  }
   if (!languages.has(rule.template)) return refused("WA_NOTICE_SWITCHED_OFF");
 
   const admin = input.admin as TemplateClient;
