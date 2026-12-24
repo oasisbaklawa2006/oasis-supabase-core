@@ -132,12 +132,15 @@ begin
   if v_out_product is distinct from v_product or v_out_fav is distinct from true then
     raise exception 'C03_FAVOURITE_SET_FAILED';
   end if;
+  -- The table is private to buyers: read the stored rows as the session role.
+  reset role;
   select count(*) filter (where cpf.product_id = v_product)::int,
          count(*) filter (where cpf.product_id = v_other_product)::int
     into v_target_rows, v_other_rows
   from public.customer_product_favourites cpf
   where cpf.company_id = v_fav_company and cpf.user_id = v_buyer
     and cpf.product_id in (v_product, v_other_product);
+  set local role authenticated;
   if v_target_rows <> 1 or v_other_rows <> 1 then
     raise exception 'C03_FAVOURITE_SET_ROW_STATE_FAILED target=% other=%', v_target_rows, v_other_rows;
   end if;
@@ -147,12 +150,15 @@ begin
   if v_out_product is distinct from v_product or v_out_fav is distinct from false then
     raise exception 'C03_FAVOURITE_UNSET_FAILED';
   end if;
+  -- The table is private to buyers: read the stored rows as the session role.
+  reset role;
   select count(*) filter (where cpf.product_id = v_product)::int,
          count(*) filter (where cpf.product_id = v_other_product)::int
     into v_target_rows, v_other_rows
   from public.customer_product_favourites cpf
   where cpf.company_id = v_fav_company and cpf.user_id = v_buyer
     and cpf.product_id in (v_product, v_other_product);
+  set local role authenticated;
   if v_target_rows <> 0 or v_other_rows <> 1 then
     raise exception 'C03_FAVOURITE_UNSET_ROW_STATE_FAILED target=% other=%', v_target_rows, v_other_rows;
   end if;
@@ -164,12 +170,15 @@ begin
   if v_out_product is distinct from v_product or v_out_fav is distinct from true then
     raise exception 'C03_FAVOURITE_IDEMPOTENT_SET_FAILED';
   end if;
+  -- The table is private to buyers: read the stored rows as the session role.
+  reset role;
   select count(*) filter (where cpf.product_id = v_product)::int,
          count(*) filter (where cpf.product_id = v_other_product)::int
     into v_target_rows, v_other_rows
   from public.customer_product_favourites cpf
   where cpf.company_id = v_fav_company and cpf.user_id = v_buyer
     and cpf.product_id in (v_product, v_other_product);
+  set local role authenticated;
   if v_target_rows <> 1 or v_other_rows <> 1 then
     raise exception 'C03_FAVOURITE_IDEMPOTENT_ROW_STATE_FAILED target=% other=%', v_target_rows, v_other_rows;
   end if;
