@@ -39,7 +39,7 @@ concurrency:
 env:
   PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: admin-create-draft
-  EXPECTED_LIVE_VERSION: "112"
+  EXPECTED_LIVE_VERSION: "132"
   EXPECTED_LIVE_BUNDLE_SHA: 4250a5d73775e7da4c1bdb8320acc039eafc703077b0f67e82f1aee01cfa17d2
   CLI_VERSION: 2.117.0
 
@@ -135,8 +135,8 @@ jobs:
           (cd prior-source && supabase --workdir "$PWD" functions download "$FUNCTION_NAME" --project-ref "$PROJECT_REF" --use-api)
           test -s "prior-source/supabase/functions/$FUNCTION_NAME/index.ts"
           test "$(find "prior-source/supabase/functions/$FUNCTION_NAME" -type f | wc -l)" -eq 1
-          tar -czf live-v112-source.tar.gz -C prior-source supabase
-          sha256sum live-v112-source.tar.gz > prior-source-sha256.txt
+          tar -czf live-v132-source.tar.gz -C prior-source supabase
+          sha256sum live-v132-source.tar.gz > prior-source-sha256.txt
           sha256sum "supabase/functions/$FUNCTION_NAME/index.ts" > candidate-source-sha256.txt
           jq '{slug,version,status,verify_jwt,ezbr_sha256}' live-before.json > live-before-sanitized.json
       - name: Keep captured source and hashes inside access-controlled GitHub evidence
@@ -145,7 +145,7 @@ jobs:
         with:
           name: wa100-admin-draft-preflight-${{ inputs.release_sha }}-${{ github.run_attempt }}
           path: |
-            live-v112-source.tar.gz
+            live-v132-source.tar.gz
             prior-source-sha256.txt
             candidate-source-sha256.txt
             live-before-sanitized.json
