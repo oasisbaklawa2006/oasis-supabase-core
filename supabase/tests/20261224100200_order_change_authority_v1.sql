@@ -1,7 +1,7 @@
 -- Contract for migration 20261224100200: staff can amend, cancel, substitute, prioritise and reassign an order,
 -- and only while nothing downstream depends on it.
 begin;
-select plan(41);
+select plan(42);
 create function pg_temp.id(n int) returns uuid language sql immutable as $$ select ('d2000000-0000-4000-8000-0000000000' || lpad(n::text, 2, '0'))::uuid $$;
 create function pg_temp.act_as(n int) returns void language sql as $$
   select set_config('request.jwt.claims', json_build_object('sub', pg_temp.id(n), 'role', 'authenticated')::text, true);
@@ -103,5 +103,6 @@ select is(pg_temp.cancel(75, 'f') #>> '{blockers,0,code}', 'ORDER_IN_FACTORY', '
 reset role;
 select is((select status from public.orders where id = pg_temp.id(75)), 'submitted', 'a refused request changes nothing');
 select ok((select bool_and(relrowsecurity) from pg_class where oid in ('public.order_change_events'::regclass, 'public.order_owner_assignments'::regclass)), 'both tables have RLS');
+select ok(not has_function_privilege('authenticated', 'public.amend_sales_order_commercial_v1(uuid,integer,jsonb,text,text,text)', 'EXECUTE'), 'the amendment writer is not callable directly');
 select * from finish();
 rollback;

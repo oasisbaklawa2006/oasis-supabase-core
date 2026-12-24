@@ -1,6 +1,6 @@
 -- Contract for migration 20261224100300: a reminder appears when a regular customer passes their usual order gap.
 begin;
-select plan(17);
+select plan(20);
 create function pg_temp.id(n int) returns uuid language sql immutable as $$ select ('d3000000-0000-4000-8000-0000000000' || lpad(n::text, 2, '0'))::uuid $$;
 create function pg_temp.act_as(n int) returns void language sql as $$
   select set_config('request.jwt.claims', json_build_object('sub', pg_temp.id(n), 'role', 'authenticated')::text, true);
@@ -54,5 +54,23 @@ select throws_ok($$ select public.update_reorder_alert_v1((select id from a), 'c
 reset role;
 select is((select row(status, resolution_notes)::text from public.reorder_alerts where id = (select id from a)), '(converted,"Will order Monday")', 'the note is kept');
 select ok(not has_function_privilege('authenticated', 'public.reorder_reminder_role_v1()', 'EXECUTE'), 'the role helper is internal');
+set local session_replication_role = replica;
+update public.orders set status = 'cancelled' where order_number = 'SO-RE-NEW';
+set local session_replication_role = default;
+set local role authenticated;
+select pg_temp.act_as(1);
+select public.refresh_reorder_alerts_v1();
+select is((select alert_id from public.list_reorder_alerts_v1() where company_id = pg_temp.id(50)), (select id from a), 'a cancelled replacement order brings the reminder back');
+reset role;
+set local session_replication_role = replica;
+update public.orders set status = 'cancelled' where company_id = pg_temp.id(50) and created_at::date = (now() - interval '15 days')::date;
+insert into public.orders (company_id, status, order_origin, order_number, tracking_token, created_at)
+  values (pg_temp.id(50), 'submitted', 'MANUAL', 'SO-RE-OLD', 're-old', now() - interval '45 days');
+set local session_replication_role = default;
+set local role authenticated;
+select public.refresh_reorder_alerts_v1();
+select is((select count(*)::int from public.list_reorder_alerts_v1() where company_id = pg_temp.id(50)), 1, 'a cancelled last order leaves one reminder, not two');
+reset role;
+select is((select status from public.reorder_alerts where id = (select id from a)), 'dismissed', 'the reminder for the cancelled order is retired');
 select * from finish();
 rollback;

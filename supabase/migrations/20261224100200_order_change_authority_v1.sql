@@ -402,4 +402,6 @@ begin
     'override_order_priority_v1(uuid,text,text,text)', 'reassign_order_owner_v1(uuid,uuid,text,text)'] loop
     execute 'grant execute on function public.' || f || ' to authenticated';
   end loop;
+  -- Order lines now change only through the checks and audit above, never by calling the amendment writer directly.
+  revoke execute on function public.amend_sales_order_commercial_v1(uuid, integer, jsonb, text, text, text) from authenticated;
 end $$;

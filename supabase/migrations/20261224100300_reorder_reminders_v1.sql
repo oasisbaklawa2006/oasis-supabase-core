@@ -23,6 +23,24 @@ begin
   perform public.reorder_reminder_role_v1();
   perform pg_advisory_xact_lock(hashtextextended('reorder-alerts-refresh', 0));
 
+  -- A reminder whose own order was since cancelled or voided no longer describes the customer.
+  update public.reorder_alerts a set status = 'dismissed', resolved_at = now(), updated_at = now()
+  from public.orders l
+  where l.id = a.last_order_id and a.status in ('open', 'contacted', 'snoozed')
+    and (lower(coalesce(l.status, '')) in ('draft', 'cart', 'cancelled', 'canceled', 'rejected')
+      or coalesce(l.is_waste, false) or coalesce(l.is_duplicate, false));
+
+  -- The newer order that closed a reminder fell through, so the customer is overdue again.
+  update public.reorder_alerts a set status = 'open', resolved_at = null, snoozed_until = null, updated_at = now()
+  from public.orders l
+  where l.id = a.last_order_id and a.status = 'converted'
+    and lower(coalesce(l.status, '')) not in ('draft', 'cart', 'cancelled', 'canceled', 'rejected')
+    and not coalesce(l.is_waste, false) and not coalesce(l.is_duplicate, false)
+    and not exists (select 1 from public.orders o
+      where o.company_id = a.company_id and o.created_at > l.created_at
+        and lower(coalesce(o.status, '')) not in ('draft', 'cart', 'cancelled', 'canceled', 'rejected')
+        and not coalesce(o.is_waste, false) and not coalesce(o.is_duplicate, false));
+
   update public.reorder_alerts a set status = 'converted', resolved_at = now(), updated_at = now()
   where a.status in ('open', 'contacted', 'snoozed') and exists (
     select 1 from public.orders o join public.orders l on l.id = a.last_order_id

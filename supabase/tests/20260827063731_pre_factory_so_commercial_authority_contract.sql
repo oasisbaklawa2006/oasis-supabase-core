@@ -174,7 +174,7 @@ begin
   exception when sqlstate '42501' then null;
   end;
   perform set_config('request.jwt.claims',json_build_object('sub',v_actor::text,'role','authenticated','aal','aal2')::text,true);
-  set local role authenticated;
+  -- No role switch: only the governed wrapper may reach this writer since 20261224100200.
   select commercial_version_id into v_amended from public.amend_sales_order_commercial_v1(
     v_order,1,jsonb_build_array(jsonb_build_object('order_item_id',v_order_item,'product_id',v_product,'quantity',11,'pack_size','kg','carton_type','carton')),
     'AUTHOR_REQUESTED_QUANTITY_CHANGE','contract:pf4:amend','contract:pf4:2');
