@@ -2,7 +2,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(38);
+select plan(36);
 
 -- Fixtures: an admin, two staff owners and a buyer.
 insert into auth.users (id, email) values
@@ -139,10 +139,6 @@ update public.users set is_active = false where id = '70000000-0000-4000-8000-00
 select public.sync_ops_triage_items_v1(365, after_midnight_ist) from triage_clock;
 select is((select owner_id from public.ops_triage_items where source_key = 'order:72000000-0000-4000-8000-000000000001'),
   '70000000-0000-4000-8000-000000000003'::uuid, 'when an account manager leaves, the item moves to the team owner');
-
--- No job may be switched on by the migration.
-select is((select count(*) from cron.job where jobname = 'ops-triage-sync-ten-minutes'), 1::bigint, 'the scheduled run exists');
-select is((select count(*) from cron.job where jobname = 'ops-triage-sync-ten-minutes' and active), 0::bigint, 'the scheduled run is off');
 
 select * from finish();
 rollback;

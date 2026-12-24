@@ -13,7 +13,8 @@
 -- hard_stop (cannot be snoozed) is set only from a state the record already carries: an escalated case or ticket, a
 -- panic order, an S1 dispatch exception, a critical sales escalation.
 --
--- Applying this migration opens no item: no team owner is set, and the scheduled run is created switched off.
+-- Applying this migration opens no item. An admin sets the team owners and refreshes the queue. A scheduled run is a
+-- separate, reviewed step.
 
 begin;
 
@@ -163,7 +164,7 @@ begin
   if p_lookback_days is null or p_lookback_days not between 1 and 365 or p_now is null then
     raise exception 'TRIAGE_SYNC_INPUT_INVALID' using errcode = '22023';
   end if;
-  -- One run at a time: the scheduled run and an admin refresh must not race.
+  -- One run at a time: two refreshes must not race.
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ops_triage_sync_v1', 0));
 
   with candidate as materialized (
@@ -247,16 +248,5 @@ grant execute on function public.sync_ops_triage_items_v1(integer, timestamptz) 
 
 comment on function public.sync_ops_triage_items_v1(integer, timestamptz) is
   'Opens, updates and resolves ops_triage_items from late or escalated records. Returns counts, including unowned records per team.';
-
-do $$
-declare
-  v_jobid bigint;
-begin
-  if not exists (select 1 from cron.job j where j.jobname = 'ops-triage-sync-ten-minutes') then
-    v_jobid := cron.schedule('ops-triage-sync-ten-minutes', '*/10 * * * *', 'select public.sync_ops_triage_items_v1();');
-    perform cron.alter_job(v_jobid, active := false);
-  end if;
-end
-$$;
 
 commit;
