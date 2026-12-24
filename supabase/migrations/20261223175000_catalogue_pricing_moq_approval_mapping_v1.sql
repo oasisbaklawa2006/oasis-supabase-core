@@ -203,7 +203,8 @@ begin
   v_rule.approval_status := 'approved';
   v_rule.approved_by := auth.uid();
   v_rule.approved_at := now();
-  v_rule.updated_at := now();
+  -- The write time, not the transaction start: catalogue_check_rule_target_v1 compares it with later drafts.
+  v_rule.updated_at := clock_timestamp();
 
   if v_op = 'create' then
     insert into public.product_pricing_rules select v_rule.*;
@@ -231,6 +232,7 @@ declare
   v_payload jsonb := v_draft -> 'payload';
   v_op text := v_draft ->> 'operation';
   v_rule public.product_moq_rules%rowtype;
+  v_step numeric;
   v_before jsonb;
 begin
   if v_op = 'create' then
@@ -287,13 +289,21 @@ begin
               where q is not null and (q > 0 and q < 1000000000) is not true) then
     raise exception 'MOQ, step and carton quantities must be above zero' using errcode = '22023';
   end if;
-  -- Refuse a rule no order could ever meet, such as MOQ 5 in steps of 2 with cartons of 4.
-  if v_rule.moq_applicable and v_rule.increment_value is not null and v_rule.min_carton_qty is not null
-     and mod(v_rule.moq_value, gcd(v_rule.increment_value, v_rule.min_carton_qty)) <> 0 then
+  -- Buyer lookups read the latest B2B rule whatever its customer type, so such a rule would apply to every buyer.
+  if v_rule.channel = 'b2b' and nullif(btrim(v_rule.customer_type), '') is not null then
+    raise exception 'A B2B MOQ cannot be limited to one customer type' using errcode = '22023';
+  end if;
+  -- Refuse a rule no order could ever meet, such as MOQ 5 in steps of 2 with cartons of 4. The step falls back to
+  -- the product's own step, then 1, as in customer_resolve_buyer_product_authority_v1.
+  select coalesce(v_rule.increment_value, p.increment_value, 1) into v_step
+    from public.products p where p.id = v_rule.product_id;
+  if v_rule.moq_applicable and v_step > 0 and v_rule.min_carton_qty is not null
+     and mod(v_rule.moq_value, gcd(v_step, v_rule.min_carton_qty)) <> 0 then
     raise exception 'No quantity can satisfy this MOQ, step and carton quantity together' using errcode = '22023';
   end if;
 
-  v_rule.updated_at := now();
+  -- The write time, not the transaction start: catalogue_check_rule_target_v1 compares it with later drafts.
+  v_rule.updated_at := clock_timestamp();
   if v_op = 'create' then
     insert into public.product_moq_rules select v_rule.*;
   else
