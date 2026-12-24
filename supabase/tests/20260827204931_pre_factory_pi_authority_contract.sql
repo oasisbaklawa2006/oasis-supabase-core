@@ -161,6 +161,7 @@ begin
     raise exception 'PI_REISSUE_REGRESSION';
   exception when sqlstate '55000' then null;
   end;
+  reset role; -- only the governed wrapper may reach the amendment writer since 20261224100200
   begin
     perform public.amend_sales_order_commercial_v1(v_order, 1, jsonb_build_array(jsonb_build_object('order_item_id', v_item, 'product_id', v_product, 'quantity', 11)), 'PF5_AFTER_PI', 'pf5:amend:after', 'pf5-amend-after');
     raise exception 'SO_PI_FREEZE_REGRESSION';
