@@ -36,8 +36,8 @@ env:
   SUPABASE_CLI_VERSION: 2.117.0
   SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-packet-ai-worker
-  EXPECTED_LIVE_VERSION: "39"
-  EXPECTED_LIVE_BUNDLE_SHA: 4d09ad1df6874cd4f8cec7aca625735c51da99372c2d92afc15717a05596dee1
+  EXPECTED_LIVE_VERSION: "43"
+  EXPECTED_LIVE_BUNDLE_SHA: f6b73526404ba1a95c5b91077a47628e55f8ec378a009f6f67eb33f84a85d0e7
   DB_PREREQ_RUN_ID: ${{ inputs.db_prereq_run_id }}
   DB_PREREQ_SHA: ${{ inputs.release_sha }}
   DB_PREREQ_ARTIFACT: wa-postcutover-db-${{ inputs.release_sha }}

@@ -1,0 +1,39 @@
+{
+  "description": "Production readback at v43 (deployed by run 49737739015 from the provenance commit): all five retrieved source files match that commit byte for byte. Only the type-only module is absent from the download.",
+  "function": "whatsapp-packet-ai-worker",
+  "liveVersion": 43,
+  "liveBundleSha256": "f6b73526404ba1a95c5b91077a47628e55f8ec378a009f6f67eb33f84a85d0e7",
+  "provenanceCommit": "fe7f4b09066c984d9621731b1c1f95aa74ebb07d",
+  "expectedClosureSha256": "6809b969c34a2ad886d4c6058df8962a5965a8539eed3e07150c8dfd52144906",
+  "retrievedFiles": [
+    {
+      "path": "_shared/geminiProvider.ts",
+      "sha256": "78e8b59fcf0e1894ffafca0fbbe1a5a34f66ad9fe6f0ec94a1aac2ab99a7dd2d"
+    },
+    {
+      "path": "_shared/integrationRetryContract.ts",
+      "sha256": "6a73f0f0bf0476c157e39d64747e8240ac58ba0793d7c643c51e708a45b7b533"
+    },
+    {
+      "path": "_shared/whatsappGovernedMediaFetch.ts",
+      "sha256": "b39dde449f830b3eb455547758a5c1626884d5a5f0aa123f46b805091ad6e120"
+    },
+    {
+      "path": "whatsapp-content-interpret/sanitize.ts",
+      "sha256": "50f25972c3dccc28bf724fe6ad3c9383471b3453ce952e685fe36bec968aeac8"
+    },
+    {
+      "path": "whatsapp-packet-ai-worker/index.ts",
+      "sha256": "22a8fa5415b48dfde5b775d4691fdaa6f59429c9a513af7c6c206667a2b2caa5"
+    }
+  ],
+  "completions": [
+    {
+      "path": "whatsapp-content-interpret/types.ts",
+      "sha256": "9ae086f43ebffd50bd17f10ac35f12d579505fac09efba0d67048c0642210a8c",
+      "gitBlob": "280a197a532802ec93ef65d89991ce6e8e8a8b8e",
+      "importedBy": "whatsapp-content-interpret/sanitize.ts",
+      "kind": "type-only"
+    }
+  ]
+}
