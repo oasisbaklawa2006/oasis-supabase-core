@@ -8,6 +8,8 @@ on:
       - "supabase/functions/_shared/notifyEventAuthority.ts"
       - "supabase/functions/_shared/notifyEventAuthority.test.ts"
       - "supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts"
+      - "supabase/functions/_shared/orderNoticeTemplates.ts"
+      - "supabase/functions/_shared/orderNoticeTemplates.test.ts"
       - "supabase/functions/_shared/whatsappSendPolicy.ts"
       - "supabase/functions/_shared/whatsappSendPolicy.test.ts"
       - "supabase/config.toml"
@@ -35,6 +37,8 @@ jobs:
           supabase/functions/_shared/notifyEventAuthority.ts
           supabase/functions/_shared/notifyEventAuthority.test.ts
           supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
+          supabase/functions/_shared/orderNoticeTemplates.ts
+          supabase/functions/_shared/orderNoticeTemplates.test.ts
           supabase/functions/_shared/whatsappSendPolicy.ts
           supabase/functions/_shared/whatsappSendPolicy.test.ts
           supabase/functions/notify-event/index.ts
@@ -44,6 +48,8 @@ jobs:
           supabase/functions/_shared/notifyEventAuthority.ts
           supabase/functions/_shared/notifyEventAuthority.test.ts
           supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
+          supabase/functions/_shared/orderNoticeTemplates.ts
+          supabase/functions/_shared/orderNoticeTemplates.test.ts
           supabase/functions/_shared/whatsappSendPolicy.ts
           supabase/functions/_shared/whatsappSendPolicy.test.ts
           supabase/functions/notify-event/index.ts
@@ -52,6 +58,7 @@ jobs:
           deno test --allow-read=supabase/functions
           supabase/functions/_shared/notifyEventAuthority.test.ts
           supabase/functions/_shared/notifyEventAuthority.duplicateSend.test.ts
+          supabase/functions/_shared/orderNoticeTemplates.test.ts
           supabase/functions/_shared/whatsappSendPolicy.test.ts
       - name: Edge type check
         run: deno check supabase/functions/notify-event/index.ts
