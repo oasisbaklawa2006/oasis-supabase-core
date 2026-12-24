@@ -298,10 +298,12 @@ export function validateGenieMediaSignature(
         const brand = String.fromCharCode(
           ...bytes.slice(offset, offset + 4),
         );
-        return ["M4A ", "M4B "].includes(brand);
+        // Android's MediaRecorder writes AAC voice notes as "mp42"/"isom" with
+        // no M4A brand, so the generic MP4 brands are accepted too.
+        return ["M4A ", "M4B ", "isom", "mp41", "mp42"].includes(brand);
       };
       if (isAudioBrand(brandOffset)) return true;
-      // Valid MP4/M4A often uses isom as major with M4A as compatible brand.
+      // The audio brand may appear only among the compatible brands.
       // Only trust complete in-bounds compatible entries in the bounded header.
       for (
         let offset = compatibleOffset;

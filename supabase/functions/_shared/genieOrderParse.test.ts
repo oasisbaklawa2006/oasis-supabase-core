@@ -292,6 +292,21 @@ Deno.test("Genie accepts M4A audio advertised only as a compatible ftyp brand", 
   }
 });
 
+Deno.test("Genie accepts the MP4 header Android's voice recorder writes", () => {
+  const bytes = new Uint8Array(24);
+  bytes.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70], 0);
+  bytes.set([..."mp42"].map((value) => value.charCodeAt(0)), 8);
+  bytes.set([..."isommp42"].map((value) => value.charCodeAt(0)), 16);
+  const parsed = parseGenieOrderRequest({
+    mode: "audio",
+    mime_type: "audio/mp4",
+    content_base64: btoa(String.fromCharCode(...bytes)),
+  });
+  if (parsed.mimeType !== "audio/mp4") {
+    throw new Error("Android voice recording rejected");
+  }
+});
+
 Deno.test("Genie rejects spoofed WAV MIME aliases consistently", () => {
   for (
     const mime of [
