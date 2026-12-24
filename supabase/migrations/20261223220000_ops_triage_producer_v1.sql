@@ -95,8 +95,10 @@ as $$
   select 'wa_case:' || c.id, c.accountable_owner_id, upper(coalesce(nullif(btrim(c.accountable_team), ''), 'OPERATIONS')),
     c.accountability_status = 'ESCALATED', coalesce(c.next_action_due_at, c.last_escalated_at, c.created_at)
   from public.whatsapp_communication_cases c
-  where c.status in ('OPEN', 'NEEDS_IDENTITY', 'NEEDS_CLARIFICATION', 'READY_FOR_DRAFT')
-    and (c.next_action_due_at < p_now or c.accountability_status = 'ESCALATED')
+  -- Waiting on the customer is not late, but an escalation stays in the queue while it waits.
+  where (c.status in ('OPEN', 'NEEDS_IDENTITY', 'NEEDS_CLARIFICATION', 'READY_FOR_DRAFT')
+      and (c.next_action_due_at < p_now or c.accountability_status = 'ESCALATED'))
+    or (c.status = 'AWAITING_CUSTOMER' and c.accountability_status = 'ESCALATED')
 
   union all
   -- A promised day has passed once the next day starts in India.

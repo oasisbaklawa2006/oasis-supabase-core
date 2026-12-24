@@ -2,7 +2,7 @@
 -- records their policies already allow, and can save the four small updates that were
 -- silently ignored, without gaining any wider write.
 begin;
-select plan(40);
+select plan(41);
 
 insert into auth.users (id, email)
 select ('c2100000-0000-4000-8000-00000000000' || n)::uuid, 'access-' || n || '@example.invalid'
@@ -33,7 +33,8 @@ insert into public.notifications (id, user_id, company_id, message, is_read) val
   ('c2100000-0000-4000-8000-0000000000b4', null, 'c2100000-0000-4000-8000-0000000000c2', 'company two', false);
 insert into public.notification_outbox (id, message_body, channel, status, recipient_email) values
   ('c2100000-0000-4000-8000-0000000000d1', 'pending', 'email', 'pending', 'a@example.invalid'),
-  ('c2100000-0000-4000-8000-0000000000d2', 'sent', 'email', 'sent', 'a@example.invalid');
+  ('c2100000-0000-4000-8000-0000000000d2', 'sent', 'email', 'sent', 'a@example.invalid'),
+  ('c2100000-0000-4000-8000-0000000000d3', 'pending', 'email', 'pending', 'a@example.invalid');
 
 create function pg_temp.act_as(n int) returns void language sql as $$
   select set_config('request.jwt.claims', json_build_object(
@@ -122,8 +123,11 @@ select is(pg_temp.changed($$update public.notification_outbox set status = 'fail
 select is(pg_temp.changed($$update public.notification_outbox set message_body = 'x' where id = 'c2100000-0000-4000-8000-0000000000d1'$$),
   -1, 'the queued message cannot be rewritten');
 select pg_temp.act_as(2);
-select is(pg_temp.changed($$update public.notification_outbox set status = 'failed' where id = 'c2100000-0000-4000-8000-0000000000d1'$$),
+select is(pg_temp.changed($$update public.notification_outbox set status = 'failed' where id = 'c2100000-0000-4000-8000-0000000000d3'$$),
   0, 'other staff cannot change the outbox');
+select pg_temp.act_as(1);
+select is(pg_temp.changed($$update public.notification_outbox set status = 'failed' where id = 'c2100000-0000-4000-8000-0000000000d3'$$),
+  1, 'that email was still pending: an admin can record its failure');
 
 -- Reads through the policies, with an account that may and one that may not
 select pg_temp.act_as(2);

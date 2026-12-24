@@ -1,7 +1,7 @@
 -- Contract for migration 20261223200000: an internal factory task is saved once as a
 -- production job the department TV shows, never as a sales order.
 begin;
-select plan(21);
+select plan(23);
 
 insert into auth.users (id, email)
 select ('c2000000-0000-4000-8000-00000000000' || n)::uuid, 'task-' || n || '@example.invalid'
@@ -62,6 +62,11 @@ select throws_ok($$ select pg_temp.task(1, 'BAKERY', 1, 'standby', 4) $$, '42501
 select pg_temp.act_as(5);
 select throws_ok($$ select pg_temp.task(1, 'BAKERY', 1, 'standby', 4) $$, '42501', 'INTERNAL_TASK_ROLE_REQUIRED', 'an inactive admin cannot create tasks');
 reset role;
+
+update public.production_departments set active = false where code = 'ARABIC_SWEETS';
+select pg_temp.act_as(1);
+select is(pg_temp.task(1, 'ARABIC_SWEETS', 12, 'standby', 1)->>'already_applied', 'true', 'a retry still reports its result after the department closes');
+select throws_ok($$ select pg_temp.task(1, 'ARABIC_SWEETS', 12, 'standby', 5) $$, '22023', 'INTERNAL_TASK_DEPARTMENT_INVALID', 'a closed department takes no new task');
 
 select is((select count(*)::int from public.production_jobs where internal_task_type is not null), 2, 'refused calls saved nothing');
 select is((select count(*) from public.orders), (select n from orders_before), 'no sales order was created');

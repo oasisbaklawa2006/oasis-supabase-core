@@ -53,9 +53,7 @@ BEGIN
   IF p_quantity IS NULL OR p_quantity <= 0 OR p_quantity IN ('NaN'::numeric, 'Infinity'::numeric) THEN
     RAISE EXCEPTION 'INTERNAL_TASK_QUANTITY_INVALID' USING ERRCODE = '22023';
   END IF;
-  -- A department without a production line has no TV, so the task would never be seen.
-  SELECT code INTO v_department FROM public.production_departments
-  WHERE code = public.canonical_production_department(p_department) AND active;
+  v_department := public.canonical_production_department(p_department);
   IF v_department IS NULL THEN
     RAISE EXCEPTION 'INTERNAL_TASK_DEPARTMENT_INVALID' USING ERRCODE = '22023';
   END IF;
@@ -74,6 +72,13 @@ BEGIN
       RAISE EXCEPTION 'INTERNAL_TASK_IDEMPOTENCY_CONFLICT' USING ERRCODE = '23505';
     END IF;
     RETURN jsonb_build_object('job_id', v_job.id, 'department', v_department, 'already_applied', true);
+  END IF;
+
+  -- A department without an active production line has no TV, so a new task would never be seen.
+  -- Checked after the retry above, so a saved task still reports its result once the line closes.
+  PERFORM 1 FROM public.production_departments WHERE code = v_department AND active;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'INTERNAL_TASK_DEPARTMENT_INVALID' USING ERRCODE = '22023';
   END IF;
 
   PERFORM 1 FROM public.products WHERE id = p_product_id;

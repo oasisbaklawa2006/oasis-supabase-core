@@ -2,7 +2,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(36);
+select plan(38);
 
 -- Fixtures: an admin, two staff owners and a buyer.
 insert into auth.users (id, email) values
@@ -139,6 +139,23 @@ update public.users set is_active = false where id = '70000000-0000-4000-8000-00
 select public.sync_ops_triage_items_v1(365, after_midnight_ist) from triage_clock;
 select is((select owner_id from public.ops_triage_items where source_key = 'order:72000000-0000-4000-8000-000000000001'),
   '70000000-0000-4000-8000-000000000003'::uuid, 'when an account manager leaves, the item moves to the team owner');
+
+-- An escalated case stays in the queue while it waits for the customer, and leaves it when it is no longer escalated.
+insert into public.whatsapp_message_packets (id, contact_id, stitched_content, first_message_at, last_message_at)
+values ('74000000-0000-4000-8000-000000000004', '73000000-0000-4000-8000-000000000001', '{}', '2027-03-08', '2027-03-08');
+insert into public.whatsapp_communication_cases
+  (id, packet_id, case_type, status, accountability_status, accountable_team, accountable_owner_id, assigned_at, assigned_by,
+   next_action, next_action_due_at, source_channel, rule_version, created_at) values
+  ('75000000-0000-4000-8000-000000000004', '74000000-0000-4000-8000-000000000004', 'ENQUIRY', 'AWAITING_CUSTOMER', 'ESCALATED', 'OPERATIONS',
+   '70000000-0000-4000-8000-000000000003', '2027-03-08', '70000000-0000-4000-8000-000000000001', 'Wait', '2027-03-12', 'WHATSAPP', 'v1', '2027-03-08');
+select public.sync_ops_triage_items_v1(30, after_midnight_ist) from triage_clock;
+select results_eq(
+  $$select owner_id, hard_stop, resolved_at is null from public.ops_triage_items where source_key = 'wa_case:75000000-0000-4000-8000-000000000004'$$,
+  $$values ('70000000-0000-4000-8000-000000000003'::uuid, true, true)$$, 'an escalated case waiting on the customer stays in the queue');
+update public.whatsapp_communication_cases set accountability_status = 'ASSIGNED' where id = '75000000-0000-4000-8000-000000000004';
+select public.sync_ops_triage_items_v1(30, after_midnight_ist) from triage_clock;
+select is((select resolved_at is not null from public.ops_triage_items where source_key = 'wa_case:75000000-0000-4000-8000-000000000004'),
+  true, 'once it is no longer escalated, waiting on the customer leaves the queue');
 
 select * from finish();
 rollback;
