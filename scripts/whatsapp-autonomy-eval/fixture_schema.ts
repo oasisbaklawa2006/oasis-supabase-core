@@ -66,6 +66,10 @@ function parseInput(value: unknown, path: string) {
     message_type: typeof value.message_type === "string"
       ? value.message_type
       : "text",
+    sender_authorized_for: requireNullableString(
+      value.sender_authorized_for,
+      `${path}.sender_authorized_for`,
+    ),
     interpretation: isRecord(value.interpretation)
       ? value.interpretation
       : (() => {

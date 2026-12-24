@@ -14,6 +14,11 @@ export type SanitizedCaseInput = {
   provider_message_id: string;
   message_body: string;
   message_type?: string;
+  /**
+   * Master-catalog ref of the company this sender is currently authorized to
+   * order for. Omit it for a sender without a recorded authorization.
+   */
+  sender_authorized_for?: string | null;
   interpretation: Record<string, unknown>;
 };
 
