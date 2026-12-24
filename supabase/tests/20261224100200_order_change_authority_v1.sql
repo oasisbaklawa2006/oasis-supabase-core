@@ -1,7 +1,7 @@
 -- Contract for migration 20261224100200: staff can amend, cancel, substitute, prioritise and reassign an order,
 -- and only while nothing downstream depends on it.
 begin;
-select plan(37);
+select plan(41);
 create function pg_temp.id(n int) returns uuid language sql immutable as $$ select ('d2000000-0000-4000-8000-0000000000' || lpad(n::text, 2, '0'))::uuid $$;
 create function pg_temp.act_as(n int) returns void language sql as $$
   select set_config('request.jwt.claims', json_build_object('sub', pg_temp.id(n), 'role', 'authenticated')::text, true);
@@ -17,10 +17,10 @@ create function pg_temp.sub(o int, item int, prod int, q numeric, ok text, k tex
 grant execute on all functions in schema pg_temp to authenticated;
 
 set local session_replication_role = replica;
-insert into auth.users (id, email) select pg_temp.id(n), 'change-' || n || '@example.invalid' from generate_series(1, 4) n;
+insert into auth.users (id, email) select pg_temp.id(n), 'change-' || n || '@example.invalid' from generate_series(1, 5) n;
 insert into public.users (id, email, role, is_active) values (pg_temp.id(1), 'change-1@example.invalid', 'operations_manager', true),
   (pg_temp.id(2), 'change-2@example.invalid', 'SALES_EXECUTIVE', true), (pg_temp.id(3), 'change-3@example.invalid', 'PACKING_SUPERVISOR', true),
-  (pg_temp.id(4), 'change-4@example.invalid', 'b2b_buyer', true);
+  (pg_temp.id(4), 'change-4@example.invalid', 'b2b_buyer', true), (pg_temp.id(5), 'change-5@example.invalid', 'ADMIN', true);
 insert into public.companies (id, business_name, status, account_manager_id) values (pg_temp.id(50), 'Change Co', 'active', pg_temp.id(2)), (pg_temp.id(51), 'Not Mine Co', 'active', null);
 insert into public.products (id, sku, product_name, name, category, hsn_code, is_active, visible_in_catalog, is_catalogue_ready, moq_value, increment_value, base_price, price_b2b)
   select pg_temp.id(n), 'CHG-' || n, 'Change ' || n, 'Change ' || n, 'Bakery', '19059090', true, true, true, 1, 1, 100, 100 from generate_series(20, 22) n;
@@ -71,7 +71,16 @@ select is((select string_agg(product_id || ':' || quantity, ',') from public.ord
 
 set local role authenticated;
 select pg_temp.act_as(1);
-select is(pg_temp.cancel(70, 'b') ->> 'new_status', 'cancelled', 'operations cancel');
+select is(pg_temp.cancel(70, 'b') ->> 'pending_approval', 'true', 'the first person only asks for cancellation');
+reset role;
+select is((select status from public.orders where id = pg_temp.id(70)), 'submitted', 'asking changes nothing');
+set local role authenticated;
+select pg_temp.act_as(1);
+select throws_ok($$ select pg_temp.cancel(70, 'b2') $$, '42501', 'ORDER_CANCEL_SECOND_PERSON_REQUIRED', 'the requester cannot confirm');
+select is(public.get_order_amendment_facts_v1(pg_temp.id(70)) #>> '{cancellation_request,reason}', 'Customer asked', 'the request is shown');
+select pg_temp.act_as(5);
+select is(pg_temp.cancel(70, 'b5') ->> 'new_status', 'cancelled', 'an admin confirms');
+select pg_temp.act_as(1);
 select is((public.request_order_cancellation_v1(pg_temp.id(70), pg_temp.ver(70), 'submitted', 'Customer asked', 'evidence', 'CENTRAL', null, 'corr-b', 'cancel-key-b', auth.uid()) ->> 'already_applied')::boolean, true, 'a retry reports the first result');
 select throws_ok($$ select public.request_order_cancellation_v1(pg_temp.id(71), pg_temp.ver(71), 'submitted', 'Customer asked', 'evidence', 'CENTRAL', null, 'corr-b', 'cancel-key-b', auth.uid()) $$, '23505', 'ORDER_CHANGE_IDEMPOTENCY_CONFLICT', 'a key cannot cancel another order');
 select is(pg_temp.cancel(72, 'c') #>> '{blockers,0,code}', 'PAYMENT_RECORDED', 'a paid order is not cancelled');

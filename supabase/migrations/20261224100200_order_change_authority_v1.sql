@@ -5,7 +5,7 @@
 create table public.order_change_events (
   id uuid primary key default gen_random_uuid(),
   order_id uuid not null references public.orders (id) on delete restrict,
-  action text not null check (action in ('amend', 'cancel', 'substitute', 'priority', 'owner')),
+  action text not null check (action in ('amend', 'cancel_request', 'cancel', 'substitute', 'priority', 'owner')),
   before_state jsonb not null,
   after_state jsonb not null,
   reason text not null check (length(btrim(reason)) between 3 and 1000),
@@ -27,6 +27,18 @@ create table public.order_owner_assignments (
   assigned_by uuid not null,
   assigned_at timestamptz not null default now()
 );
+
+-- Cancelling takes two people: one asks, a different admin confirms.
+create table public.order_cancellation_requests (
+  order_id uuid primary key references public.orders (id) on delete cascade,
+  requested_by uuid not null references public.users (id) on delete restrict,
+  reason text not null,
+  order_status text,
+  commercial_version_id uuid,
+  requested_at timestamptz not null default now()
+);
+alter table public.order_cancellation_requests enable row level security;
+revoke all on public.order_cancellation_requests from public, anon, authenticated;
 
 alter table public.order_change_events enable row level security;
 alter table public.order_owner_assignments enable row level security;
@@ -127,6 +139,12 @@ begin
     'amendment_allowed', v_open and v_role in ('ADMIN', 'SUPER_ADMIN', 'OPERATIONS_MANAGER', 'FINANCE_HEAD', 'SALES_EXECUTIVE'),
     'substitution_allowed', v_open and v_role in ('ADMIN', 'SUPER_ADMIN', 'OPERATIONS_MANAGER', 'FINANCE_HEAD', 'SALES_EXECUTIVE'),
     'cancellation_allowed', v_open and v_role in ('ADMIN', 'SUPER_ADMIN', 'OPERATIONS_MANAGER'),
+    'cancellation_request', (select jsonb_build_object('requested_by', r.requested_by,
+        'requested_by_name', (select p.full_name from public.profiles p where p.id = r.requested_by),
+        'reason', r.reason, 'requested_at', r.requested_at)
+      from public.order_cancellation_requests r
+      where r.order_id = v_order.id and r.order_status is not distinct from v_order.status
+        and r.commercial_version_id is not distinct from v_version.id),
     'blockers', v_blockers);
 end $$;
 
@@ -192,19 +210,40 @@ begin
   return p_after || jsonb_build_object('ok', true, 'order_id', p_order_id, 'change_id', v_id, 'already_applied', false);
 end $$;
 
+-- The first call records the request and changes nothing. A different ADMIN or SUPER_ADMIN calling it cancels
+-- the order. A request lapses when the order's status or commercial version moves.
 create or replace function public.request_order_cancellation_v1(
   p_order_id uuid, p_commercial_version_id uuid, p_expected_order_status text, p_reason text, p_evidence_reference text,
   p_source_channel text, p_source_reference text, p_correlation_id text, p_idempotency_key text, p_actor_id uuid
 ) returns jsonb language plpgsql security definer set search_path to ''
 as $$
-declare v_gate jsonb; v_print text := md5(jsonb_build_array('cancel', p_order_id, p_commercial_version_id, btrim(p_reason))::text); v_old text;
+declare
+  v_gate jsonb; v_print text := md5(jsonb_build_array('cancel', p_order_id, p_commercial_version_id, btrim(p_reason))::text);
+  v_old text; v_request public.order_cancellation_requests%rowtype;
 begin
   v_gate := public.begin_order_change_v1('cancel', p_order_id, p_commercial_version_id, p_expected_order_status, p_reason,
     p_correlation_id, p_idempotency_key, p_actor_id, v_print, true);
   if v_gate is not null then return v_gate; end if;
   select status into v_old from public.orders where id = p_order_id;
+  select * into v_request from public.order_cancellation_requests r where r.order_id = p_order_id;
+  if not found or v_request.order_status is distinct from v_old
+     or v_request.commercial_version_id is distinct from p_commercial_version_id then
+    insert into public.order_cancellation_requests (order_id, requested_by, reason, order_status, commercial_version_id)
+    values (p_order_id, auth.uid(), btrim(p_reason), v_old, p_commercial_version_id)
+    on conflict (order_id) do update set requested_by = excluded.requested_by, reason = excluded.reason,
+      order_status = excluded.order_status, commercial_version_id = excluded.commercial_version_id, requested_at = now();
+    return public.finish_order_change_v1('cancel_request', p_order_id, jsonb_build_object('status', v_old),
+      jsonb_build_object('previous_status', v_old, 'new_status', v_old, 'pending_approval', true), p_reason, p_evidence_reference,
+      p_source_channel, p_source_reference, p_correlation_id, p_idempotency_key, v_print);
+  end if;
+  if v_request.requested_by = auth.uid()
+     or upper(coalesce(public.get_user_role(auth.uid()), '')) not in ('ADMIN', 'SUPER_ADMIN') then
+    raise exception 'ORDER_CANCEL_SECOND_PERSON_REQUIRED' using errcode = '42501';
+  end if;
   update public.orders set status = 'cancelled' where id = p_order_id;
-  return public.finish_order_change_v1('cancel', p_order_id, jsonb_build_object('status', v_old),
+  delete from public.order_cancellation_requests where order_id = p_order_id;
+  return public.finish_order_change_v1('cancel', p_order_id, jsonb_build_object('status', v_old, 'requested_by', v_request.requested_by,
+      'request_reason', v_request.reason),
     jsonb_build_object('previous_status', v_old, 'new_status', 'cancelled'), p_reason, p_evidence_reference,
     p_source_channel, p_source_reference, p_correlation_id, p_idempotency_key, v_print);
 end $$;
