@@ -22,6 +22,7 @@ done
 
 expected=(
   catalogue-ai-copy
+  product-photo-ai
   ai-order-parse
   test-integration
   whatsapp-content-interpret
@@ -74,7 +75,7 @@ for fn in ai-order-parse test-integration whatsapp-content-interpret whatsapp-pa
   [[ -f "supabase/functions/${fn}/index.ts" ]] \
     || { echo "EDGE REGISTRY CONFIG VIOLATION: ${fn} source missing" >&2; exit 1; }
 done
-for candidate in admin-provision-user whatsapp-packet-ai-consumer whatsapp-operator-reply-consumer retail-checkout razorpay-webhook payment-provider-create-session; do
+for candidate in admin-provision-user product-photo-ai whatsapp-packet-ai-consumer whatsapp-operator-reply-consumer retail-checkout razorpay-webhook payment-provider-create-session; do
   if grep -Eq "^${candidate}," "$registry"; then
     echo "EDGE REGISTRY CONFIG VIOLATION: ${candidate} must not appear in the live-inventory registry until governed deployment and runtime certification" >&2; exit 1
   fi

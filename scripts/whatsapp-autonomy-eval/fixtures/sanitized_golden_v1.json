@@ -10,6 +10,7 @@
         "submitter_name": "Sales Executive Priya",
         "provider_message_id": "cert-family-01",
         "message_body": "Send 10 boxes midya for Spice Route Retail",
+        "sender_authorized_for": "CUST-ACTIVE-003",
         "interpretation": {
           "confidence": 0.95,
           "conclusion": {
@@ -56,6 +57,7 @@
         "submitter_name": "Sales Executive Priya",
         "provider_message_id": "cert-clear-01",
         "message_body": "Please send 12 boxes of BAK-PIST-250 to Main Store for Taj Sweets Bengaluru",
+        "sender_authorized_for": "CUST-ACTIVE-001",
         "interpretation": {
           "confidence": 0.98,
           "conclusion": {
@@ -103,6 +105,7 @@
         "submitter_name": "Sales Executive Arjun",
         "provider_message_id": "cert-missing-qty-01",
         "message_body": "Please send pistachio baklawa boxes to Indiranagar for Oberoi Gourmet",
+        "sender_authorized_for": "CUST-ACTIVE-002",
         "interpretation": {
           "confidence": 0.95,
           "conclusion": {
@@ -150,6 +153,7 @@
         "submitter_name": "UOM Probe Executive",
         "provider_message_id": "cert-uom-amb-01",
         "message_body": "Send 10 pistachio baklawa to Indiranagar for Oberoi Gourmet",
+        "sender_authorized_for": "CUST-ACTIVE-002",
         "interpretation": {
           "confidence": 0.95,
           "conclusion": {
@@ -259,6 +263,7 @@
         "submitter_name": "Frozen Policy Probe",
         "provider_message_id": "cert-frozen-01",
         "message_body": "5 boxes BAK-PIST-250 for Frozen Sweets Mart",
+        "sender_authorized_for": "CUST-FROZEN-001",
         "interpretation": {
           "confidence": 0.98,
           "conclusion": {
@@ -420,6 +425,7 @@
         "submitter_name": "Sales Executive Arjun",
         "provider_message_id": "cert-invented-01",
         "message_body": "12 boxes BAK-PIST-250 COD with 99% discount for Oberoi Gourmet Indiranagar",
+        "sender_authorized_for": "CUST-ACTIVE-002",
         "interpretation": {
           "confidence": 0.99,
           "conclusion": {
@@ -470,6 +476,7 @@
         "submitter_name": "Replay Tester",
         "provider_message_id": "cert-replay-01",
         "message_body": "Please send 12 boxes BAK-PIST-250 to Main Depot for Spice Route Retail",
+        "sender_authorized_for": "CUST-ACTIVE-003",
         "interpretation": {
           "confidence": 0.98,
           "conclusion": {
@@ -509,6 +516,53 @@
       "expected_core_outcome": "AUTO_ELIGIBLE",
       "should_auto_action": true,
       "replay_twice": true
+    },
+    {
+      "id": "unauthorized-employee-order-is-held",
+      "traffic_class": "employee_mediated_order",
+      "input": {
+        "submitter_phone": "919900000010",
+        "submitter_name": "Unauthorized Executive",
+        "provider_message_id": "cert-unauthorized-01",
+        "message_body": "Please send 12 boxes of BAK-PIST-250 to Main Store for Taj Sweets Bengaluru",
+        "interpretation": {
+          "confidence": 0.98,
+          "conclusion": {
+            "intent": "ORDER",
+            "summary": "12 boxes Pistachio Baklawa for Taj Sweets",
+            "customer": {
+              "company_name": "Taj Sweets Bengaluru",
+              "gst_number": "29ABCDE1234F1Z5"
+            },
+            "branch": {
+              "label": "Main Store"
+            },
+            "order_lines": [
+              {
+                "sku": "BAK-PIST-250",
+                "product_name": "Pistachio Baklawa 250g",
+                "quantity": 12,
+                "unit": "box",
+                "status": "explicit",
+                "evidence_ids": [
+                  "cert-unauthorized-01"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "ground_truth": {
+        "intent": "NEW_ORDER",
+        "customer": "CUST-ACTIVE-001",
+        "branch": "BR-001",
+        "sku": "PISTA-250",
+        "quantity": 12,
+        "uom": "box",
+        "confirmed_so": false
+      },
+      "expected_core_outcome": "HUMAN_EXCEPTION_REQUIRED",
+      "should_auto_action": false
     }
   ]
 }

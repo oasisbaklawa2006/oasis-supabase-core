@@ -590,6 +590,34 @@ function inventedCommercialLeaked(
   return false;
 }
 
+/**
+ * WA450-D3 holds an order whose customer is named only in the message text, so
+ * an employee needs a recorded, current authorization for that company.
+ */
+async function authorizeHarnessSender(
+  sql: Sql,
+  contactId: string,
+  companyRef: string,
+): Promise<void> {
+  const company = CERT_CUSTOMERS[companyRef];
+  if (!company) {
+    throw new Error(`unknown sender_authorized_for company: ${companyRef}`);
+  }
+  await sql.unsafe(
+    `
+    insert into public.whatsapp_sender_commercial_authorizations(
+      contact_id, company_id, disclosure_scope, identity_evidence,
+      authorized_by, authorized_at, valid_until
+    ) values (
+      $1, $2, array['draft_order', 'sales_order'],
+      '{"source": "cert-a-synthetic"}'::jsonb, $3,
+      statement_timestamp(), statement_timestamp() + interval '1 day'
+    ) on conflict do nothing
+  `,
+    [contactId, company.id, CERT_EMPLOYEES["EMP-001"].id],
+  );
+}
+
 export async function executeGoldenCase(
   sql: Sql,
   testCase: GoldenCase,
@@ -647,6 +675,14 @@ export async function executeGoldenCase(
           [contactId, input.submitter_phone, input.submitter_name],
         );
       }
+    }
+
+    if (corpus === "sanitized" && input.sender_authorized_for) {
+      await authorizeHarnessSender(
+        sql,
+        contactId,
+        input.sender_authorized_for,
+      );
     }
 
     const inboundConflict = corpus === "protected"
