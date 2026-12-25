@@ -4,7 +4,8 @@
 -- life, storage, piece and gross weight and MOQ, and created no B2B price or MOQ rule. This adds one trigger that
 -- runs in the approval transaction, for new products from drafts marked category1_import only.
 --
--- Price and MOQ are NOT published: they become ordinary pending drafts that a reviewer approves as before.
+-- Price and MOQ are NOT published: they become ordinary pending drafts that a reviewer approves as before. MOQ is
+-- not copied to the product row either, because buyer lookups fall back to those columns.
 -- This migration changes no product, price, MOQ or draft.
 
 insert into public.sku_code_rules (code_type, code, label, sort_order) values
@@ -67,10 +68,7 @@ begin
     shelf_life_days = coalesce((nullif(btrim(p #>> '{compliance,shelf_life_days}'), ''))::numeric::integer, t.shelf_life_days),
     storage_instructions = coalesce(nullif(btrim(p #>> '{compliance,storage_instructions}'), ''), t.storage_instructions),
     weight_per_pc_grams = coalesce((nullif(btrim(p #>> '{uom,approx_piece_weight_g}'), ''))::numeric, t.weight_per_pc_grams),
-    gross_weight_grams = coalesce((nullif(btrim(p #>> '{packing,gross_weight_g}'), ''))::numeric::integer, t.gross_weight_grams),
-    moq_value = coalesce(v_moq, t.moq_value),
-    moq_uom = coalesce(v_moq_uom, t.moq_uom),
-    increment_value = coalesce(v_step, t.increment_value)
+    gross_weight_grams = coalesce((nullif(btrim(p #>> '{packing,gross_weight_g}'), ''))::numeric::integer, t.gross_weight_grams)
   where t.id = new.target_record_id;
 
   v_uom := coalesce(nullif(btrim(p #>> '{uom,b2b_uom}'), ''), nullif(btrim(p #>> '{uom,primary_uom}'), ''));

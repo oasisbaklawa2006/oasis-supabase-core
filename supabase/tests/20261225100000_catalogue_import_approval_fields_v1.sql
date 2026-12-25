@@ -25,7 +25,7 @@ update public.catalogue_product_drafts set status = 'approved', target_record_id
 select is((select sku from public.products where id = 'b1000000-0000-4000-8000-000000000001'), 'OAS-CH-CKY-ASS-BULK-0001', 'imported product gets a structured SKU');
 select is((select shelf_life_days || '|' || storage_instructions from public.products where id = 'b1000000-0000-4000-8000-000000000001'), '120|Keep cool', 'shelf life and storage kept');
 select is((select weight_per_pc_grams || '|' || gross_weight_grams from public.products where id = 'b1000000-0000-4000-8000-000000000001'), '12|1100', 'weights kept');
-select is((select moq_value || '|' || moq_uom from public.products where id = 'b1000000-0000-4000-8000-000000000001'), '3|kg', 'MOQ kept');
+select ok((select moq_value is distinct from 3 from public.products where id = 'b1000000-0000-4000-8000-000000000001'), 'unapproved MOQ is not applied to the product');
 select is((select count(*)::int from public.catalogue_pricing_drafts where payload ->> 'product_id' = 'b1000000-0000-4000-8000-000000000001' and status = 'pending_approval'), 1, 'B2B price waits for approval');
 select is((select count(*)::int from public.catalogue_moq_drafts where payload ->> 'product_id' = 'b1000000-0000-4000-8000-000000000001' and status = 'pending_approval'), 1, 'B2B MOQ waits for approval');
 select is((select count(*)::int from public.product_pricing_rules where product_id = 'b1000000-0000-4000-8000-000000000001'), 0, 'no price is published');
