@@ -1,4 +1,4 @@
--- Contract test for supabase/migrations/20261224300000_product_photo_ai_budget_v1.sql
+-- Contract test for supabase/migrations/20261231000000_product_photo_ai_budget_v1.sql
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
