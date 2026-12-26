@@ -648,4 +648,11 @@ begin
 end;
 $function$;
 
+-- Grants as they already are: the matching functions stay server-only, the two searches stay for signed-in staff.
+revoke all on function public.whatsapp_contact_is_verified_staff(uuid) from public, anon, authenticated;
+revoke all on function public.whatsapp_sender_identity_anchor_company_ids(uuid) from public, anon, authenticated;
+revoke all on function public.whatsapp_resolve_governed_customer(uuid, jsonb) from public, anon, authenticated;
+revoke all on function public.whatsapp_search_b2b_companies(text, integer) from public, anon;
+revoke all on function public.whatsapp_search_case_parties(text, text, integer) from public, anon;
+
 commit;
