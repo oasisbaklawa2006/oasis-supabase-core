@@ -3,6 +3,9 @@
 -- A help request marks the case ESCALATED, and an escalated case must have an owner. Most cases have none, so the
 -- request failed with a database error. The person asked for help now becomes the owner, or the person asking when
 -- nobody was named. An owner who is already there is kept.
+--
+-- Marking the request as solved left the case ESCALATED for ever, so triage kept showing it as urgent. It now goes
+-- back to its owner when the last open request is solved.
 
 begin;
 
@@ -61,5 +64,43 @@ $function$;
 
 revoke all on function public.whatsapp_escalate_case(uuid, integer, text, text, timestamp with time zone, uuid, uuid, text) from public, anon;
 grant execute on function public.whatsapp_escalate_case(uuid, integer, text, text, timestamp with time zone, uuid, uuid, text) to authenticated, service_role;
+
+create or replace function public.whatsapp_resolve_case_escalation(p_escalation_id uuid, p_resolution text, p_idempotency_key text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'auth'
+AS $function$
+declare
+  v_actor uuid:=auth.uid();
+  v_item public.whatsapp_case_escalations%rowtype;
+  v_resolution text:=btrim(coalesce(p_resolution,''));
+  v_key text:=btrim(coalesce(p_idempotency_key,''));
+begin
+  if v_actor is null or not public.has_whatsapp_permission('wa.intake.assign') then raise exception 'WhatsApp assignment permission required' using errcode='42501'; end if;
+  if length(v_resolution)<5 or length(v_resolution)>1000 then raise exception 'escalation resolution required'; end if;
+  if v_key='' or length(v_key)>160 then raise exception 'idempotency key required'; end if;
+  select * into v_item from public.whatsapp_case_escalations where id=p_escalation_id for update;
+  if not found then raise exception 'case escalation not found'; end if;
+  if exists(select 1 from public.whatsapp_case_events where case_id=v_item.case_id and correlation_key='escalation-resolve:'||v_key) then
+    return jsonb_build_object('case_id',v_item.case_id,'escalation_id',v_item.id,'idempotent_replay',true);
+  end if;
+  if v_item.resolved_at is null then
+    update public.whatsapp_case_escalations set resolved_by=v_actor,resolved_at=statement_timestamp(),resolution=v_resolution where id=v_item.id returning * into v_item;
+    -- The case goes back to its owner once nobody is waiting for help any more.
+    update public.whatsapp_communication_cases c
+    set accountability_status='ASSIGNED',next_action='Help was given: '||v_resolution,updated_at=statement_timestamp()
+    where c.id=v_item.case_id and c.accountability_status='ESCALATED'
+      and not exists(select 1 from public.whatsapp_case_escalations e where e.case_id=c.id and e.resolved_at is null);
+  end if;
+  insert into public.whatsapp_case_events(case_id,event_type,actor_id,actor_type,correlation_key,resulting_state,metadata)
+  values(v_item.case_id,'CASE_ESCALATION_RESOLVED',v_actor,'OPERATOR','escalation-resolve:'||v_key,
+    jsonb_build_object('escalation_id',v_item.id,'resolved',true),jsonb_build_object('resolution',v_resolution));
+  return jsonb_build_object('case_id',v_item.case_id,'escalation_id',v_item.id,'idempotent_replay',false);
+end;
+$function$;
+
+revoke all on function public.whatsapp_resolve_case_escalation(uuid, text, text) from public, anon;
+grant execute on function public.whatsapp_resolve_case_escalation(uuid, text, text) to authenticated, service_role;
 
 commit;

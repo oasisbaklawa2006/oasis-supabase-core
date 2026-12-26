@@ -1,6 +1,6 @@
 begin;
 -- SQL contract for migrations 20261226150000 (new draft after a rejection) and 20261226160000 (help request owner)
-select plan(10);
+select plan(12);
 select set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, true);
 
 insert into auth.users (id, email) values ('c9150000-0000-4000-8000-000000000001', 'redraft-admin@example.test');
@@ -61,6 +61,14 @@ select lives_ok($$select public.whatsapp_escalate_case('c9150000-0000-4000-8000-
 select is((select accountable_team || ' ' || accountable_owner_id::text
     from public.whatsapp_communication_cases where id = 'c9150000-0000-4000-8000-000000000031'),
   'FINANCE c9150000-0000-4000-8000-000000000001', 'an existing owner and team are kept');
+select public.whatsapp_resolve_case_escalation(id, 'First one answered', 'k-solve-1') from public.whatsapp_case_escalations
+  where case_id = 'c9150000-0000-4000-8000-000000000031' and escalation_level = 2;
+select is((select accountability_status from public.whatsapp_communication_cases where id = 'c9150000-0000-4000-8000-000000000031'),
+  'ESCALATED', 'one request solved, one still open');
+select public.whatsapp_resolve_case_escalation(id, 'Second one answered', 'k-solve-2') from public.whatsapp_case_escalations
+  where case_id = 'c9150000-0000-4000-8000-000000000031' and escalation_level = 3;
+select is((select accountability_status || ' ' || accountable_team from public.whatsapp_communication_cases where id = 'c9150000-0000-4000-8000-000000000031'),
+  'ASSIGNED FINANCE', 'all solved: the case is its owner''s again');
 select ok(not has_function_privilege('anon', 'public.whatsapp_escalate_case(uuid,integer,text,text,timestamptz,uuid,uuid,text)', 'execute'),
   'visitors cannot ask for help on a case');
 select ok(not has_function_privilege('anon', 'public.link_whatsapp_potential_order_draft(uuid,uuid)', 'execute'),
