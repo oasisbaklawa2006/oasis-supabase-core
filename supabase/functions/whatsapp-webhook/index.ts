@@ -24,6 +24,11 @@ import {
   payloadContainsInboundMessages,
 } from "./inboundPayloadUtils.ts";
 import { bufferSenderKey } from "../_shared/whatsappBufferReconcilerPure.ts";
+import {
+  downloadGovernedWhatsAppMedia,
+  mediaReferenceFromCloudMessage,
+  needsGovernedMediaFetch,
+} from "../_shared/whatsappGovernedMediaFetch.ts";
 
 /** Service-role client from `createClient` — schema-generic, matches runtime usage in this edge function. */
 type SupabaseAdminClient = SupabaseClient;
@@ -670,8 +675,8 @@ function extractPayloadFields(payload: any) {
       senderPhone: msg?.from || contact?.wa_id || "",
       messageBody: msg?.text?.body || msg?.caption || "",
       messageType: msg?.type || "text",
-      mediaUrl: msg?.image?.url || msg?.image?.link || msg?.document?.url || msg?.document?.link || msg?.video?.url || null,
-      mediaMime: msg?.image?.mime_type || msg?.document?.mime_type || "image/jpeg",
+      mediaUrl: mediaReferenceFromCloudMessage(msg).url,
+      mediaMime: mediaReferenceFromCloudMessage(msg).mime,
       mediaCount: [msg?.image, msg?.document, msg?.video, msg?.audio].filter(Boolean).length,
       messageId: msg?.id || null,
       profileName: contact?.profile?.name || null,
@@ -1391,12 +1396,15 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
         }
         const apiKey = Deno.env.get("CLICK2API_API_KEY");
         const accessToken = Deno.env.get("CLICK2API_ACCESS_TOKEN");
-        const mediaRes = await fetch(mediaUrl, {
-          headers: {
-            ...(apiKey ? { "apikey": apiKey } : {}),
-            ...(accessToken ? { "Authorization": `Bearer ${accessToken}` } : {}),
-          },
-        });
+        // Meta-hosted media and id-only references go through Click2API by media id.
+        const mediaRes = needsGovernedMediaFetch(mediaUrl)
+          ? new Response((await downloadGovernedWhatsAppMedia(mediaUrl, 16 * 1024 * 1024)).bytes.slice().buffer)
+          : await fetch(mediaUrl, {
+            headers: {
+              ...(apiKey ? { "apikey": apiKey } : {}),
+              ...(accessToken ? { "Authorization": `Bearer ${accessToken}` } : {}),
+            },
+          });
         if (mediaRes.ok) {
           const blob = await mediaRes.arrayBuffer();
           const ext = mediaMime.includes("pdf") ? "pdf" : mediaMime.includes("png") ? "png" : "jpg";
