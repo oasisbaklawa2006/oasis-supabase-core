@@ -190,6 +190,11 @@ require_control(env['GENIE_QA_RECOVERY_REFERENCE'] == '$' + '{{ inputs.recovery_
                 env['GENIE_QA_VERIFIED_STATE_SHA256'] == '$' + '{{ inputs.verified_state_sha256 }}',
                 'reviewed recovery evidence bindings missing')
 
+flag = 'GENIE_QA_PRESERVATION_ALLOW_ADDED_COLUMNS'
+require_control(preserve.dig('env', flag) == 'true' && !env.key?(flag) &&
+                steps.reject { |s| s.equal?(preserve) }.none? { |s| s.to_s.include?(flag) },
+                'added-column projection must be limited to the post-apply comparison')
+
 # Reject unapproved schema-write steps; only the specified dry-run/apply/forward-apply can invoke db push.
 push_steps = steps.select { |step| step.is_a?(Hash) && step['run'].is_a?(String) &&
                            step['run'].include?('supabase db push') }
