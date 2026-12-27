@@ -49,7 +49,7 @@ env:
   SOURCE_DEPLOY_RUN_ID: "39173974661"
   # Candidate closure is independently computed in PR #441; do not confuse
   # this with REVIEWED_SOURCE_CLOSURE_SHA256 for historical v19/v20 certification.
-  CANDIDATE_WORKER_CLOSURE_SHA256: 99fdbd37b595d32bb82405db848b2ad2c4b779bc163987659af200129478c332
+  CANDIDATE_WORKER_CLOSURE_SHA256: 74671666a1d342cd507fec136d48ba7a511991a92b4766acac39653b27d8b75d
 
 jobs:
   preflight:

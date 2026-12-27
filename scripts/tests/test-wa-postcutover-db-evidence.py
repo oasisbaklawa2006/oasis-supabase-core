@@ -127,9 +127,9 @@ class EvidenceTest(unittest.TestCase):
 
     def test_pins_and_candidate_closures(self):
         for fn, historical_version, version, expected in (
-            ("whatsapp-content-interpret", 29, 37, "da1bfce6ad1807d12acc0f8693e7a07e5ad8bdc381a6bed688ea9a07a826e3a6"),
-            ("whatsapp-packet-ai-worker", 31, 39, "99fdbd37b595d32bb82405db848b2ad2c4b779bc163987659af200129478c332"),
-            ("whatsapp-packet-ai-consumer", None, 24, "691afbfdefc60bbddbca7a00f9f51ab4c604843506f63772ed9cc8b86040f419"),
+            ("whatsapp-content-interpret", 29, 37, "8ec69e3615402a0fb2d37e435c91c701b33e16cae61a430e3c12b9a7d3ff8a6d"),
+            ("whatsapp-packet-ai-worker", 31, 39, "74671666a1d342cd507fec136d48ba7a511991a92b4766acac39653b27d8b75d"),
+            ("whatsapp-packet-ai-consumer", None, 24, "4bc86d8f52c9f9977d751f8f790be312152c59b74a74d221b36f8134da2de25a"),
         ):
             with self.subTest(function=fn):
                 pin = ROOT / f"scripts/lib/{fn}-v{version}-rollback-completion.json"

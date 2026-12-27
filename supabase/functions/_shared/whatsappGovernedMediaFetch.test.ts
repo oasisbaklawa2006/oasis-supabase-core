@@ -241,3 +241,27 @@ Deno.test("providerHeadersForMediaHost scopes credentials by host", async () => 
     return Promise.resolve();
   });
 });
+
+Deno.test("an oversized media-id lookup answer is refused", async () => {
+  const { downloadGovernedWhatsAppMedia } = await import(
+    "./whatsappGovernedMediaFetch.ts"
+  );
+  const original = globalThis.fetch;
+  globalThis.fetch = (() =>
+    Promise.resolve(
+      new Response(JSON.stringify({ url: "x".repeat(70 * 1024) }), {
+        headers: { "content-type": "application/json" },
+      }),
+    )) as typeof fetch;
+  try {
+    let code = "";
+    try {
+      await downloadGovernedWhatsAppMedia("https://crm.click2api.in/api/v1/123", 1024);
+    } catch (error) {
+      code = (error as Error).message;
+    }
+    if (code !== "MEDIA_TOO_LARGE") throw new Error(`expected MEDIA_TOO_LARGE, got ${code}`);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

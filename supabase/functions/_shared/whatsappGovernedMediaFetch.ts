@@ -144,6 +144,8 @@ const click2ApiMediaBase = (): string =>
     .replace(/\/+$/, "");
 
 const MEDIA_ID = /^\d{1,40}$/;
+// A media-id lookup answer is a few hundred bytes of JSON.
+const MAX_LOOKUP_BYTES = 64 * 1024;
 
 const click2ApiMediaUrlForId = (mediaId: string): string =>
   `${click2ApiMediaBase()}/${mediaId}`;
@@ -156,16 +158,6 @@ export const resolveWhatsAppMediaRequestUrl = (url: URL): URL => {
     !Deno.env.get("CLICK2API_ACCESS_TOKEN")
   ) return url;
   return parseGovernedWhatsAppMediaUrl(click2ApiMediaUrlForId(mediaId));
-};
-
-/** True when a webhook media URL must be fetched through the governed downloader. */
-export const needsGovernedMediaFetch = (mediaUrl: string): boolean => {
-  if (mediaUrl.startsWith(`${click2ApiMediaBase()}/`)) return true;
-  try {
-    return isMetaMediaHost(new URL(mediaUrl).hostname);
-  } catch {
-    return false;
-  }
 };
 
 /**
@@ -258,9 +250,13 @@ export const downloadGovernedWhatsAppMedia = async (
     isClick2ApiMediaHost(requestUrl.hostname) &&
     mediaResponse.headers.get("content-type")?.startsWith("application/json")
   ) {
-    const body = await mediaResponse.json().catch(() => null) as
-      | { url?: unknown }
-      | null;
+    const raw = await readBoundedResponseBody(mediaResponse, MAX_LOOKUP_BYTES);
+    let body: { url?: unknown } | null = null;
+    try {
+      body = JSON.parse(new TextDecoder().decode(raw));
+    } catch {
+      body = null;
+    }
     const link = typeof body?.url === "string" ? body.url : "";
     const linkUrl = link ? parseGovernedWhatsAppMediaUrl(link) : null;
     if (!linkUrl || !isClick2ApiMediaHost(linkUrl.hostname)) {
