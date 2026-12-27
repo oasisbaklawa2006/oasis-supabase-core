@@ -11,6 +11,7 @@ export async function downloadGovernedWhatsAppMedia(mediaUrl: string, maxBytes: 
   if (Deno.env.get("WEBHOOK_MOCK_ALLOW_LOOPBACK_MEDIA") !== "1" || url.hostname !== "127.0.0.1") {
     return await governedDownload(mediaUrl, maxBytes);
   }
-  const response = await fetch(url);
+  // Only the harness's loopback fixture: nothing but the port is taken from the payload.
+  const response = await fetch(`http://127.0.0.1:${Number(url.port)}/fixture.png`);
   return { bytes: new Uint8Array(await response.arrayBuffer()), mime: "image/png" };
 }
