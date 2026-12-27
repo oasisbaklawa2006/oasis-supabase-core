@@ -27,7 +27,6 @@ import { bufferSenderKey } from "../_shared/whatsappBufferReconcilerPure.ts";
 import {
   downloadGovernedWhatsAppMedia,
   mediaReferenceFromCloudMessage,
-  needsGovernedMediaFetch,
 } from "../_shared/whatsappGovernedMediaFetch.ts";
 
 /** Service-role client from `createClient` — schema-generic, matches runtime usage in this edge function. */
@@ -1394,17 +1393,11 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
           mediaProcessingDetail = { mime_type: mediaMime };
           throw new Error(`unsupported media type: ${mediaMime}`);
         }
-        const apiKey = Deno.env.get("CLICK2API_API_KEY");
-        const accessToken = Deno.env.get("CLICK2API_ACCESS_TOKEN");
-        // Meta-hosted media and id-only references go through Click2API by media id.
-        const mediaRes = needsGovernedMediaFetch(mediaUrl)
-          ? new Response((await downloadGovernedWhatsAppMedia(mediaUrl, 16 * 1024 * 1024)).bytes.slice().buffer)
-          : await fetch(mediaUrl, {
-            headers: {
-              ...(apiKey ? { "apikey": apiKey } : {}),
-              ...(accessToken ? { "Authorization": `Bearer ${accessToken}` } : {}),
-            },
-          });
+        // Every inbound media URL goes through the governed downloader: it refuses
+        // unlisted hosts and sends provider credentials only to the provider's own.
+        const mediaRes = new Response(
+          (await downloadGovernedWhatsAppMedia(mediaUrl, 16 * 1024 * 1024)).bytes.slice().buffer,
+        );
         if (mediaRes.ok) {
           const blob = await mediaRes.arrayBuffer();
           const ext = mediaMime.includes("pdf") ? "pdf" : mediaMime.includes("png") ? "png" : "jpg";
