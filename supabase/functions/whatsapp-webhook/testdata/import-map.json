@@ -1,6 +1,7 @@
 {
   "imports": {
     "https://deno.land/std@0.168.0/http/server.ts": "./serve-stub.ts",
-    "npm:@supabase/supabase-js@2.95.0": "./supabase-mock.ts"
+    "npm:@supabase/supabase-js@2.95.0": "./supabase-mock.ts",
+    "../../_shared/whatsappGovernedMediaFetch.ts": "./governed-media-stub.ts"
   }
 }

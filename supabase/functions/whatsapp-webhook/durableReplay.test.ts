@@ -19,6 +19,8 @@ const LEDGER = "00000000-0000-4000-8000-0000000000a1";
 const SENDER = "000000000000";
 const CUSTOMER = {
   WEBHOOK_MOCK_RESOLVED_COMPANY_ID: COMPANY,
+  // The media fixture server is plain-http loopback, which the governed downloader refuses.
+  WEBHOOK_MOCK_ALLOW_LOOPBACK_MEDIA: "1",
 };
 
 function text(id: string, body: string): MetaMessage {
@@ -200,5 +202,19 @@ Deno.test("batch with a failing second message resumes only unfinished work and 
     expectStat(stats, "client_interactions_inserts", 2, "each message has exactly one interaction");
     expectStat(stats, "whatsapp_buffer_inserts", 2, "each message buffered once");
     expectStat(stats, "whatsapp_messages_inserts", 2, "each message durable once");
+  });
+});
+
+Deno.test("inbound media outside the governed downloader's allow list is never requested", async () => {
+  await withMediaServer(async ({ url, hits }) => {
+    await withWebhook({ WEBHOOK_MOCK_RESOLVED_COMPANY_ID: COMPANY }, async ({ post, statsPath }) => {
+      const payload = buildMetaPayload([{
+        ...text("wamid.FAKE_UNGOVERNED_1", "need 10 boxes"),
+        extra: { type: "image", image: { link: url, mime_type: "image/png" } },
+      }], []);
+      await post(payload);
+      if (hits() !== 0) throw new Error(`ungoverned media URL was requested ${hits()} time(s)`);
+      expectStat(readStats(statsPath), "storage_objects_created", 0, "nothing stored");
+    });
   });
 });
