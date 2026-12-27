@@ -135,6 +135,66 @@ export const providerHeadersForMediaHost = (
 };
 
 /**
+ * Click2API's "Download Media From ID" base. The provider does not issue Meta
+ * tokens, so Meta-hosted media has to be fetched by media id through them.
+ */
+const click2ApiMediaBase = (): string =>
+  (Deno.env.get("CLICK2API_MEDIA_BASE_URL") ?? "https://crm.click2api.in/api/v1")
+    .trim()
+    .replace(/\/+$/, "");
+
+const MEDIA_ID = /^\d{1,40}$/;
+
+const click2ApiMediaUrlForId = (mediaId: string): string =>
+  `${click2ApiMediaBase()}/${mediaId}`;
+
+/** Rewrites a Meta media URL that carries a media id to the Click2API endpoint. */
+export const resolveWhatsAppMediaRequestUrl = (url: URL): URL => {
+  const mediaId = url.searchParams.get("mid") ?? "";
+  if (
+    !isMetaMediaHost(url.hostname) || !MEDIA_ID.test(mediaId) ||
+    !Deno.env.get("CLICK2API_ACCESS_TOKEN")
+  ) return url;
+  return parseGovernedWhatsAppMediaUrl(click2ApiMediaUrlForId(mediaId));
+};
+
+/** True when a webhook media URL must be fetched through the governed downloader. */
+export const needsGovernedMediaFetch = (mediaUrl: string): boolean => {
+  if (mediaUrl.startsWith(`${click2ApiMediaBase()}/`)) return true;
+  try {
+    return isMetaMediaHost(new URL(mediaUrl).hostname);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Media reference for a Cloud-API shaped message. Payloads may carry only a media
+ * id, which is turned into the Click2API download URL for that id.
+ */
+export const mediaReferenceFromCloudMessage = (
+  message: unknown,
+): { url: string | null; mime: string } => {
+  const record = (message ?? {}) as Record<string, unknown>;
+  for (const kind of ["image", "document", "video", "audio"]) {
+    const media = record[kind] as Record<string, unknown> | undefined;
+    if (!media) continue;
+    const link = [media.url, media.link].find(
+      (value): value is string => typeof value === "string" && value !== "",
+    );
+    const mediaId = typeof media.id === "string" ? media.id : "";
+    const mime = typeof media.mime_type === "string"
+      ? media.mime_type
+      : "image/jpeg";
+    const byId = MEDIA_ID.test(mediaId)
+      ? click2ApiMediaUrlForId(mediaId)
+      : null;
+    return { url: link ?? byId, mime };
+  }
+  return { url: null, mime: "image/jpeg" };
+};
+
+/**
  * Internal fetch helper. Caller must pass a URL already validated by
  * parseGovernedWhatsAppMediaUrl (HTTPS, allowlisted host, no credentials).
  */
@@ -171,19 +231,42 @@ export const downloadGovernedWhatsAppMedia = async (
   maxBytes: number,
   timeoutMs: number = DEFAULT_MEDIA_FETCH_TIMEOUT_MS,
 ): Promise<GovernedMediaPayload> => {
-  const parsed = parseGovernedWhatsAppMediaUrl(mediaUrl);
-  const providerHeaders = providerHeadersForMediaHost(parsed.hostname);
-
-  const mediaResponse = await fetchValidatedHttpsResponse(
-    parsed,
-    providerHeaders,
-    Math.max(1, Math.min(timeoutMs, DEFAULT_MEDIA_FETCH_TIMEOUT_MS)),
+  const budgetMs = Math.max(
+    1,
+    Math.min(timeoutMs, DEFAULT_MEDIA_FETCH_TIMEOUT_MS),
   );
-  if (mediaResponse.status >= 300 && mediaResponse.status < 400) {
-    throw new Error("MEDIA_REDIRECT_NOT_ALLOWED");
-  }
-  if (!mediaResponse.ok) {
-    throw new Error(`MEDIA_DOWNLOAD_${mediaResponse.status}`);
+  const fetchOk = async (url: URL): Promise<Response> => {
+    const response = await fetchValidatedHttpsResponse(
+      url,
+      providerHeadersForMediaHost(url.hostname),
+      budgetMs,
+    );
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error("MEDIA_REDIRECT_NOT_ALLOWED");
+    }
+    if (!response.ok) throw new Error(`MEDIA_DOWNLOAD_${response.status}`);
+    return response;
+  };
+
+  const requestUrl = resolveWhatsAppMediaRequestUrl(
+    parseGovernedWhatsAppMediaUrl(mediaUrl),
+  );
+  let mediaResponse = await fetchOk(requestUrl);
+  // A media-id lookup may answer with a link instead of the file. Only a
+  // Click2API link is followed; anything else is reported, never guessed.
+  if (
+    isClick2ApiMediaHost(requestUrl.hostname) &&
+    mediaResponse.headers.get("content-type")?.startsWith("application/json")
+  ) {
+    const body = await mediaResponse.json().catch(() => null) as
+      | { url?: unknown }
+      | null;
+    const link = typeof body?.url === "string" ? body.url : "";
+    const linkUrl = link ? parseGovernedWhatsAppMediaUrl(link) : null;
+    if (!linkUrl || !isClick2ApiMediaHost(linkUrl.hostname)) {
+      throw new Error("MEDIA_ID_LINK_UNSUPPORTED");
+    }
+    mediaResponse = await fetchOk(linkUrl);
   }
 
   const declaredLength = Number(mediaResponse.headers.get("content-length"));

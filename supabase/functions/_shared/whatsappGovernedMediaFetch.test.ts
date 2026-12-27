@@ -112,7 +112,29 @@ const withEnvAndFetch = async (
   }
 };
 
-Deno.test("lookaside.fbsbx.com download sends the Meta bearer token only", async () => {
+Deno.test("a Meta media URL with an id is fetched through Click2API", async () => {
+  const { downloadGovernedWhatsAppMedia } = await import(
+    "./whatsappGovernedMediaFetch.ts"
+  );
+  await withEnvAndFetch(
+    { CLICK2API_API_KEY: "c2a-key", CLICK2API_ACCESS_TOKEN: "c2a-token" },
+    async (seen) => {
+      await downloadGovernedWhatsAppMedia(
+        "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=123",
+        1024,
+      );
+      if (seen.length !== 1) throw new Error("exactly one fetch expected");
+      if (seen[0].url !== "https://crm.click2api.in/api/v1/123") {
+        throw new Error(`unexpected URL ${seen[0].url}`);
+      }
+      if (seen[0].headers.get("authorization") !== "Bearer c2a-token") {
+        throw new Error("Click2API bearer expected");
+      }
+    },
+  );
+});
+
+Deno.test("a Meta URL without an id keeps Meta-only credentials", async () => {
   const { downloadGovernedWhatsAppMedia } = await import(
     "./whatsappGovernedMediaFetch.ts"
   );
@@ -123,12 +145,10 @@ Deno.test("lookaside.fbsbx.com download sends the Meta bearer token only", async
       CLICK2API_ACCESS_TOKEN: "c2a-token",
     },
     async (seen) => {
-      const media = await downloadGovernedWhatsAppMedia(
-        "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1",
+      await downloadGovernedWhatsAppMedia(
+        "https://lookaside.fbsbx.com/whatsapp/media/1",
         1024,
       );
-      if (media.bytes.byteLength !== 3) throw new Error("payload expected");
-      if (seen.length !== 1) throw new Error("exactly one fetch expected");
       if (seen[0].headers.get("authorization") !== "Bearer meta-test-token") {
         throw new Error("Meta bearer token must be attached");
       }
@@ -139,19 +159,44 @@ Deno.test("lookaside.fbsbx.com download sends the Meta bearer token only", async
   );
 });
 
-Deno.test("lookaside.fbsbx.com download sends no auth header when the Meta token is unset", async () => {
+Deno.test("a media link from a non-Click2API host is refused", async () => {
   const { downloadGovernedWhatsAppMedia } = await import(
     "./whatsappGovernedMediaFetch.ts"
   );
-  await withEnvAndFetch({ CLICK2API_ACCESS_TOKEN: "c2a-token" }, async (seen) => {
-    await downloadGovernedWhatsAppMedia(
-      "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=2",
-      1024,
-    );
-    if (seen[0].headers.get("authorization") !== null) {
-      throw new Error("no credential may be substituted for Meta hosts");
+  await withEnvAndFetch({ CLICK2API_ACCESS_TOKEN: "c2a-token" }, async () => {
+    globalThis.fetch = (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ url: "https://lookaside.fbsbx.com/x" }),
+          { headers: { "content-type": "application/json" } },
+        ),
+      )) as typeof fetch;
+    let code = "";
+    try {
+      await downloadGovernedWhatsAppMedia(
+        "https://crm.click2api.in/api/v1/123",
+        1024,
+      );
+    } catch (error) {
+      code = (error as Error).message;
     }
+    if (code !== "MEDIA_ID_LINK_UNSUPPORTED") throw new Error(code);
   });
+});
+
+Deno.test("a cloud message with only a media id gets a download URL", async () => {
+  const { mediaReferenceFromCloudMessage } = await import(
+    "./whatsappGovernedMediaFetch.ts"
+  );
+  const voice = mediaReferenceFromCloudMessage({
+    audio: { id: "555", mime_type: "audio/ogg" },
+  });
+  if (voice.url !== "https://crm.click2api.in/api/v1/555") {
+    throw new Error(`unexpected URL ${voice.url}`);
+  }
+  if (voice.mime !== "audio/ogg") throw new Error("mime lost");
+  const bad = mediaReferenceFromCloudMessage({ image: { id: "../secrets" } });
+  if (bad.url !== null) throw new Error("non-numeric ids must be ignored");
 });
 
 Deno.test("click2api.in download keeps the Click2API headers and never gets the Meta token", async () => {

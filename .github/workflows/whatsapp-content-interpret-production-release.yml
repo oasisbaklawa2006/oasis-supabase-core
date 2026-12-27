@@ -196,7 +196,7 @@ jobs:
           bash scripts/capture-live-edge-function-rollback-artifacts.sh rollback-source/supabase/functions "$FUNCTION_NAME" live-before.json live-manifest.json live-rollback.tar.gz "$completion_pin"
           jq -e '.captureMode == "live_download_with_pinned_historical_completion" and .fileCount == 6 and .completedPaths == ["whatsapp-content-interpret/types.ts"]' live-manifest.json >/dev/null
           python3 scripts/edge-function-source-manifest.py supabase/functions "$FUNCTION_NAME" --output candidate-manifest.json
-          jq -e '.closureSha256 == "f66bfe516fe757a2244e2d55ab5ccccaba5566e156e06649bc22728ea1ac5e16"' candidate-manifest.json >/dev/null
+          jq -e '.closureSha256 == "da1bfce6ad1807d12acc0f8693e7a07e5ad8bdc381a6bed688ea9a07a826e3a6"' candidate-manifest.json >/dev/null
           sha256sum live-rollback.tar.gz > live-rollback.sha256
           printf '%s\n' "$DB_PREREQ_RUN_ID" > db-prereq-run-id.txt
       - name: Preserve immutable preflight evidence

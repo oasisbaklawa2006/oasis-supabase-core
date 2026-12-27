@@ -70,7 +70,7 @@ GUARD_DIGESTS = {
       "Bind exact main and explicit signoffs" => "53c80c5b6a09108afb5121335691d81bd04945ea901f9490756103eba5a9559c",
       "Verify signed WA post-cutover database certificate" => "256ce34e8e0f00f8043c21de2528a8845a3d0ff34c01384b5b94af971b97ec8c",
       "Install locked Supabase CLI" => "ea21f9998299c7653d6b0f61007552317a4392ad68327b8573d1f8d96e3db5a6",
-      "Pin live version and capture full rollback closure" => "d1ddce903d18744bdac24ae9ab2d6e9621c26326bf0ba6730e30c0997d170962",
+      "Pin live version and capture full rollback closure" => "fcea437d1fba917d16fca62b0380e2819697a8dfc04c2d0fb28985848e9c632f",
       "Publish reviewable rollback identity" => "c18d5ebe1859f3c87101c0fcbcb1b3a4dc5b151a20f76bbedab93cf12dbae9a2",
     },
     "deploy" => {
