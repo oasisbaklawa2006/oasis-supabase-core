@@ -21,8 +21,9 @@ def tables(census):
 
 def columns_query(census):
     names = ", ".join("'%s'" % name for name in tables(census))
+    # Table names match TABLE in the reviewed census file, never outside input.
     return (
-        "SELECT jsonb_object_agg(name, cols) FROM (SELECT name, "
+        "SELECT jsonb_object_agg(name, cols) FROM (SELECT name, "  # nosec B608
         "(SELECT jsonb_agg(a.attname ORDER BY a.attname) FROM pg_attribute a "
         "WHERE a.attrelid = name::regclass AND a.attnum > 0 AND NOT a.attisdropped) AS cols "
         "FROM unnest(ARRAY[%s]) AS name) s" % names
@@ -42,8 +43,9 @@ def project(census, columns):
         names = columns[match.group(1)]
         if not names or not all(isinstance(n, str) and COLUMN.fullmatch(n) for n in names):
             raise ValueError("invalid recorded column list")
+        # Column names passed COLUMN.fullmatch above; table names come from the reviewed census.
         row = (
-            "(SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(to_jsonb(t)) e "
+            "(SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(to_jsonb(t)) e "  # nosec B608
             "WHERE e.key = ANY(ARRAY[%s]))" % ", ".join("'%s'" % n for n in names)
         )
         lines[index] = line.replace("to_jsonb(t)", row)
