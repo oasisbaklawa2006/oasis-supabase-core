@@ -19,8 +19,6 @@ const LEDGER = "00000000-0000-4000-8000-0000000000a1";
 const SENDER = "000000000000";
 const CUSTOMER = {
   WEBHOOK_MOCK_RESOLVED_COMPANY_ID: COMPANY,
-  // The media fixture server is plain-http loopback, which the governed downloader refuses.
-  WEBHOOK_MOCK_ALLOW_LOOPBACK_MEDIA: "1",
 };
 
 function text(id: string, body: string): MetaMessage {
@@ -62,6 +60,8 @@ Deno.test("failure after the durable row is resumed on retry, then later retries
   await withMediaServer(async ({ url }) => {
     await withWebhook({
       ...CUSTOMER,
+      // Plain-http loopback, which the governed downloader refuses.
+      WEBHOOK_MOCK_MEDIA_FIXTURE_URL: url,
       WEBHOOK_MOCK_FAIL_MEDIA_RPC_ONCE: "1",
     }, async ({ post, statsPath }) => {
       const payload = buildMetaPayload([{
@@ -160,6 +160,8 @@ Deno.test("concurrent identical deliveries create each business effect once", as
   await withMediaServer(async ({ url }) => {
     await withWebhook({
       ...CUSTOMER,
+      // Plain-http loopback, which the governed downloader refuses.
+      WEBHOOK_MOCK_MEDIA_FIXTURE_URL: url,
       WEBHOOK_MOCK_LEDGER_ID: LEDGER,
       // Every store operation yields, so the three deliveries truly overlap and all of them
       // pass the "already complete?" check before any receipt exists.

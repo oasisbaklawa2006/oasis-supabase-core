@@ -7,11 +7,9 @@ import { downloadGovernedWhatsAppMedia as governedDownload } from "../../_shared
 export * from "../../_shared/whatsappGovernedMediaFetch.ts?real";
 
 export async function downloadGovernedWhatsAppMedia(mediaUrl: string, maxBytes: number) {
-  const url = new URL(mediaUrl);
-  if (Deno.env.get("WEBHOOK_MOCK_ALLOW_LOOPBACK_MEDIA") !== "1" || url.hostname !== "127.0.0.1") {
-    return await governedDownload(mediaUrl, maxBytes);
-  }
-  // Only the harness's loopback fixture: nothing but the port is taken from the payload.
-  const response = await fetch(`http://127.0.0.1:${Number(url.port)}/fixture.png`);
+  // The fixture address comes from the test's env, never from the payload.
+  const fixture = Deno.env.get("WEBHOOK_MOCK_MEDIA_FIXTURE_URL");
+  if (!fixture || mediaUrl !== fixture) return await governedDownload(mediaUrl, maxBytes);
+  const response = await fetch(fixture);
   return { bytes: new Uint8Array(await response.arrayBuffer()), mime: "image/png" };
 }
