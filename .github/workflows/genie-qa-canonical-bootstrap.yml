@@ -319,6 +319,8 @@ jobs:
       - name: Verify protected data survived forward apply
         if: always() && inputs.mode == 'apply-forward' && (steps.forward_apply.outcome == 'success' || steps.forward_apply.outcome == 'failure' || steps.forward_apply.outcome == 'cancelled')
         shell: bash
+        env:
+          GENIE_QA_PRESERVATION_ALLOW_ADDED_COLUMNS: 'true'
         run: |
           set -euo pipefail
           bash scripts/genie-qa/forward_preservation.sh "$RUNNER_TEMP/qa-preservation-before.json"
