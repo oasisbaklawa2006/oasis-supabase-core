@@ -8,13 +8,21 @@ python3 "$root/scripts/genie-qa/verify_qa_target.py" >/dev/null
 [[ "$PGSSLMODE" == verify-full && -s "$PGSSLROOTCERT" ]]
 [[ "$1" == "$RUNNER_TEMP/qa-preservation-before.json" ]]
 tmp="$(mktemp "$RUNNER_TEMP/qa-preservation.XXXXXX")"
-trap 'rm -f -- "$tmp"' EXIT
+trap 'rm -f -- "$tmp" "$tmp.columns"' EXIT
 census="$root/scripts/genie-qa/forward_preservation.sql"
 projection="$root/scripts/genie-qa/preservation_projection.py"
 query="$(cat "$census")"
 # Only the post-apply step sets this: compare the columns that existed before the apply.
 if [[ "${GENIE_QA_PRESERVATION_ALLOW_ADDED_COLUMNS:-}" == true ]]; then
   [[ -s "$1" && -s "$1.columns" ]] || { echo "::error::QA_PRESERVATION_COLUMNS_MISSING"; exit 1; }
+  if ! PGCONNECT_TIMEOUT=10 PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=60000' \
+    psql "$GENIE_QA_DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 \
+    -c "$(python3 "$projection" columns-query "$census")" >"$tmp.columns" 2>/dev/null; then
+    echo "::error::QA_PRESERVATION_READ_FAILED"
+    exit 1
+  fi
+  python3 "$projection" check-columns "$1.columns" "$tmp.columns" ||
+    { echo "::error::QA_PROTECTED_DATA_CHANGED; stop and investigate"; exit 1; }
   query="$(python3 "$projection" project "$census" "$1.columns")"
 fi
 if ! PGCONNECT_TIMEOUT=10 PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=60000' \

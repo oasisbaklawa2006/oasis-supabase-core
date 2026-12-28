@@ -30,6 +30,15 @@ def columns_query(census):
     )
 
 
+def missing_columns(recorded, current):
+    """Recorded columns that no longer exist. An empty table would not show this in its rows."""
+    return sorted(
+        "%s.%s" % (table, column)
+        for table, names in recorded.items()
+        for column in set(names) - set(current.get(table) or [])
+    )
+
+
 def project(census, columns):
     expected = tables(census)
     if sorted(columns) != sorted(expected):
@@ -57,10 +66,16 @@ def project(census, columns):
 
 if __name__ == "__main__":
     mode, census_path = sys.argv[1], pathlib.Path(sys.argv[2])
+    if mode == "check-columns":
+        recorded, current = (json.loads(pathlib.Path(p).read_text()) for p in sys.argv[2:4])
+        lost = missing_columns(recorded, current)
+        if lost:
+            raise SystemExit("missing protected columns: " + ", ".join(lost))
+        raise SystemExit(0)
     source = census_path.read_text()
     if mode == "columns-query":
         print(columns_query(source))
     elif mode == "project":
         print(project(source, json.loads(pathlib.Path(sys.argv[3]).read_text())), end="")
     else:
-        raise SystemExit("usage: preservation_projection.py columns-query|project census.sql [columns.json]")
+        raise SystemExit("usage: preservation_projection.py columns-query|project census.sql [columns.json] | check-columns recorded.json current.json")

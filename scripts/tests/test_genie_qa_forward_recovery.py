@@ -79,6 +79,21 @@ class ForwardRecoveryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 projection.project(census, bad)
 
+    def test_dropped_or_renamed_column_is_reported_without_rows(self):
+        script = ROOT / "scripts/genie-qa/preservation_projection.py"
+        with tempfile.TemporaryDirectory() as folder:
+            recorded = pathlib.Path(folder) / "recorded.json"
+            current = pathlib.Path(folder) / "current.json"
+            recorded.write_text('{"public.t": ["id", "name"]}')
+            for now, ok in (('["id", "name", "added"]', True), ('["id"]', False), ('["id", "title"]', False)):
+                with self.subTest(now=now):
+                    current.write_text('{"public.t": %s}' % now)
+                    result = subprocess.run(["python3", str(script), "check-columns", str(recorded), str(current)],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    if not ok:
+                        self.assertIn("public.t.name", result.stderr)
+
     def test_forward_preflight_is_direct_only_and_nonmutating(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("qa_target", ROOT / "scripts/genie-qa/verify_qa_target.py")
