@@ -22,6 +22,7 @@ import { persistOperatorReplyProviderStatusBatch } from "../_shared/whatsappOper
 import {
   enumerateInboundPayloads,
   payloadContainsInboundMessages,
+  cloudMessageText,
 } from "./inboundPayloadUtils.ts";
 import { bufferSenderKey } from "../_shared/whatsappBufferReconcilerPure.ts";
 import {
@@ -672,7 +673,7 @@ function extractPayloadFields(payload: any) {
     const contact = entry?.contacts?.[0];
     return {
       senderPhone: msg?.from || contact?.wa_id || "",
-      messageBody: msg?.text?.body || msg?.caption || "",
+      messageBody: cloudMessageText(msg),
       messageType: msg?.type || "text",
       mediaUrl: mediaReferenceFromCloudMessage(msg).url,
       mediaMime: mediaReferenceFromCloudMessage(msg).mime,
