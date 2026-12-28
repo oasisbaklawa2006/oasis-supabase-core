@@ -32,8 +32,8 @@ env:
   FUNCTION_NAME: whatsapp-webhook
   # Supabase raises a function's version without a deployment (project-wide changes do this), so the version is a floor.
   # The exact bundle hash is what identifies the reviewed live code.
-  EXPECTED_LIVE_VERSION: "198"
-  EXPECTED_LIVE_BUNDLE_SHA: 874ee1017c0553060dc8066fa21dd4cf6eb3436d35b584f48f3c7ee8ff8b504b
+  EXPECTED_LIVE_VERSION: "199"
+  EXPECTED_LIVE_BUNDLE_SHA: d3b7f7e583548b49f58c21eb612937c3fad65abe42ebc03317fe25969f0f98bb
   DB_PREREQ_RUN_ID: "51333159868"
   DB_PREREQ_SHA: ec80358934c8be41c7e9843adafbf3afe1389f48
   DB_PREREQ_ARTIFACT: production-migration-deployment-ec80358934c8be41c7e9843adafbf3afe1389f48
@@ -277,17 +277,17 @@ jobs:
 
           python3 scripts/edge-function-source-manifest.py \
             "$rollback_functions" "$FUNCTION_NAME" \
-            --output whatsapp-webhook-predeploy-v198-source-manifest.json
+            --output whatsapp-webhook-predeploy-v199-source-manifest.json
           jq -e '.function == "whatsapp-webhook" and .fileCount > 5 and (.closureSha256 | test("^[0-9a-f]{64}$"))' \
-            whatsapp-webhook-predeploy-v198-source-manifest.json >/dev/null
+            whatsapp-webhook-predeploy-v199-source-manifest.json >/dev/null
 
-          tar -C "$rollback_root/supabase"             -czf whatsapp-webhook-predeploy-v198.tar.gz functions
-          test -s whatsapp-webhook-predeploy-v198.tar.gz
-          tar -tzf whatsapp-webhook-predeploy-v198.tar.gz > whatsapp-webhook-predeploy-v198-archive-files.txt
-          grep -Fxq "functions/$FUNCTION_NAME/index.ts" whatsapp-webhook-predeploy-v198-archive-files.txt
+          tar -C "$rollback_root/supabase"             -czf whatsapp-webhook-predeploy-v199.tar.gz functions
+          test -s whatsapp-webhook-predeploy-v199.tar.gz
+          tar -tzf whatsapp-webhook-predeploy-v199.tar.gz > whatsapp-webhook-predeploy-v199-archive-files.txt
+          grep -Fxq "functions/$FUNCTION_NAME/index.ts" whatsapp-webhook-predeploy-v199-archive-files.txt
 
-          rollback_archive_sha="$(sha256sum whatsapp-webhook-predeploy-v198.tar.gz | awk '{print $1}')"
-          rollback_source_closure_sha="$(jq -r '.closureSha256' whatsapp-webhook-predeploy-v198-source-manifest.json)"
+          rollback_archive_sha="$(sha256sum whatsapp-webhook-predeploy-v199.tar.gz | awk '{print $1}')"
+          rollback_source_closure_sha="$(jq -r '.closureSha256' whatsapp-webhook-predeploy-v199-source-manifest.json)"
           [[ "$rollback_archive_sha" =~ ^[0-9a-f]{64}$ ]]
           [[ "$rollback_source_closure_sha" =~ ^[0-9a-f]{64}$ ]]
           {
@@ -324,12 +324,12 @@ jobs:
                and .ezbr_sha256 == $expected_sha'               "$metadata" >/dev/null
           done
 
-          test -s whatsapp-webhook-predeploy-v198.tar.gz
-          test -s whatsapp-webhook-predeploy-v198-source-manifest.json
-          tar -tzf whatsapp-webhook-predeploy-v198.tar.gz > whatsapp-webhook-predeploy-v198-archive-files.txt
-          grep -Fxq "functions/$FUNCTION_NAME/index.ts" whatsapp-webhook-predeploy-v198-archive-files.txt
+          test -s whatsapp-webhook-predeploy-v199.tar.gz
+          test -s whatsapp-webhook-predeploy-v199-source-manifest.json
+          tar -tzf whatsapp-webhook-predeploy-v199.tar.gz > whatsapp-webhook-predeploy-v199-archive-files.txt
+          grep -Fxq "functions/$FUNCTION_NAME/index.ts" whatsapp-webhook-predeploy-v199-archive-files.txt
           jq -e '.function == "whatsapp-webhook" and .fileCount > 5 and (.closureSha256 | test("^[0-9a-f]{64}$"))' \
-            whatsapp-webhook-predeploy-v198-source-manifest.json >/dev/null
+            whatsapp-webhook-predeploy-v199-source-manifest.json >/dev/null
 
           test -s whatsapp-webhook-rollback-context.env
           grep -Fxq "RELEASE_SHA=$GITHUB_SHA" whatsapp-webhook-rollback-context.env
@@ -340,10 +340,10 @@ jobs:
 
           recorded_archive_sha="$(awk -F= '$1 == "ROLLBACK_ARCHIVE_SHA256" {print $2}' whatsapp-webhook-rollback-context.env)"
           recorded_source_closure_sha="$(awk -F= '$1 == "ROLLBACK_SOURCE_CLOSURE_SHA256" {print $2}' whatsapp-webhook-rollback-context.env)"
-          manifest_source_closure_sha="$(jq -r '.closureSha256' whatsapp-webhook-predeploy-v198-source-manifest.json)"
+          manifest_source_closure_sha="$(jq -r '.closureSha256' whatsapp-webhook-predeploy-v199-source-manifest.json)"
           [[ "$recorded_archive_sha" =~ ^[0-9a-f]{64}$ ]]
           [[ "$recorded_source_closure_sha" =~ ^[0-9a-f]{64}$ ]]
-          test "$(sha256sum whatsapp-webhook-predeploy-v198.tar.gz | awk '{print $1}')" = "$recorded_archive_sha"
+          test "$(sha256sum whatsapp-webhook-predeploy-v199.tar.gz | awk '{print $1}')" = "$recorded_archive_sha"
           test "$manifest_source_closure_sha" = "$recorded_source_closure_sha"
 
       - name: Fail if access credential leaked into rollback capture evidence
@@ -363,8 +363,8 @@ jobs:
               "live-function-immediate-before.json",
               "live-function-after-capture.json",
               "whatsapp-webhook-rollback-context.env",
-              "whatsapp-webhook-predeploy-v198-source-manifest.json",
-              "whatsapp-webhook-predeploy-v198.tar.gz",
+              "whatsapp-webhook-predeploy-v199-source-manifest.json",
+              "whatsapp-webhook-predeploy-v199.tar.gz",
           ]
           for name in candidates:
               path = Path(name)
@@ -381,8 +381,8 @@ jobs:
           path: |
             live-function-immediate-before.json
             live-function-after-capture.json
-            whatsapp-webhook-predeploy-v198.tar.gz
-            whatsapp-webhook-predeploy-v198-source-manifest.json
+            whatsapp-webhook-predeploy-v199.tar.gz
+            whatsapp-webhook-predeploy-v199-source-manifest.json
             whatsapp-webhook-rollback-context.env
           if-no-files-found: error
           retention-days: 90
