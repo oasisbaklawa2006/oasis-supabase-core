@@ -47,6 +47,10 @@ async function authorizedStaff(
   return allowed ? data.user.id : null;
 }
 
+const PROVIDER_MODEL = "gemini-nano-banana-3";
+const PROVIDER_URL =
+  `https://generativelanguage.googleapis.com/v1beta/models/${PROVIDER_MODEL}:generateContent`;
+
 Deno.serve(async (req) => {
   const configured = Deno.env.get("AI_STUDIO_ALLOWED_ORIGIN")?.trim();
   const requested = req.headers.get("Origin");
@@ -101,10 +105,10 @@ Deno.serve(async (req) => {
       return data;
     },
     async generate(model, body) {
+      // The policy row names the model; the address only ever carries this one.
+      if (model !== PROVIDER_MODEL) throw new Error("unsupported model");
       const reply = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${
-          encodeURIComponent(model)
-        }:generateContent`,
+        PROVIDER_URL,
         {
           method: "POST",
           redirect: "error",

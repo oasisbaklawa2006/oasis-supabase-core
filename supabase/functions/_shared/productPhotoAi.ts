@@ -68,7 +68,7 @@ export type PhotoResult =
 /** The type comes from the bytes, never from what the caller or the model says it is. */
 function photoType(bytes: Uint8Array): string | null {
   const starts = (...signature: number[]) =>
-    signature.every((byte, index) => bytes[index] === byte);
+    signature.every((byte, index) => bytes.at(index) === byte);
   if (starts(0xff, 0xd8, 0xff)) return "image/jpeg";
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) {
     return "image/png";
@@ -129,12 +129,14 @@ export function readPhotoRequest(value: unknown): PhotoRequest | null {
   return photo ? { productId, operations, imageBase64, ...photo } : null;
 }
 
+const OPERATION_TEXT = new Map(Object.entries(OPERATIONS));
+
 function providerBody(
   request: PhotoRequest,
   maxOutputTokens: number,
 ): Record<string, unknown> {
   const changes = request.operations.map((operation) =>
-    `- ${OPERATIONS[operation]}`
+    `- ${OPERATION_TEXT.get(operation)}`
   ).join("\n");
   return {
     contents: [{

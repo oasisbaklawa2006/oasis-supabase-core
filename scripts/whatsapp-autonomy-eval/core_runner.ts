@@ -599,7 +599,7 @@ async function authorizeHarnessSender(
   contactId: string,
   companyRef: string,
 ): Promise<void> {
-  const company = CERT_CUSTOMERS[companyRef];
+  const company = new Map(Object.entries(CERT_CUSTOMERS)).get(companyRef);
   if (!company) {
     throw new Error(`unknown sender_authorized_for company: ${companyRef}`);
   }
