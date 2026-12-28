@@ -55,6 +55,7 @@ expected=(
   whatsapp-route-packet
   whatsapp-studio-inbox-webhook
   whatsapp-operator-reply
+  staff-alert-sender
 )
 cert_runner='supabase/functions/whatsapp-stage1b-cert-runner/index.ts'
 if [[ -f "$cert_runner" ]]; then expected+=(whatsapp-stage1b-cert-runner); fi
@@ -152,6 +153,14 @@ fi
 
 if grep -Eq 'Authorization.*serviceRoleKey|Bearer.*serviceRoleKey' "$consumer"; then
   echo 'EDGE REGISTRY CONFIG VIOLATION: packet AI consumer must not accept caller service-role credentials' >&2; exit 1
+fi
+
+grep -A1 -Fx '[functions.staff-alert-sender]' "$config" | grep -Fxq 'verify_jwt = false' \
+  || { echo 'EDGE REGISTRY CONFIG VIOLATION: staff alert sender custom-auth mode mismatch' >&2; exit 1; }
+grep -Fq 'verify_whatsapp_operator_reply_consumer_secret' 'supabase/functions/staff-alert-sender/index.ts' \
+  || { echo 'EDGE REGISTRY CONFIG VIOLATION: staff alert sender Vault verifier missing' >&2; exit 1; }
+if grep -Eq '^staff-alert-sender,' "$registry"; then
+  echo 'EDGE REGISTRY CONFIG VIOLATION: staff-alert-sender must not appear in the live registry before governed deploy' >&2; exit 1
 fi
 
 # notify-event is already a live legacy function. This branch supplies its
