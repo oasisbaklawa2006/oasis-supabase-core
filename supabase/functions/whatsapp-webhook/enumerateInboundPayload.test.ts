@@ -1,4 +1,5 @@
 import {
+  cloudMessageText,
   enumerateInboundPayloads,
   payloadContainsInboundMessages,
 } from "./inboundPayloadUtils.ts";
@@ -108,5 +109,20 @@ Deno.test("enumerateInboundPayloads never inherits another sender's contact prof
   }
   if (b.length !== 0) {
     throw new Error("sender B inherited unrelated sender profile metadata");
+  }
+});
+
+Deno.test("cloudMessageText keeps the caption typed under a photo, video or document", () => {
+  const cases: [unknown, string][] = [
+    [{ type: "text", text: { body: "hello" } }, "hello"],
+    [{ type: "image", image: { id: "1", caption: "Please send 1 carton of this" } }, "Please send 1 carton of this"],
+    [{ type: "video", video: { caption: "like this" } }, "like this"],
+    [{ type: "document", document: { caption: "our PO" } }, "our PO"],
+    [{ type: "audio", audio: { id: "2" } }, ""],
+    [undefined, ""],
+  ];
+  for (const [message, expected] of cases) {
+    const actual = cloudMessageText(message);
+    if (actual !== expected) throw new Error(`expected "${expected}", got "${actual}"`);
   }
 });
