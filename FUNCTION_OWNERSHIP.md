@@ -17,6 +17,7 @@ Governed rollback paths:
 - v174 pre-D1/D2 baseline (restored by the v174 forward-release lane): `.github/workflows/whatsapp-webhook-production-rollback-v174.yml`.
 - v175 deployed D1/D2 baseline (captured by the next protected forward release and restored only under explicit rollback approval): `.github/workflows/whatsapp-webhook-production-rollback-v175.yml`.
 - v179 deployed baseline of the 14 Nov 2026 governed release (live until the 7 Dec 2026 release; restored only under explicit rollback approval): `.github/workflows/whatsapp-webhook-production-rollback-v179.yml`.
+- v199 deployed baseline: the 28 Dec 2026 governed release from `2e2048f` (run 52207270788), captured by the next protected forward release and restored only under explicit rollback approval: `.github/workflows/whatsapp-webhook-production-rollback-v199.yml`.
 - v198 deployed baseline: the 24 Dec 2026 governed release from `bcb785a` (run 51454122946), captured by the next protected forward release and restored only under explicit rollback approval: `.github/workflows/whatsapp-webhook-production-rollback-v198.yml`.
 - v196 deployed baseline: the 7 Dec 2026 governed release, first published as v180 with the same bundle (captured by the next protected forward release and restored only under explicit rollback approval): `.github/workflows/whatsapp-webhook-production-rollback-v196.yml`.
 

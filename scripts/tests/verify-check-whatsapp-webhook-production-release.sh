@@ -178,19 +178,19 @@ rollback_v173_workflow=".github/workflows/whatsapp-webhook-production-rollback-v
 rollback_v174_workflow=".github/workflows/whatsapp-webhook-production-rollback-v174.yml"
 rollback_v175_workflow=".github/workflows/whatsapp-webhook-production-rollback-v175.yml"
 rollback_v179_workflow=".github/workflows/whatsapp-webhook-production-rollback-v179.yml"
-rollback_v198_workflow=".github/workflows/whatsapp-webhook-production-rollback-v198.yml"
+rollback_v199_workflow=".github/workflows/whatsapp-webhook-production-rollback-v199.yml"
 
-# Active lane: the forward release captures live v198 source; the independently approved v198 rollback restores only that captured source.
-for workflow in "$release_workflow" "$rollback_v198_workflow"; do
+# Active lane: the forward release captures live v199 source; the independently approved v199 rollback restores only that captured source.
+for workflow in "$release_workflow" "$rollback_v199_workflow"; do
   if grep -Fq 'click2apiWebhookAuth.ts' "$workflow"; then
     echo "Legacy rollback dependency filename assertion reintroduced in $workflow" >&2
     exit 1
   fi
-  grep -Fq 'whatsapp-webhook-predeploy-v198-source-manifest.json' "$workflow"
+  grep -Fq 'whatsapp-webhook-predeploy-v199-source-manifest.json' "$workflow"
   grep -Fq 'ROLLBACK_SOURCE_CLOSURE_SHA256' "$workflow"
-  grep -Fq 'whatsapp-webhook-predeploy-v198-archive-files.txt' "$workflow"
+  grep -Fq 'whatsapp-webhook-predeploy-v199-archive-files.txt' "$workflow"
   if grep -Eq 'predeploy-v173|predeploy-v174|predeploy-v175|predeploy-v179' "$workflow"; then
-    echo "Stale pre-v198 rollback capture name reintroduced in $workflow" >&2
+    echo "Stale pre-v199 rollback capture name reintroduced in $workflow" >&2
     exit 1
   fi
   if grep -E 'tar -tzf .*\|[[:space:]]*grep' "$workflow" \
@@ -243,7 +243,7 @@ for workflow in "$rollback_v168_workflow"; do
   fi
 done
 
-# Negative cases: the guard primitives reject stale v173/v174/v175 pins and wrong v198 release baselines.
+# Negative cases: the guard primitives reject stale v173/v174/v175 pins and wrong v199 release baselines.
 stale_release_fixture="$fixture_dir/stale-release.yml"
 cat >"$stale_release_fixture" <<'YAML'
 env:
@@ -253,13 +253,13 @@ env:
           tar -C "$rollback_root/supabase" -czf whatsapp-webhook-predeploy-v173.tar.gz functions
 YAML
 expect_validator_failure "stale v173 live version pin" \
-  require_contains "$stale_release_fixture" 'EXPECTED_LIVE_VERSION: "198"' "known live version baseline"
+  require_contains "$stale_release_fixture" 'EXPECTED_LIVE_VERSION: "199"' "known live version baseline"
 expect_validator_failure "stale v173 live bundle pin" \
-  require_contains "$stale_release_fixture" 'EXPECTED_LIVE_BUNDLE_SHA: 874ee1017c0553060dc8066fa21dd4cf6eb3436d35b584f48f3c7ee8ff8b504b' "known live bundle baseline"
+  require_contains "$stale_release_fixture" 'EXPECTED_LIVE_BUNDLE_SHA: d3b7f7e583548b49f58c21eb612937c3fad65abe42ebc03317fe25969f0f98bb' "known live bundle baseline"
 expect_validator_failure "stale database prerequisite pin" \
   require_contains "$stale_release_fixture" 'DB_PREREQ_RUN_ID: "51333159868"' "database prerequisite run binding"
 expect_validator_failure "stale v173 rollback capture name in forward lane" \
-  reject_regex "$stale_release_fixture" 'predeploy-v173|predeploy-v174|predeploy-v175|predeploy-v179' "stale v173/v174/v175 capture names in the v198 forward release lane"
+  reject_regex "$stale_release_fixture" 'predeploy-v173|predeploy-v174|predeploy-v175|predeploy-v179' "stale v173/v174/v175 capture names in the v199 forward release lane"
 
 loose_rollback_fixture="$fixture_dir/loose-v174-rollback.yml"
 cat >"$loose_rollback_fixture" <<'YAML'
@@ -276,10 +276,10 @@ env:
   EXPECTED_LIVE_VERSION: "174"
   EXPECTED_LIVE_BUNDLE_SHA: c3fea9d3f817bea59ba5e69b342c44a44d92f1323d3bad171002e06a8a6b8a9e
 YAML
-expect_validator_failure "prior v174 version is not current v198" \
-  require_contains "$old_v174_fixture" 'EXPECTED_LIVE_VERSION: "198"' "current live version"
-expect_validator_failure "prior v174 source bundle is not current v198" \
-  require_contains "$old_v174_fixture" 'EXPECTED_LIVE_BUNDLE_SHA: 874ee1017c0553060dc8066fa21dd4cf6eb3436d35b584f48f3c7ee8ff8b504b' "current live bundle"
+expect_validator_failure "prior v174 version is not current v199" \
+  require_contains "$old_v174_fixture" 'EXPECTED_LIVE_VERSION: "199"' "current live version"
+expect_validator_failure "prior v174 source bundle is not current v199" \
+  require_contains "$old_v174_fixture" 'EXPECTED_LIVE_BUNDLE_SHA: d3b7f7e583548b49f58c21eb612937c3fad65abe42ebc03317fe25969f0f98bb' "current live bundle"
 
 # The prior v175 baseline (the pre-14-Nov live state) is likewise invalid as a forward baseline now.
 old_v175_fixture="$fixture_dir/old-v175-release.yml"
@@ -289,10 +289,10 @@ env:
   EXPECTED_LIVE_BUNDLE_SHA: 7ee2d17f3cc3a55788c061737015d8dc484bdafa4d31709cf3fd853322e980d4
   DB_PREREQ_RUN_ID: "40670202741"
 YAML
-expect_validator_failure "prior v175 version is not current v198" \
-  require_contains "$old_v175_fixture" 'EXPECTED_LIVE_VERSION: "198"' "current live version"
-expect_validator_failure "prior v175 source bundle is not current v198" \
-  require_contains "$old_v175_fixture" 'EXPECTED_LIVE_BUNDLE_SHA: 874ee1017c0553060dc8066fa21dd4cf6eb3436d35b584f48f3c7ee8ff8b504b' "current live bundle"
+expect_validator_failure "prior v175 version is not current v199" \
+  require_contains "$old_v175_fixture" 'EXPECTED_LIVE_VERSION: "199"' "current live version"
+expect_validator_failure "prior v175 source bundle is not current v199" \
+  require_contains "$old_v175_fixture" 'EXPECTED_LIVE_BUNDLE_SHA: d3b7f7e583548b49f58c21eb612937c3fad65abe42ebc03317fe25969f0f98bb' "current live bundle"
 expect_validator_failure "prior v175 database prerequisite is not the current migration run" \
   require_contains "$old_v175_fixture" 'DB_PREREQ_RUN_ID: "51333159868"' "database prerequisite run binding"
 
@@ -307,9 +307,9 @@ env:
              and .version == $expected_version
 YAML
 expect_validator_failure "prior v179 version is not the current baseline" \
-  require_contains "$old_v179_fixture" 'EXPECTED_LIVE_VERSION: "198"' "current live version"
+  require_contains "$old_v179_fixture" 'EXPECTED_LIVE_VERSION: "199"' "current live version"
 expect_validator_failure "prior v179 source bundle is not the current baseline" \
-  require_contains "$old_v179_fixture" 'EXPECTED_LIVE_BUNDLE_SHA: 874ee1017c0553060dc8066fa21dd4cf6eb3436d35b584f48f3c7ee8ff8b504b' "current live bundle"
+  require_contains "$old_v179_fixture" 'EXPECTED_LIVE_BUNDLE_SHA: d3b7f7e583548b49f58c21eb612937c3fad65abe42ebc03317fe25969f0f98bb' "current live bundle"
 expect_validator_failure "prior v179 database prerequisite is not the current migration run" \
   require_contains "$old_v179_fixture" 'DB_PREREQ_RUN_ID: "51333159868"' "database prerequisite run binding"
 expect_validator_failure "stale v179 rollback capture name in forward lane" \
@@ -324,16 +324,16 @@ YAML
 expect_validator_failure "v175 rollback cannot tolerate older unsigned POST profile" \
   reject_regex "$loose_v175_rollback_fixture" 'app_secret_not_configured' "forbidden unsigned status profile"
 
-loose_v198_rollback_fixture="$fixture_dir/loose-v198-rollback.yml"
-cp "$loose_v175_rollback_fixture" "$loose_v198_rollback_fixture"
-expect_validator_failure "v198 rollback cannot tolerate older unsigned POST profile" \
-  reject_regex "$loose_v198_rollback_fixture" 'app_secret_not_configured' "forbidden unsigned status profile"
+loose_v199_rollback_fixture="$fixture_dir/loose-v199-rollback.yml"
+cp "$loose_v175_rollback_fixture" "$loose_v199_rollback_fixture"
+expect_validator_failure "v199 rollback cannot tolerate older unsigned POST profile" \
+  reject_regex "$loose_v199_rollback_fixture" 'app_secret_not_configured' "forbidden unsigned status profile"
 
 # Exercise the actual protected workflow, including extra bad steps alongside valid ones.
 validate_rollback_run_guards "$rollback_v179_workflow"
-validate_rollback_run_guards "$rollback_v198_workflow"
+validate_rollback_run_guards "$rollback_v199_workflow"
 duplicate_diagnostics="$fixture_dir/duplicate-diagnostics.yml"
-cp "$rollback_v198_workflow" "$duplicate_diagnostics"
+cp "$rollback_v199_workflow" "$duplicate_diagnostics"
 cat >>"$duplicate_diagnostics" <<'YAML'
 
       - name: Upload rollback failure diagnostics
@@ -348,13 +348,13 @@ expect_validator_failure "additional ungated failure diagnostics upload" \
 
 ungated_diagnostics="$fixture_dir/ungated-diagnostics.yml"
 sed "s/if: failure() \&\& steps.failure_scan.outcome == 'success'/if: failure()/" \
-  "$rollback_v198_workflow" >"$ungated_diagnostics"
+  "$rollback_v199_workflow" >"$ungated_diagnostics"
 expect_validator_failure "sole failure diagnostics upload without scan" \
   validate_rollback_run_guards "$ungated_diagnostics"
 
 # Insert the old multiline latest-run request without removing the valid attempt-specific request.
 legacy_attempt="$fixture_dir/legacy-attempt.yml"
-python3 - "$rollback_v198_workflow" "$legacy_attempt" <<'PY'
+python3 - "$rollback_v199_workflow" "$legacy_attempt" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -375,26 +375,26 @@ expect_validator_failure "latest-run request alongside requested-attempt request
   validate_rollback_run_guards "$legacy_attempt"
 
 latest_only="$fixture_dir/latest-only.yml"
-sed 's|"$api/attempts/$SOURCE_RUN_ATTEMPT"|"$api"|' "$rollback_v198_workflow" >"$latest_only"
+sed 's|"$api/attempts/$SOURCE_RUN_ATTEMPT"|"$api"|' "$rollback_v199_workflow" >"$latest_only"
 expect_validator_failure "latest-run request instead of requested-attempt request" \
   validate_rollback_run_guards "$latest_only"
 
 # Check exact live YAML scope, executable attempt validation, and fail-closed upload predicates.
 for workflow in "$release_workflow" ".github/workflows/whatsapp-webhook-production-rollback.yml" \
     "$rollback_v168_workflow" "$rollback_v173_workflow" "$rollback_v174_workflow" \
-    "$rollback_v175_workflow" "$rollback_v179_workflow" "$rollback_v198_workflow"; do
+    "$rollback_v175_workflow" "$rollback_v179_workflow" "$rollback_v199_workflow"; do
   validate_shared_release_concurrency "$workflow"
 done
 validate_release_prerequisite_artifact "$release_workflow"
 
 suffix_group="$fixture_dir/suffix-group.yml"
-sed 's/group: whatsapp-webhook-production-release$/group: whatsapp-webhook-production-release-v198/' \
-  "$rollback_v198_workflow" >"$suffix_group"
+sed 's/group: whatsapp-webhook-production-release$/group: whatsapp-webhook-production-release-v199/' \
+  "$rollback_v199_workflow" >"$suffix_group"
 expect_validator_failure "suffixed concurrency group" validate_shared_release_concurrency "$suffix_group"
 
 cancel_group="$fixture_dir/cancel-group.yml"
 sed 's/cancel-in-progress: false/cancel-in-progress: true/' \
-  "$rollback_v198_workflow" >"$cancel_group"
+  "$rollback_v199_workflow" >"$cancel_group"
 expect_validator_failure "cancelling concurrency lock" validate_shared_release_concurrency "$cancel_group"
 
 suffix_artifact="$fixture_dir/suffix-artifact.yml"
@@ -402,7 +402,7 @@ sed 's/^\(  DB_PREREQ_ARTIFACT: .*\)$/\1-retry/' "$release_workflow" >"$suffix_a
 expect_validator_failure "suffixed prerequisite artifact" validate_release_prerequisite_artifact "$suffix_artifact"
 
 commented_attempt="$fixture_dir/commented-attempt.yml"
-python3 - "$rollback_v198_workflow" "$commented_attempt" <<'PY'
+python3 - "$rollback_v199_workflow" "$commented_attempt" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -428,19 +428,19 @@ expect_validator_failure "additional always-run diagnostics upload" \
 
 or_diagnostics="$fixture_dir/or-diagnostics.yml"
 sed "s/if: failure() \&\& steps.failure_scan.outcome == 'success'/if: failure() || steps.failure_scan.outcome == 'success'/" \
-  "$rollback_v198_workflow" >"$or_diagnostics"
+  "$rollback_v199_workflow" >"$or_diagnostics"
 expect_validator_failure "scan success optional through OR" \
   validate_rollback_run_guards "$or_diagnostics"
 
 # Shell formatting may vary, but the reviewed jq string literals must not.
 compact_attempt="$fixture_dir/compact-attempt.yml"
 sed -E 's/^          jq[[:blank:]]+-e[[:blank:]]+--arg[[:blank:]]+expected_sha/          jq -e --arg expected_sha/' \
-  "$rollback_v198_workflow" >"$compact_attempt"
+  "$rollback_v199_workflow" >"$compact_attempt"
 validate_rollback_run_guards "$compact_attempt"
 
 changed_release_name="$fixture_dir/changed-release-name.yml"
 sed 's/\.name == "WhatsApp Webhook Production Release"/.name == "WhatsApp  Webhook Production Release"/' \
-  "$rollback_v198_workflow" >"$changed_release_name"
+  "$rollback_v199_workflow" >"$changed_release_name"
 expect_validator_failure "changed whitespace inside quoted release name" \
   validate_rollback_run_guards "$changed_release_name"
 

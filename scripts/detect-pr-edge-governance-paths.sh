@@ -119,6 +119,7 @@ static_patterns = [
     ".github/workflows/whatsapp-webhook-production-rollback-v179.yml",
     ".github/workflows/whatsapp-webhook-production-rollback-v196.yml",
     ".github/workflows/whatsapp-webhook-production-rollback-v198.yml",
+    ".github/workflows/whatsapp-webhook-production-rollback-v199.yml",
     ".github/workflows/admin-provision-user-production-first-deploy.yml",
     ".github/workflows/admin-provision-user-production-remove.yml",
     ".github/workflows/studio-ai-copy-qa-preflight.yml",
