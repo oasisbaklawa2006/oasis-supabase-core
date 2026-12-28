@@ -83,14 +83,19 @@ export function enumerateInboundPayloads(payload: unknown): unknown[] {
  * (`image.caption`), not on the message, so reading only `text.body` loses an order typed under a photo.
  */
 export function cloudMessageText(message: unknown): string {
-  const msg = (message ?? {}) as Record<string, unknown>;
-  const field = (object: unknown, key: string): string => {
-    const value = (object as Record<string, unknown> | null | undefined)?.[key];
-    return typeof value === "string" ? value : "";
+  const msg = (message ?? {}) as {
+    text?: { body?: unknown };
+    image?: { caption?: unknown };
+    video?: { caption?: unknown };
+    document?: { caption?: unknown };
+    caption?: unknown;
   };
-  return field(msg.text, "body") ||
-    field(msg.image, "caption") ||
-    field(msg.video, "caption") ||
-    field(msg.document, "caption") ||
-    field(msg, "caption");
+  const found = [
+    msg.text?.body,
+    msg.image?.caption,
+    msg.video?.caption,
+    msg.document?.caption,
+    msg.caption,
+  ].find((value) => typeof value === "string" && value !== "");
+  return typeof found === "string" ? found : "";
 }
