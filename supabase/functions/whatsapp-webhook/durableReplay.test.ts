@@ -60,6 +60,8 @@ Deno.test("failure after the durable row is resumed on retry, then later retries
   await withMediaServer(async ({ url }) => {
     await withWebhook({
       ...CUSTOMER,
+      // Plain-http loopback, which the governed downloader refuses.
+      WEBHOOK_MOCK_MEDIA_FIXTURE_URL: url,
       WEBHOOK_MOCK_FAIL_MEDIA_RPC_ONCE: "1",
     }, async ({ post, statsPath }) => {
       const payload = buildMetaPayload([{
@@ -158,6 +160,8 @@ Deno.test("concurrent identical deliveries create each business effect once", as
   await withMediaServer(async ({ url }) => {
     await withWebhook({
       ...CUSTOMER,
+      // Plain-http loopback, which the governed downloader refuses.
+      WEBHOOK_MOCK_MEDIA_FIXTURE_URL: url,
       WEBHOOK_MOCK_LEDGER_ID: LEDGER,
       // Every store operation yields, so the three deliveries truly overlap and all of them
       // pass the "already complete?" check before any receipt exists.
@@ -200,5 +204,19 @@ Deno.test("batch with a failing second message resumes only unfinished work and 
     expectStat(stats, "client_interactions_inserts", 2, "each message has exactly one interaction");
     expectStat(stats, "whatsapp_buffer_inserts", 2, "each message buffered once");
     expectStat(stats, "whatsapp_messages_inserts", 2, "each message durable once");
+  });
+});
+
+Deno.test("inbound media outside the governed downloader's allow list is never requested", async () => {
+  await withMediaServer(async ({ url, hits }) => {
+    await withWebhook({ WEBHOOK_MOCK_RESOLVED_COMPANY_ID: COMPANY }, async ({ post, statsPath }) => {
+      const payload = buildMetaPayload([{
+        ...text("wamid.FAKE_UNGOVERNED_1", "need 10 boxes"),
+        extra: { type: "image", image: { link: url, mime_type: "image/png" } },
+      }], []);
+      await post(payload);
+      if (hits() !== 0) throw new Error(`ungoverned media URL was requested ${hits()} time(s)`);
+      expectStat(readStats(statsPath), "storage_objects_created", 0, "nothing stored");
+    });
   });
 });

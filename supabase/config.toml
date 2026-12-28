@@ -174,3 +174,9 @@ verify_jwt = false
 
 [functions.whatsapp-operator-reply]
 verify_jwt = true
+
+# Scheduler-facing staff alert sender. Gateway JWT verification is disabled because
+# the function enforces a Vault-backed machine secret in-body; off unless
+# STAFF_ALERTS_ENABLED is exactly "true".
+[functions.staff-alert-sender]
+verify_jwt = false

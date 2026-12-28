@@ -22,8 +22,13 @@ import { persistOperatorReplyProviderStatusBatch } from "../_shared/whatsappOper
 import {
   enumerateInboundPayloads,
   payloadContainsInboundMessages,
+  cloudMessageText,
 } from "./inboundPayloadUtils.ts";
 import { bufferSenderKey } from "../_shared/whatsappBufferReconcilerPure.ts";
+import {
+  downloadGovernedWhatsAppMedia,
+  mediaReferenceFromCloudMessage,
+} from "../_shared/whatsappGovernedMediaFetch.ts";
 
 /** Service-role client from `createClient` — schema-generic, matches runtime usage in this edge function. */
 type SupabaseAdminClient = SupabaseClient;
@@ -668,10 +673,10 @@ function extractPayloadFields(payload: any) {
     const contact = entry?.contacts?.[0];
     return {
       senderPhone: msg?.from || contact?.wa_id || "",
-      messageBody: msg?.text?.body || msg?.caption || "",
+      messageBody: cloudMessageText(msg),
       messageType: msg?.type || "text",
-      mediaUrl: msg?.image?.url || msg?.image?.link || msg?.document?.url || msg?.document?.link || msg?.video?.url || null,
-      mediaMime: msg?.image?.mime_type || msg?.document?.mime_type || "image/jpeg",
+      mediaUrl: mediaReferenceFromCloudMessage(msg).url,
+      mediaMime: mediaReferenceFromCloudMessage(msg).mime,
       mediaCount: [msg?.image, msg?.document, msg?.video, msg?.audio].filter(Boolean).length,
       messageId: msg?.id || null,
       profileName: contact?.profile?.name || null,
@@ -1389,14 +1394,11 @@ export async function handleWebhookRequest(req: Request): Promise<Response> {
           mediaProcessingDetail = { mime_type: mediaMime };
           throw new Error(`unsupported media type: ${mediaMime}`);
         }
-        const apiKey = Deno.env.get("CLICK2API_API_KEY");
-        const accessToken = Deno.env.get("CLICK2API_ACCESS_TOKEN");
-        const mediaRes = await fetch(mediaUrl, {
-          headers: {
-            ...(apiKey ? { "apikey": apiKey } : {}),
-            ...(accessToken ? { "Authorization": `Bearer ${accessToken}` } : {}),
-          },
-        });
+        // Every inbound media URL goes through the governed downloader: it refuses
+        // unlisted hosts and sends provider credentials only to the provider's own.
+        const mediaRes = new Response(
+          (await downloadGovernedWhatsAppMedia(mediaUrl, 16 * 1024 * 1024)).bytes.slice().buffer,
+        );
         if (mediaRes.ok) {
           const blob = await mediaRes.arrayBuffer();
           const ext = mediaMime.includes("pdf") ? "pdf" : mediaMime.includes("png") ? "png" : "jpg";

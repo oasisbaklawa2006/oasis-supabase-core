@@ -11,6 +11,8 @@ rollback_v174=".github/workflows/whatsapp-webhook-production-rollback-v174.yml"
 rollback_v175=".github/workflows/whatsapp-webhook-production-rollback-v175.yml"
 rollback_v179=".github/workflows/whatsapp-webhook-production-rollback-v179.yml"
 rollback_v196=".github/workflows/whatsapp-webhook-production-rollback-v196.yml"
+rollback_v198=".github/workflows/whatsapp-webhook-production-rollback-v198.yml"
+rollback_v199=".github/workflows/whatsapp-webhook-production-rollback-v199.yml"
 plan="docs/security/WHATSAPP_WEBHOOK_PRODUCTION_MIGRATION_PLAN_2026-09-27.md"
 ownership="FUNCTION_OWNERSHIP.md"
 manifest="scripts/edge-function-source-manifest.py"
@@ -427,7 +429,7 @@ require_order() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-for required in "$release" "$rollback" "$rollback_v168" "$rollback_v173" "$rollback_v174" "$rollback_v175" "$rollback_v179" "$rollback_v196" "$plan" "$ownership" "$manifest" "$manifest_test" "$governance_regression_test"; do
+for required in "$release" "$rollback" "$rollback_v168" "$rollback_v173" "$rollback_v174" "$rollback_v175" "$rollback_v179" "$rollback_v196" "$rollback_v198" "$rollback_v199" "$plan" "$ownership" "$manifest" "$manifest_test" "$governance_regression_test"; do
   require_file "$required"
 done
 
@@ -449,8 +451,12 @@ require_exact_count "$rollback_v179" '^  preflight:$' 1 "v179 rollback preflight
 require_exact_count "$rollback_v179" '^  rollback:$' 1 "v179 rollback mutation job"
 require_exact_count "$rollback_v196" '^  preflight:$' 1 "v196 rollback preflight job"
 require_exact_count "$rollback_v196" '^  rollback:$' 1 "v196 rollback mutation job"
+require_exact_count "$rollback_v198" '^  preflight:$' 1 "v198 rollback preflight job"
+require_exact_count "$rollback_v198" '^  rollback:$' 1 "v198 rollback mutation job"
+require_exact_count "$rollback_v199" '^  preflight:$' 1 "v199 rollback preflight job"
+require_exact_count "$rollback_v199" '^  rollback:$' 1 "v199 rollback mutation job"
 
-for workflow in "$release" "$rollback" "$rollback_v168" "$rollback_v173" "$rollback_v174" "$rollback_v175" "$rollback_v179" "$rollback_v196"; do
+for workflow in "$release" "$rollback" "$rollback_v168" "$rollback_v173" "$rollback_v174" "$rollback_v175" "$rollback_v179" "$rollback_v196" "$rollback_v198" "$rollback_v199"; do
   validate_workflow_on_triggers "$workflow"
   validate_workflow_permissions "$workflow"
 
@@ -519,8 +525,8 @@ require_job_order "$release" "preflight" \
   'uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed' \
   'bash scripts/check-whatsapp-webhook-recertification.sh' \
   "Deno setup before executable webhook recertification"
-require_contains "$release" 'EXPECTED_LIVE_VERSION: "196"' "known live version baseline"
-require_contains "$release" 'EXPECTED_LIVE_BUNDLE_SHA: 086c494e2a43cb1c6b7ddf7027b7ee9ae7221dc40eec65c4adbd5891d270f195' "known live bundle baseline"
+require_contains "$release" 'EXPECTED_LIVE_VERSION: "199"' "known live version baseline"
+require_contains "$release" 'EXPECTED_LIVE_BUNDLE_SHA: d3b7f7e583548b49f58c21eb612937c3fad65abe42ebc03317fe25969f0f98bb' "known live bundle baseline"
 require_contains "$release" 'DB_PREREQ_RUN_ID: "51333159868"' "database prerequisite run binding"
 require_contains "$release" 'DB_PREREQ_SHA: ec80358934c8be41c7e9843adafbf3afe1389f48' "database prerequisite SHA binding"
 validate_release_prerequisite_artifact "$release"
@@ -529,9 +535,9 @@ require_contains "$release" '--use-api' "API-based source unbundling"
 require_contains "$release" 'target-source-manifest.json' "reviewed source manifest"
 require_contains "$release" 'live-source-manifest.json' "deployed source manifest"
 require_regex "$release" 'diff -u[[:space:]\\]*[[:space:]]*target-source-manifest.json[[:space:]\\]*[[:space:]]*live-source-manifest.json' "reviewed/live source equality"
-require_contains "$release" 'whatsapp-webhook-predeploy-v196.tar.gz' "v196 rollback source archive"
-require_contains "$release" 'whatsapp-webhook-predeploy-v196-source-manifest.json' "captured v196 rollback source manifest"
-reject_regex "$release" 'predeploy-v173|predeploy-v174|predeploy-v175|predeploy-v179' "stale v173/v174/v175/v179 rollback capture names in the v196 forward release lane"
+require_contains "$release" 'whatsapp-webhook-predeploy-v199.tar.gz' "v199 rollback source archive"
+require_contains "$release" 'whatsapp-webhook-predeploy-v199-source-manifest.json' "captured v199 rollback source manifest"
+reject_regex "$release" 'predeploy-v173|predeploy-v174|predeploy-v175|predeploy-v179' "stale v173/v174/v175/v179 rollback capture names in the v199 forward release lane"
 reject_regex "$release" 'EXPECTED_LIVE_VERSION: "173"|53ad71aa519a6a654bf88e8718b08f3a06039b71fa78d28481efd64e1342651c|40356978870' "stale v173 baseline or database prerequisite pin in the forward release lane"
 require_exact_count "$release" '\.version >= \$expected_version' 7 "live version floor paired with the exact bundle hash"
 reject_regex "$release" '\.version == \$expected_version' "exact live version equality, which breaks when Supabase raises versions without a deployment"
@@ -893,6 +899,112 @@ require_order "$rollback_v196" \
   "v196 rollback credential evidence scan" "Fail if access credential leaked into rollback evidence" \
   "v196 verified rollback evidence upload" "Upload verified rollback evidence"
 
+# v198 rollback authority preserves the live v198 source (7 Dec 2026 governed release) for the next protected release; historical rollback lanes remain separate.
+require_contains "$rollback_v198" 'ROLLBACK_TO_VERSION: "198"' "v198 rollback target version"
+require_contains "$rollback_v198" 'ROLLBACK_TO_BUNDLE_SHA: 874ee1017c0553060dc8066fa21dd4cf6eb3436d35b584f48f3c7ee8ff8b504b' "v198 rollback target bundle baseline"
+require_contains "$rollback_v198" 'whatsapp-webhook-predeploy-v198.tar.gz' "v198 rollback source archive"
+require_contains "$rollback_v198" 'whatsapp-webhook-predeploy-v198-source-manifest.json' "v198 captured source manifest"
+require_contains "$rollback_v198" 'ROLLBACK_SOURCE_CLOSURE_SHA256' "v198 captured source closure binding"
+require_contains "$rollback_v198" 'captured_source_closure_sha' "v198 captured source closure equality check"
+require_regex "$rollback_v198" 'diff -u[[:space:]\\]*[[:space:]]*source-rollback-artifact/whatsapp-webhook-predeploy-v198-source-manifest.json[[:space:]\\]*[[:space:]]*expected-rollback-source-manifest.json' "captured/extracted v198 source equality"
+reject_regex "$rollback_v198" 'click2apiWebhookAuth\.ts' "legacy v198 rollback dependency filename assertion"
+require_contains "$rollback_v198" 'source_run_id:' "v198 source release run input"
+require_contains "$rollback_v198" '"$api/attempts/$SOURCE_RUN_ATTEMPT"' "v198 requested-attempt source run validation"
+require_contains "$rollback_v198" '.conclusion == "cancelled"' "v198 recovery from a cancelled source run"
+require_contains "$rollback_v198" 'id: failure_scan' "v198 failure diagnostics credential scan step"
+require_contains "$rollback_v198" "if: failure() && steps.failure_scan.outcome == 'success'" "v198 failure upload gated on a clean credential scan"
+validate_rollback_run_guards "$rollback_v198"
+require_contains "$rollback_v198" '.head_branch == "main"' "v198 source run on protected main"
+require_contains "$rollback_v198" 'git merge-base --is-ancestor "$SOURCE_RELEASE_SHA" refs/remotes/origin/main' "v198 source release ancestry"
+require_contains "$rollback_v198" 'name: ${{ needs.preflight.outputs.package_name }}' "v198 retry-safe rollback package"
+require_contains "$rollback_v198" 'source_run_attempt:' "v198 source release attempt input"
+require_contains "$rollback_v198" 'source_release_sha:' "v198 source release SHA input"
+require_contains "$rollback_v198" '.path == ".github/workflows/whatsapp-webhook-production-release.yml"' "v198 forward workflow identity binding"
+require_contains "$rollback_v198" 'Run v198-compatible non-customer rollback smoke checks' "v198-compatible rollback smoke step"
+require_contains "$rollback_v198" 'test "$challenge_code" = "403"' "v198 rollback invalid challenge status"
+require_contains "$rollback_v198" '401:signature_missing) ;;' "v198 rollback sole unauthenticated POST profile"
+reject_regex "$rollback_v198" 'app_secret_not_configured' "v173-only unauthenticated POST tolerance in the v198 rollback"
+require_contains "$rollback_v198" 'production-v198-known-baseline' "v198 rollback smoke profile"
+require_contains "$rollback_v198" 'rollback-unauthenticated-post-status.txt' "v198 rollback observed POST status evidence"
+require_contains "$rollback_v198" 'unauthenticated_post_status' "v198 rollback observed POST status attestation"
+require_contains "$rollback_v198" 'unauthenticated_post_error' "v198 rollback observed POST error attestation"
+require_contains "$rollback_v198" 'test "$options_code" = "204"' "v198 rollback OPTIONS status"
+require_contains "$rollback_v198" 'preservedV198BundleSha256' "v198 preserved bundle attestation"
+require_contains "$rollback_v198" 'deployedRollbackBundleSha256' "v198 deployed rollback bundle attestation"
+require_contains "$rollback_v198" '.deployedRollbackBundleSha256 == .confirmedRollbackBundleSha256' "v198 rollback stable bundle assertion"
+require_regex "$rollback_v198" 'diff -u[[:space:]\\]*[[:space:]]*rollback-evidence/expected-rollback-source-manifest.json[[:space:]\\]*[[:space:]]*live-rollback-source-manifest.json' "v198 rollback/live source equality"
+require_order "$rollback_v198" \
+  "v198 rollback request identity" "Validate rollback request identity and current main" \
+  "v198 source release verification" "Verify source release run and resolve rollback artifact" \
+  "v198 immutable rollback package validation" "Download and validate immutable rollback package" \
+  "v198 expected rollback source manifest" "Build expected rollback source manifest" \
+  "v198 preflight live state validation" "Verify exact live state to be rolled back" \
+  "v198 rollback preflight attestation" "Build rollback preflight attestation" \
+  "v198 normalized rollback package upload" "Upload normalized rollback package" \
+  "v198 rollback package/live-state revalidation" "Revalidate rollback package and exact current live state" \
+  "v198 final rollback live-state recheck" "Recheck unchanged current main and live state immediately before rollback" \
+  "v198 named rollback deploy" "Execute named rollback only" \
+  "v198 rollback metadata verification" "Verify rollback deployment metadata" \
+  "v198 rollback bundle metadata confirmation" "Confirm stable rollback bundle metadata" \
+  "v198 restored source closure verification" "Verify restored source closure" \
+  "v198 rollback compatibility probes" "Run v198-compatible non-customer rollback smoke checks" \
+  "v198 rollback attestation" "Build rollback attestation" \
+  "v198 rollback credential evidence scan" "Fail if access credential leaked into rollback evidence" \
+  "v198 verified rollback evidence upload" "Upload verified rollback evidence"
+
+# v199 rollback authority preserves the live v199 source (28 Dec 2026 governed release) for the next protected release; historical rollback lanes remain separate.
+require_contains "$rollback_v199" 'ROLLBACK_TO_VERSION: "199"' "v199 rollback target version"
+require_contains "$rollback_v199" 'ROLLBACK_TO_BUNDLE_SHA: d3b7f7e583548b49f58c21eb612937c3fad65abe42ebc03317fe25969f0f98bb' "v199 rollback target bundle baseline"
+require_contains "$rollback_v199" 'whatsapp-webhook-predeploy-v199.tar.gz' "v199 rollback source archive"
+require_contains "$rollback_v199" 'whatsapp-webhook-predeploy-v199-source-manifest.json' "v199 captured source manifest"
+require_contains "$rollback_v199" 'ROLLBACK_SOURCE_CLOSURE_SHA256' "v199 captured source closure binding"
+require_contains "$rollback_v199" 'captured_source_closure_sha' "v199 captured source closure equality check"
+require_regex "$rollback_v199" 'diff -u[[:space:]\\]*[[:space:]]*source-rollback-artifact/whatsapp-webhook-predeploy-v199-source-manifest.json[[:space:]\\]*[[:space:]]*expected-rollback-source-manifest.json' "captured/extracted v199 source equality"
+reject_regex "$rollback_v199" 'click2apiWebhookAuth\.ts' "legacy v199 rollback dependency filename assertion"
+require_contains "$rollback_v199" 'source_run_id:' "v199 source release run input"
+require_contains "$rollback_v199" '"$api/attempts/$SOURCE_RUN_ATTEMPT"' "v199 requested-attempt source run validation"
+require_contains "$rollback_v199" '.conclusion == "cancelled"' "v199 recovery from a cancelled source run"
+require_contains "$rollback_v199" 'id: failure_scan' "v199 failure diagnostics credential scan step"
+require_contains "$rollback_v199" "if: failure() && steps.failure_scan.outcome == 'success'" "v199 failure upload gated on a clean credential scan"
+validate_rollback_run_guards "$rollback_v199"
+require_contains "$rollback_v199" '.head_branch == "main"' "v199 source run on protected main"
+require_contains "$rollback_v199" 'git merge-base --is-ancestor "$SOURCE_RELEASE_SHA" refs/remotes/origin/main' "v199 source release ancestry"
+require_contains "$rollback_v199" 'name: ${{ needs.preflight.outputs.package_name }}' "v199 retry-safe rollback package"
+require_contains "$rollback_v199" 'source_run_attempt:' "v199 source release attempt input"
+require_contains "$rollback_v199" 'source_release_sha:' "v199 source release SHA input"
+require_contains "$rollback_v199" '.path == ".github/workflows/whatsapp-webhook-production-release.yml"' "v199 forward workflow identity binding"
+require_contains "$rollback_v199" 'Run v199-compatible non-customer rollback smoke checks' "v199-compatible rollback smoke step"
+require_contains "$rollback_v199" 'test "$challenge_code" = "403"' "v199 rollback invalid challenge status"
+require_contains "$rollback_v199" '401:signature_missing) ;;' "v199 rollback sole unauthenticated POST profile"
+reject_regex "$rollback_v199" 'app_secret_not_configured' "v173-only unauthenticated POST tolerance in the v199 rollback"
+require_contains "$rollback_v199" 'production-v199-known-baseline' "v199 rollback smoke profile"
+require_contains "$rollback_v199" 'rollback-unauthenticated-post-status.txt' "v199 rollback observed POST status evidence"
+require_contains "$rollback_v199" 'unauthenticated_post_status' "v199 rollback observed POST status attestation"
+require_contains "$rollback_v199" 'unauthenticated_post_error' "v199 rollback observed POST error attestation"
+require_contains "$rollback_v199" 'test "$options_code" = "204"' "v199 rollback OPTIONS status"
+require_contains "$rollback_v199" 'preservedV199BundleSha256' "v199 preserved bundle attestation"
+require_contains "$rollback_v199" 'deployedRollbackBundleSha256' "v199 deployed rollback bundle attestation"
+require_contains "$rollback_v199" '.deployedRollbackBundleSha256 == .confirmedRollbackBundleSha256' "v199 rollback stable bundle assertion"
+require_regex "$rollback_v199" 'diff -u[[:space:]\\]*[[:space:]]*rollback-evidence/expected-rollback-source-manifest.json[[:space:]\\]*[[:space:]]*live-rollback-source-manifest.json' "v199 rollback/live source equality"
+require_order "$rollback_v199" \
+  "v199 rollback request identity" "Validate rollback request identity and current main" \
+  "v199 source release verification" "Verify source release run and resolve rollback artifact" \
+  "v199 immutable rollback package validation" "Download and validate immutable rollback package" \
+  "v199 expected rollback source manifest" "Build expected rollback source manifest" \
+  "v199 preflight live state validation" "Verify exact live state to be rolled back" \
+  "v199 rollback preflight attestation" "Build rollback preflight attestation" \
+  "v199 normalized rollback package upload" "Upload normalized rollback package" \
+  "v199 rollback package/live-state revalidation" "Revalidate rollback package and exact current live state" \
+  "v199 final rollback live-state recheck" "Recheck unchanged current main and live state immediately before rollback" \
+  "v199 named rollback deploy" "Execute named rollback only" \
+  "v199 rollback metadata verification" "Verify rollback deployment metadata" \
+  "v199 rollback bundle metadata confirmation" "Confirm stable rollback bundle metadata" \
+  "v199 restored source closure verification" "Verify restored source closure" \
+  "v199 rollback compatibility probes" "Run v199-compatible non-customer rollback smoke checks" \
+  "v199 rollback attestation" "Build rollback attestation" \
+  "v199 rollback credential evidence scan" "Fail if access credential leaked into rollback evidence" \
+  "v199 verified rollback evidence upload" "Upload verified rollback evidence"
+
 require_contains "$ownership" "Governed release plan:" "ownership release plan"
 require_contains "$ownership" "whatsapp-webhook-production-release.yml" "ownership forward release workflow"
 require_contains "$ownership" "whatsapp-webhook-production-rollback.yml" "ownership rollback workflow"
@@ -902,6 +1014,8 @@ require_contains "$ownership" "whatsapp-webhook-production-rollback-v174.yml" "o
 require_contains "$ownership" "whatsapp-webhook-production-rollback-v175.yml" "ownership v175 rollback workflow"
 require_contains "$ownership" "whatsapp-webhook-production-rollback-v179.yml" "ownership v179 rollback workflow"
 require_contains "$ownership" "whatsapp-webhook-production-rollback-v196.yml" "ownership v196 rollback workflow"
+require_contains "$ownership" "whatsapp-webhook-production-rollback-v198.yml" "ownership v198 rollback workflow"
+require_contains "$ownership" "whatsapp-webhook-production-rollback-v199.yml" "ownership v199 rollback workflow"
 
 bash -n "$manifest_test"
 bash -n "$governance_regression_test"

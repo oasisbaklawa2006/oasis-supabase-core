@@ -77,3 +77,25 @@ export function enumerateInboundPayloads(payload: unknown): unknown[] {
   }
   return singles.length > 0 ? singles : [payload];
 }
+
+/**
+ * The words the customer actually sent. Meta puts a caption inside the media object
+ * (`image.caption`), not on the message, so reading only `text.body` loses an order typed under a photo.
+ */
+export function cloudMessageText(message: unknown): string {
+  const msg = (message ?? {}) as {
+    text?: { body?: unknown };
+    image?: { caption?: unknown };
+    video?: { caption?: unknown };
+    document?: { caption?: unknown };
+    caption?: unknown;
+  };
+  const found = [
+    msg.text?.body,
+    msg.image?.caption,
+    msg.video?.caption,
+    msg.document?.caption,
+    msg.caption,
+  ].find((value) => typeof value === "string" && value !== "");
+  return typeof found === "string" ? found : "";
+}

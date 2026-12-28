@@ -46,6 +46,7 @@ class ForwardRecoveryTests(unittest.TestCase):
             ('[[ "$QA_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] ||', "true ||"),
             ('[[ "$QA_ARTIFACT_DIGEST" =~ ^(sha256:)?[0-9a-f]{64}$ ]] ||', "true ||"),
             ("id: forward_backup_upload", "id: renamed_upload"),
+            ("GENIE_QA_PRESERVATION_ALLOW_ADDED_COLUMNS: 'true'", "GENIE_QA_PRESERVATION_UNUSED: 'true'"),
         ]
         with tempfile.TemporaryDirectory() as folder:
             target = pathlib.Path(folder) / "workflow.yml"
@@ -60,6 +61,38 @@ class ForwardRecoveryTests(unittest.TestCase):
                     result = subprocess.run(["ruby", str(VALIDATOR), str(target)], capture_output=True, text=True)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("GENIE_QA_WORKFLOW_DENIED", result.stderr)
+
+    def test_projection_covers_every_protected_table(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("projection", ROOT / "scripts/genie-qa/preservation_projection.py")
+        projection = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(projection)
+        census = (ROOT / "scripts/genie-qa/forward_preservation.sql").read_text()
+        names = projection.tables(census)
+        self.assertEqual(len(names), 17)
+        columns = {name: ["id"] for name in names}
+        projected = projection.project(census, columns)
+        self.assertEqual(projected.count("e.key = ANY(ARRAY['id'])"), 34)
+        self.assertIn("BEGIN READ ONLY;", projected)
+        for bad in ({**columns, names[0]: []}, {**columns, names[0]: ["a'b"]},
+                    {name: ["id"] for name in names[1:]}):
+            with self.assertRaises(ValueError):
+                projection.project(census, bad)
+
+    def test_dropped_or_renamed_column_is_reported_without_rows(self):
+        script = ROOT / "scripts/genie-qa/preservation_projection.py"
+        with tempfile.TemporaryDirectory() as folder:
+            recorded = pathlib.Path(folder) / "recorded.json"
+            current = pathlib.Path(folder) / "current.json"
+            recorded.write_text('{"public.t": ["id", "name"]}')
+            for now, ok in (('["id", "name", "added"]', True), ('["id"]', False), ('["id", "title"]', False)):
+                with self.subTest(now=now):
+                    current.write_text('{"public.t": %s}' % now)
+                    result = subprocess.run(["python3", str(script), "check-columns", str(recorded), str(current)],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    if not ok:
+                        self.assertIn("public.t.name", result.stderr)
 
     def test_forward_preflight_is_direct_only_and_nonmutating(self):
         import importlib.util
