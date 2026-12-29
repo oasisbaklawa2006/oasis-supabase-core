@@ -138,7 +138,8 @@ Deno.test("sends the photo with the fidelity rules and only the chosen clean-up"
   assertStringIncludes(text, "Even out the lighting");
   assertEquals(text.includes("background"), false);
   assertStringIncludes(text, `"imageSize":"2K"`);
-  assertStringIncludes(text, `"maxOutputTokens":4096`);
+  // Google rejects the whole call with 400 if this model is given an output limit.
+  assertEquals(text.includes("maxOutputTokens"), false);
   assertStringIncludes(text, `"responseModalities":["TEXT","IMAGE"]`);
 });
 
