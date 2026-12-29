@@ -61,6 +61,7 @@ static_patterns = [
     "scripts/sql/observe-whatsapp-packet-ai-consumer-production-ticks.sql",
     "scripts/lib/whatsapp-packet-ai-consumer-v5-rollback-completion.json",
     "scripts/lib/whatsapp-packet-ai-consumer-v24-rollback-completion.json",
+    "scripts/lib/whatsapp-packet-ai-consumer-v32-rollback-completion.json",
     "scripts/check-admin-provision-user-production-first-deploy.sh",
     "scripts/tests/verify-check-admin-provision-user-production-first-deploy.sh",
     "scripts/sql/verify-admin-provision-user-production-db-prerequisites.sql",
