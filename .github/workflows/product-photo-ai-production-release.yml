@@ -1,19 +1,19 @@
-name: Product Photo AI Production First Deploy
+name: Product Photo AI Production Release
 
-# Deploys the one named function product-photo-ai for the first time. It does not change the database or any secret.
-# Spending stays off: product_photo_ai_policy_v1.enabled is false until a separately reviewed migration turns it on.
-# Rollback is `supabase functions delete product-photo-ai`, under a separate owner approval.
+# Deploys a new version of the one named function product-photo-ai. It does not change the database or any secret.
+# Whether it may spend is decided by product_photo_ai_policy_v1, which this workflow does not touch.
+# Rollback is a revert on main followed by this workflow again.
 
 on:
   workflow_dispatch:
     inputs:
       deploy:
-        description: 'Deploy the reviewed named product-photo-ai function to production'
+        description: 'Deploy the reviewed product-photo-ai function to production'
         required: true
         default: false
         type: boolean
       release_sha:
-        description: 'Exact Core main commit authorized for this production Edge first deployment'
+        description: 'Exact Core main commit authorized for this production Edge deployment'
         required: true
         type: string
 
@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: product-photo-ai-production-first-deploy
+  group: product-photo-ai-production-release
   cancel-in-progress: false
 
 env:
@@ -87,15 +87,15 @@ jobs:
         with:
           version: ${{ env.SUPABASE_CLI_VERSION }}
 
-      - name: Prove the function is absent from production
+      - name: Prove the function already runs in production
         shell: bash
         run: |
           set -euo pipefail
           http_code="$(curl -sS -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME")"
-          if [[ "$http_code" != "404" ]]; then
-            echo "::error::Expected product-photo-ai to be absent before its first deploy (status ${http_code})" >&2
+          if [[ "$http_code" != "200" ]]; then
+            echo "::error::Expected product-photo-ai to be deployed already (status ${http_code})" >&2
             exit 1
           fi
 
@@ -111,7 +111,7 @@ jobs:
           done
 
   deploy:
-    name: Approved named product-photo-ai first deployment
+    name: Approved named product-photo-ai deployment
     needs: preflight
     if: github.event_name == 'workflow_dispatch' && inputs.deploy == true
     runs-on: ubuntu-24.04
@@ -133,7 +133,7 @@ jobs:
         with:
           version: ${{ env.SUPABASE_CLI_VERSION }}
 
-      - name: Re-bind the write to the approved current main and an absent function
+      - name: Re-bind the write to the approved current main and record the running version
         shell: bash
         run: |
           set -euo pipefail
@@ -142,10 +142,9 @@ jobs:
           test "$GITHUB_SHA" = "$RELEASE_SHA_INPUT"
           git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
           test "$(git rev-parse refs/remotes/origin/main)" = "$GITHUB_SHA"
-          http_code="$(curl -sS -o /dev/null -w '%{http_code}' \
-            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
-            "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME")"
-          test "$http_code" = "404"
+          curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$SUPABASE_PROJECT_REF/functions/$FUNCTION_NAME" \
+            -o live-function-before.json
           python3 scripts/edge-function-source-manifest.py \
             supabase/functions "$FUNCTION_NAME" --output target-source-manifest.json
 
@@ -187,8 +186,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: product-photo-ai-first-deploy-${{ github.sha }}-${{ github.run_attempt }}
+          name: product-photo-ai-release-${{ github.sha }}-${{ github.run_attempt }}
           path: |
+            live-function-before.json
             live-function-after.json
             target-source-manifest.json
             live-source-manifest.json
