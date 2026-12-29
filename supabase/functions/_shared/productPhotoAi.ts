@@ -139,10 +139,7 @@ export function readPhotoRequest(value: unknown): PhotoRequest | null {
 
 const OPERATION_TEXT = new Map(Object.entries(OPERATIONS));
 
-function providerBody(
-  request: PhotoRequest,
-  maxOutputTokens: number,
-): Record<string, unknown> {
+function providerBody(request: PhotoRequest): Record<string, unknown> {
   const changes = request.operations.map((operation) =>
     `- ${OPERATION_TEXT.get(operation)}`
   ).join("\n");
@@ -160,7 +157,7 @@ function providerBody(
       // Google documents both for an edit; "IMAGE" alone is only shown for upscaling.
       responseModalities: ["TEXT", "IMAGE"],
       imageConfig: { imageSize: "2K" },
-      maxOutputTokens,
+      // No maxOutputTokens: this model rejects it. The ledger switches clean-up off if a charge exceeds its hold.
     },
   };
 }
@@ -254,7 +251,7 @@ export async function cleanUpPhoto(
   let providerStatus: number | undefined;
   const answer = await deps.generate(
     reservation.model,
-    providerBody(request, reservation.max_output_tokens),
+    providerBody(request),
   ).then(
     (reply) => {
       providerStatus = reply.status;
