@@ -120,7 +120,11 @@ Deno.serve(async (req) => {
           body: JSON.stringify(body),
         },
       );
-      return { status: reply.status, body: await reply.json() };
+      // A refusal is not always JSON; its status still has to reach the report.
+      return {
+        status: reply.status,
+        body: await reply.json().catch(() => null),
+      };
     },
     async settle(settlement) {
       const { data, error } = await ledger.rpc("settle_product_photo_ai_v1", {
@@ -134,10 +138,21 @@ Deno.serve(async (req) => {
       if (error || !data) throw new Error("settle unavailable");
       return data;
     },
+    report(problem) {
+      console.error(
+        JSON.stringify({ event: "photo_provider_problem", ...problem }),
+      );
+    },
   };
 
   const result = await cleanUpPhoto(request, deps);
-  if (!result.ok) return json({ error: result.error }, result.status, origin);
+  if (!result.ok) {
+    return json(
+      { error: result.error, providerStatus: result.providerStatus },
+      result.status,
+      origin,
+    );
+  }
   return json(
     {
       mimeType: result.mimeType,

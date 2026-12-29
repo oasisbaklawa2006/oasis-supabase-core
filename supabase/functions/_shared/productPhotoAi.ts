@@ -50,6 +50,13 @@ export type Settlement = {
   responseId: string | null;
 };
 
+/** Why a paid call gave no photo. Holds no key and no image. */
+export type ProviderProblem = {
+  status: number | null;
+  code: string | null;
+  detail: string | null;
+};
+
 export type PhotoDeps = {
   reserve(request: PhotoRequest, sourceSha256: string): Promise<Reservation>;
   generate(
@@ -59,11 +66,12 @@ export type PhotoDeps = {
   settle(
     settlement: Settlement,
   ): Promise<{ status?: string; violation?: string | null }>;
+  report?(problem: ProviderProblem): void;
 };
 
 export type PhotoResult =
   | { ok: true; mimeType: string; imageBase64: string; model: string }
-  | { ok: false; status: number; error: string };
+  | { ok: false; status: number; error: string; providerStatus?: number };
 
 /** The type comes from the bytes, never from what the caller or the model says it is. */
 function photoType(bytes: Uint8Array): string | null {
@@ -149,7 +157,8 @@ function providerBody(
       ],
     }],
     generationConfig: {
-      responseModalities: ["IMAGE"],
+      // Google documents both for an edit; "IMAGE" alone is only shown for upscaling.
+      responseModalities: ["TEXT", "IMAGE"],
       imageConfig: { imageSize: "2K" },
       maxOutputTokens,
     },
@@ -211,6 +220,23 @@ const FAILED = {
   error: "The photo could not be cleaned up",
 } as const;
 
+const text = (value: unknown, limit: number) =>
+  typeof value === "string" ? value.slice(0, limit) : null;
+
+function problemIn(reply: { status: number; body: unknown }): ProviderProblem {
+  const body = record(reply.body);
+  const error = record(body.error);
+  const first = record(
+    Array.isArray(body.candidates) ? body.candidates[0] : null,
+  );
+  return {
+    status: reply.status,
+    code: text(error.status, 60) ?? text(first.finishReason, 60) ??
+      text(record(body.promptFeedback).blockReason, 60),
+    detail: text(error.message, 300),
+  };
+}
+
 export async function cleanUpPhoto(
   request: PhotoRequest,
   deps: PhotoDeps,
@@ -225,12 +251,25 @@ export async function cleanUpPhoto(
     return { ok: false, ...REFUSALS[reservation.refused] };
   }
 
+  let providerStatus: number | undefined;
   const answer = await deps.generate(
     reservation.model,
     providerBody(request, reservation.max_output_tokens),
   ).then(
-    (reply) => reply.status === 200 ? readAnswer(reply.body) : null,
-    () => null,
+    (reply) => {
+      providerStatus = reply.status;
+      const read = reply.status === 200 ? readAnswer(reply.body) : null;
+      if (!read?.photo) deps.report?.(problemIn(reply));
+      return read;
+    },
+    (error: unknown) => {
+      deps.report?.({
+        status: null,
+        code: error instanceof Error ? error.name : null,
+        detail: null,
+      });
+      return null;
+    },
   );
   // Without verified usage the ledger keeps the full hold.
   const verified = answer?.verified ? answer : null;
@@ -250,7 +289,7 @@ export async function cleanUpPhoto(
   if (
     settlement.status !== "settled" || settlement.violation || !answer?.photo ||
     typeof answer.imageBase64 !== "string"
-  ) return FAILED;
+  ) return providerStatus ? { ...FAILED, providerStatus } : FAILED;
   return {
     ok: true,
     mimeType: answer.photo.mimeType,

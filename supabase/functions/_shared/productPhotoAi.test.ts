@@ -139,6 +139,53 @@ Deno.test("sends the photo with the fidelity rules and only the chosen clean-up"
   assertEquals(text.includes("background"), false);
   assertStringIncludes(text, `"imageSize":"2K"`);
   assertStringIncludes(text, `"maxOutputTokens":4096`);
+  assertStringIncludes(text, `"responseModalities":["TEXT","IMAGE"]`);
+});
+
+Deno.test("says why the provider gave no photo", async () => {
+  const reasons: unknown[] = [];
+  const report = (reason: unknown) => void reasons.push(reason);
+  const rejected = await cleanUpPhoto(
+    request(),
+    deps({
+      report,
+      generate: () =>
+        Promise.resolve({
+          status: 429,
+          body: {
+            error: {
+              status: "RESOURCE_EXHAUSTED",
+              message: "q".repeat(900),
+            },
+          },
+        }),
+    }).value,
+  );
+  assertEquals(rejected, {
+    ok: false,
+    status: 502,
+    error: "The photo could not be cleaned up",
+    providerStatus: 429,
+  });
+  await cleanUpPhoto(
+    request(),
+    deps({ report, generate: () => Promise.reject(new TypeError("x")) }).value,
+  );
+  await cleanUpPhoto(
+    request(),
+    deps({
+      report,
+      generate: () =>
+        Promise.resolve(
+          reply({ candidates: [{ finishReason: "IMAGE_SAFETY" }] }),
+        ),
+    }).value,
+  );
+  assertEquals(reasons, [
+    { status: 429, code: "RESOURCE_EXHAUSTED", detail: "q".repeat(300) },
+    { status: null, code: "TypeError", detail: null },
+    { status: 200, code: "IMAGE_SAFETY", detail: null },
+  ]);
 });
 
 Deno.test("makes no paid call when the budget refuses or cannot be read", async () => {
