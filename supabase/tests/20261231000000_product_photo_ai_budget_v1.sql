@@ -2,7 +2,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(24);
+select plan(25);
 
 insert into auth.users (id, email) values
   ('7b000000-0000-4000-8000-000000000001', 'photo-staff@example.test'),
@@ -27,7 +27,9 @@ select ok(has_function_privilege('service_role', 'public.reserve_product_photo_a
 select ok(not has_table_privilege('authenticated', 'public.product_photo_ai_requests_v1', 'select')
   and not has_table_privilege('service_role', 'public.product_photo_ai_policy_v1', 'update'), 'no direct table access, so no caller can raise a limit');
 
-select is(pg_temp.reserve(), '{"refused": "disabled"}'::jsonb, 'photo AI is off until a reviewed migration switches it on');
+select is((select enabled from public.product_photo_ai_policy_v1), true, 'switched on by 20261231050000');
+update public.product_photo_ai_policy_v1 set enabled = false;
+select is(pg_temp.reserve(), '{"refused": "disabled"}'::jsonb, 'nothing is reserved while photo AI is off');
 select throws_ok($$update public.product_photo_ai_policy_v1 set company_month_micro_usd = 25000001$$, '23514', null, 'the monthly ceiling cannot be raised in place');
 update public.product_photo_ai_policy_v1 set enabled = true;
 
