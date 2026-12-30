@@ -80,7 +80,7 @@ select results_eq(
 select lives_ok($$select public.set_ops_triage_team_owner_v1('SALES','70000000-0000-4000-8000-000000000002')$$, 'admin sets the sales owner');
 select lives_ok($$select public.set_ops_triage_team_owner_v1('OPERATIONS','70000000-0000-4000-8000-000000000003')$$, 'admin sets the operations owner');
 select is((select owner_id from public.list_ops_triage_team_owners_v1() where team = 'SALES'), '70000000-0000-4000-8000-000000000002'::uuid, 'admin reads the sales owner back');
-select is((select count(*) from public.list_ops_triage_team_owners_v1()), 5::bigint, 'every team is listed, set or not');
+select is((select count(*) from public.list_ops_triage_team_owners_v1()), 6::bigint, 'every team is listed, set or not');
 
 truncate triage_run;
 insert into triage_run select public.sync_ops_triage_items_v1(30, before_midnight_ist) from triage_clock;
