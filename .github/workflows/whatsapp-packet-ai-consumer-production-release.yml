@@ -36,7 +36,7 @@ env:
   SUPABASE_PROJECT_REF: tcxvcatsqqertcnycuop
   FUNCTION_NAME: whatsapp-packet-ai-consumer
   # Live baseline this release replaces (Core #717). Any drift fails closed.
-  EXPECTED_LIVE_VERSION: "32"
+  EXPECTED_LIVE_VERSION: "35"
   EXPECTED_LIVE_BUNDLE_SHA: 95aa7c8167fb1fb36ded8e08ed123a5867deb7905923c8450ba6bbb83fe03d8c
   # Complete bundled dependency closure of the reviewed candidate (consumer, worker,
   # sanitizer, media fetch, provider, retry contract, type module), not the entrypoint alone.
