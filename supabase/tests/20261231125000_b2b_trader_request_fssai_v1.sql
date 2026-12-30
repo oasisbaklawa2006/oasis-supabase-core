@@ -1,5 +1,5 @@
 begin;
--- SQL contract for migration 20261231130000_b2b_trader_request_fssai_v1.sql
+-- SQL contract for migration 20261231125000_b2b_trader_request_fssai_v1.sql
 select plan(10);
 
 insert into auth.users (id, email) values ('c9230000-0000-4000-8000-000000000021', 'b2b923-admin@example.test');
