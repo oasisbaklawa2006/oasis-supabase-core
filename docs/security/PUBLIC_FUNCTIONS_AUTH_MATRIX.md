@@ -21,7 +21,7 @@ keeps its previous behaviour until each function is released**.
 | `msg91-webhook` | false / false | `x-msg91-webhook-secret` equal to `MSG91_WEBHOOK_SECRET`; 503 when unset |
 | `notify-event` | **true** / false | Bearer service-role key, or internal-staff JWT |
 | `oasis-ai-chat` | not declared / false | Bearer JWT (`auth.getUser`) and `is_internal_staff` |
-| `payment-provider-create-session` | false / not deployed | Buyer JWT verified with Auth; `/callback` verifies the Easebuzz SHA-512 hash |
+| `payment-provider-create-session` | false / not deployed | Buyer JWT verified with Auth; `/callback` (browser return and webhook) verifies the Easebuzz SHA-512 hash. Production: live Easebuzz, off unless `EASEBUZZ_ENABLED=true` |
 | `public-order-tracking` | false / false | Possession of the order's `tracking_token` (10+ characters). No rate limit |
 | `razorpay-webhook` | false / not deployed | HMAC-SHA256 `x-razorpay-signature` over the raw body |
 | `retail-checkout` | false / not deployed | Retail guest session token; issued after MSG91 phone verification |

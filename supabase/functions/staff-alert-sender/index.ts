@@ -9,6 +9,11 @@ const ENDPOINT = "https://crm.click2api.in/api/v1/messages";
 // Five sends of at most 20s each stay inside the two-minute claim lease.
 const BATCH = 5;
 const TEMPLATE_LANGUAGE = "en";
+const TEMPLATE_NAMES = {
+  new_message: "staff_new_message",
+  unclaimed: "staff_unclaimed_message",
+  new_order: "staff_new_order",
+} as const;
 const JSON_HEADERS = {
   "Content-Type": "application/json",
   "Cache-Control": "no-store",
@@ -18,7 +23,7 @@ const JSON_HEADERS = {
 export type StaffAlert = {
   alert_id: string;
   lease_token: string;
-  kind: "new_message" | "unclaimed";
+  kind: "new_message" | "unclaimed" | "new_order";
   phone_e164: string;
   customer_label: string;
   message_at: string;
@@ -58,9 +63,7 @@ export function alertPayload(alert: StaffAlert, now: Date) {
     to: alert.phone_e164.replace(/^\+/, ""),
     type: "template",
     template: {
-      name: alert.kind === "unclaimed"
-        ? "staff_unclaimed_message"
-        : "staff_new_message",
+      name: TEMPLATE_NAMES[alert.kind],
       language: { code: TEMPLATE_LANGUAGE },
       components: [{
         type: "body",

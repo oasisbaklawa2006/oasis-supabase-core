@@ -75,6 +75,9 @@ Deno.test("templates carry the customer, then IST time or minutes waited", () =>
       .template;
   assertEquals(late.name, "staff_unclaimed_message");
   assertEquals(late.components[0].parameters[1].text, "20");
+  const order =
+    alertPayload({ ...alert(1), kind: "new_order" }, new Date()).template;
+  assertEquals(order.name, "staff_new_order");
 });
 
 Deno.test("a wrong secret claims and sends nothing", async () => {
