@@ -170,8 +170,8 @@ select is(
 );
 select is(
   (select status from public.companies where id=(select resolved_company_id from public.b2b_applications where contact_email='prelogin-cert@example.invalid')),
-  'pending'::text,
-  'new company stays pending until verified identity claims approval'
+  'approved'::text,
+  'new company is an approved customer before the buyer signs in'
 );
 
 -- Wrong verified phone must not claim the approved request.
