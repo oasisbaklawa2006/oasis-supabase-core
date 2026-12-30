@@ -223,3 +223,6 @@ begin
   );
 end;
 $$;
+
+revoke all on function public.whatsapp_enqueue_autonomy_clarification_v1(uuid, text) from public, anon, authenticated;
+grant execute on function public.whatsapp_enqueue_autonomy_clarification_v1(uuid, text) to service_role;
