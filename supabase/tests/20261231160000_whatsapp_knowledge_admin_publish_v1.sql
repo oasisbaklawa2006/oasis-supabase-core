@@ -1,4 +1,4 @@
--- Contract test for supabase/migrations/20261231130000_whatsapp_knowledge_admin_publish_v1.sql
+-- Contract test for supabase/migrations/20261231160000_whatsapp_knowledge_admin_publish_v1.sql
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
