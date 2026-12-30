@@ -40,6 +40,7 @@ static_patterns = [
     "scripts/lib/whatsapp-content-interpret-v37-rollback-completion.json",
     "scripts/lib/whatsapp-packet-ai-worker-v39-rollback-completion.json",
     "scripts/lib/whatsapp-packet-ai-worker-v43-rollback-completion.json",
+    "scripts/lib/whatsapp-packet-ai-worker-v51-rollback-completion.json",
     "scripts/check-edge-function-auth-registry.sh",
     "scripts/check-edge-function-source-reconciliation.sh",
     "scripts/check-whatsapp-webhook-recertification.sh",

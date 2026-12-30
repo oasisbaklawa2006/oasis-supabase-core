@@ -1,0 +1,51 @@
+{
+  "description": "Live v51 bundle deployed by run 51482325773 from the provenance commit (the platform version has moved since the deploy; the bundle hash identifies it). Hashes are taken from that commit; rollback capture checks every retrieved file against them and fails closed on any difference. Only the type-only module is absent from a download.",
+  "function": "whatsapp-packet-ai-worker",
+  "liveVersion": 51,
+  "liveBundleSha256": "c2a451d21a625e9e5b797ce21f87f05dacc56fe63e184d694bd7bfc03e9cf900",
+  "provenanceCommit": "47828c0150f7d724cc73dc6da7ac720b559d0b70",
+  "expectedClosureSha256": "ade7fb306e13d61324933e225f75aae16e4e234488b76093020b151ae1550976",
+  "retrievedFiles": [
+    {
+      "path": "_shared/adminProvisionUser.ts",
+      "sha256": "2adcde0ac104d0d132b2c0032c58bbc8fcefb24700c640080f19322f0309d11c"
+    },
+    {
+      "path": "_shared/geminiProvider.ts",
+      "sha256": "78e8b59fcf0e1894ffafca0fbbe1a5a34f66ad9fe6f0ec94a1aac2ab99a7dd2d"
+    },
+    {
+      "path": "_shared/integrationRetryContract.ts",
+      "sha256": "6a73f0f0bf0476c157e39d64747e8240ac58ba0793d7c643c51e708a45b7b533"
+    },
+    {
+      "path": "_shared/trustedServiceRoleAuthorization.ts",
+      "sha256": "1726d787a736ace6d76581d4af8cbd646a68138ea2099b5bb0d8fe83c98f16a2"
+    },
+    {
+      "path": "_shared/whatsappGovernedMediaFetch.ts",
+      "sha256": "b39dde449f830b3eb455547758a5c1626884d5a5f0aa123f46b805091ad6e120"
+    },
+    {
+      "path": "_shared/whatsappWebhookSecurity.ts",
+      "sha256": "136cb74cd965d440862e53641a871f9462ff052dd765a8160b14d702721eee88"
+    },
+    {
+      "path": "whatsapp-content-interpret/sanitize.ts",
+      "sha256": "50f25972c3dccc28bf724fe6ad3c9383471b3453ce952e685fe36bec968aeac8"
+    },
+    {
+      "path": "whatsapp-packet-ai-worker/index.ts",
+      "sha256": "cb0ac9be266f281970689a5159b095cb8c512c9be5cb072ee973a4fb2557e9b8"
+    }
+  ],
+  "completions": [
+    {
+      "path": "whatsapp-content-interpret/types.ts",
+      "sha256": "9ae086f43ebffd50bd17f10ac35f12d579505fac09efba0d67048c0642210a8c",
+      "gitBlob": "280a197a532802ec93ef65d89991ce6e8e8a8b8e",
+      "importedBy": "whatsapp-content-interpret/sanitize.ts",
+      "kind": "type-only"
+    }
+  ]
+}
