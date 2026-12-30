@@ -281,20 +281,91 @@ export type KnowledgeSnapshot = {
   knowledge: Record<string, unknown>;
 };
 
-const MAX_KNOWLEDGE_CONTEXT_CHARS = 12000;
+// About 15,000 tokens: room for roughly 500 products in the compact form below.
+const MAX_KNOWLEDGE_CONTEXT_CHARS = 60000;
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+
+/** One catalogue value on one line: it can never add a field or a line of its own. */
+const cell = (value: unknown): string =>
+  typeof value === "string" ? value.replace(/[\r\n|;]+/g, " ").trim() : "";
+
+/** Groups every term Core mapped to a SKU, leaving out the SKU and name already on its line. */
+function otherNamesBySku(
+  terminology: Record<string, unknown>,
+): Map<string, string[]> {
+  const bySku = new Map<string, string[]>();
+  for (const [term, sku] of Object.entries(terminology)) {
+    if (typeof sku !== "string") continue;
+    bySku.set(sku, [...(bySku.get(sku) ?? []), term]);
+  }
+  return bySku;
+}
+
+function productLines(knowledge: Record<string, unknown>): string[] {
+  const terms = otherNamesBySku(asRecord(knowledge.terminology));
+  return Object.entries(asRecord(knowledge.sku_map)).map(([sku, raw]) => {
+    const product = asRecord(raw);
+    const name = cell(product.name);
+    const seen = new Set([sku.toLowerCase(), name.toLowerCase()]);
+    const otherNames = [product.short_name_ref, ...(terms.get(sku) ?? [])]
+      .map(cell)
+      .filter((value) => {
+        const key = value.toLowerCase();
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    return [
+      cell(sku),
+      name,
+      cell(product.family),
+      cell(product.packaging_code),
+      otherNames.join("; "),
+    ].join("|");
+  });
+}
+
+/**
+ * The model needs the products, their other names, packaging and the ambiguous terms. Provenance ids and the
+ * repeated lookup tables stay in Core; sending them made any catalogue beyond a few products exceed the ceiling.
+ */
+function compactKnowledge(knowledge: Record<string, unknown>): string {
+  if (Object.keys(asRecord(knowledge.sku_map)).length === 0) {
+    const { source_catalogue_version_ids: _provenance, ...rest } = knowledge;
+    return `knowledge=${JSON.stringify(rest)}`;
+  }
+  const packaging = Object.entries(asRecord(knowledge.packaging)).map((
+    [code, raw],
+  ) => `${cell(code)}|${cell(asRecord(raw).unit)}`);
+  const ambiguous = Array.isArray(knowledge.ambiguous_terms)
+    ? knowledge.ambiguous_terms.map(cell).filter(Boolean)
+    : [];
+  return [
+    "products (sku|name|family|packaging|other names):",
+    ...productLines(knowledge),
+    "packaging (code|unit):",
+    ...packaging,
+    "ambiguous terms (ask which product is meant, never guess):",
+    ambiguous.join("; "),
+  ].join("\n");
+}
 
 export function formatKnowledgeSnapshotContext(
   snapshot: KnowledgeSnapshot,
 ): string {
-  const knowledgeJson = JSON.stringify(snapshot.knowledge);
-  if (knowledgeJson.length > MAX_KNOWLEDGE_CONTEXT_CHARS) {
+  const knowledge = compactKnowledge(snapshot.knowledge);
+  if (knowledge.length > MAX_KNOWLEDGE_CONTEXT_CHARS) {
     throw new Error("KNOWLEDGE_SNAPSHOT_CONTEXT_TOO_LARGE");
   }
   return [
     "Governed intelligence knowledge snapshot",
     `schema_version=${snapshot.schema_version}`,
     `content_checksum=${snapshot.content_checksum}`,
-    `knowledge=${knowledgeJson}`,
+    knowledge,
   ].join("\n");
 }
 
