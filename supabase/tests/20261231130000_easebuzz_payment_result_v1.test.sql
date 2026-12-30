@@ -13,14 +13,14 @@ select ok(not has_function_privilege('anon', 'public.apply_easebuzz_payment_resu
 select lives_ok($test$
 DO $gw$
 DECLARE
-  v_staff uuid := '9f790000-0000-0000-0000-000000000001';
-  v_company uuid := '9f790000-0000-0000-0000-000000000010';
-  v_order uuid := '9f790000-0000-0000-0000-000000000020';
-  v_pi uuid := '9f790000-0000-0000-0000-000000000030';
-  v_version uuid := '9f790000-0000-0000-0000-000000000040';
-  v_intent uuid := '9f790000-0000-0000-0000-000000000050';
+  v_staff uuid := 'eb5e0000-0000-0000-0000-000000000001';
+  v_company uuid := 'eb5e0000-0000-0000-0000-000000000010';
+  v_order uuid := 'eb5e0000-0000-0000-0000-000000000020';
+  v_pi uuid := 'eb5e0000-0000-0000-0000-000000000030';
+  v_version uuid := 'eb5e0000-0000-0000-0000-000000000040';
+  v_intent uuid := 'eb5e0000-0000-0000-0000-000000000050';
   v_result jsonb;
-  v_snapshot jsonb := jsonb_build_object('order_id', '9f790000-0000-0000-0000-000000000020',
+  v_snapshot jsonb := jsonb_build_object('order_id', 'eb5e0000-0000-0000-0000-000000000020',
     'lines', jsonb_build_array(jsonb_build_object('quantity', 1)));
 BEGIN
   set local session_replication_role = replica;
