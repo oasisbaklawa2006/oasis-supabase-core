@@ -139,10 +139,10 @@ jobs:
         run: deno test --allow-env supabase/functions/submit-central-scan/proof.test.ts supabase/functions/submit-central-scan/index.test.ts
       - name: Typecheck QA Buyer payment Edge entrypoint
         if: needs.path-scope.outputs.edge_static == 'true'
-        run: deno check supabase/functions/payment-provider-create-session/index.ts supabase/functions/_shared/qaBuyerPayment.test.ts
+        run: deno check supabase/functions/payment-provider-create-session/index.ts supabase/functions/_shared/qaBuyerPayment.test.ts supabase/functions/_shared/easebuzzPayment.test.ts
       - name: Test QA Buyer payment and quote contracts (offline)
         if: needs.path-scope.outputs.edge_static == 'true'
-        run: deno test supabase/functions/_shared/qaBuyerPayment.test.ts supabase/functions/_shared/paymentProviderSessionContract.test.ts
+        run: deno test supabase/functions/_shared/qaBuyerPayment.test.ts supabase/functions/_shared/paymentProviderSessionContract.test.ts supabase/functions/_shared/easebuzzPayment.test.ts
       - name: Validate WhatsApp Gemini retry contract
         if: needs.path-scope.outputs.edge_static == 'true'
         run: bash scripts/check-whatsapp-gemini-retry-contract.sh
