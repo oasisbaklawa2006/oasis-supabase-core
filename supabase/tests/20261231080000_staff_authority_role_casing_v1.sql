@@ -1,5 +1,6 @@
+-- Contract for 20261231080000_staff_authority_role_casing_v1.
 BEGIN;
-SELECT plan(8);
+SELECT plan(11);
 
 INSERT INTO auth.users (id, email) VALUES
   ('c0000000-0000-4000-8000-000000000001', 'casing-super@t.test'),
@@ -35,6 +36,13 @@ SELECT set_config('request.jwt.claims', '{"sub":"c0000000-0000-4000-8000-0000000
 SELECT set_config('request.jwt.claim.sub', 'c0000000-0000-4000-8000-000000000003', true);
 SELECT throws_ok($$SELECT public.revoke_staff_user('c0000000-0000-4000-8000-000000000004', 'test')$$,
   '42501', NULL, 'operations manager cannot revoke');
+
+SELECT ok(NOT has_function_privilege('authenticated', 'public.can_grant_staff_role(uuid, text)', 'EXECUTE'),
+  'authenticated cannot call can_grant_staff_role');
+SELECT ok(NOT has_function_privilege('authenticated', 'public.grant_staff_role(uuid, text, text, text, uuid, text, text)', 'EXECUTE'),
+  'authenticated cannot call grant_staff_role');
+SELECT ok(NOT has_function_privilege('anon', 'public.revoke_staff_user(uuid, text)', 'EXECUTE'),
+  'anon cannot call revoke_staff_user');
 
 SELECT * FROM finish();
 ROLLBACK;

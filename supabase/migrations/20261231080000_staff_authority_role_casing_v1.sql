@@ -174,3 +174,10 @@ BEGIN
   RETURN v_user;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.can_grant_staff_role(uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.can_grant_staff_role(uuid, text) TO service_role;
+REVOKE ALL ON FUNCTION public.grant_staff_role(uuid, text, text, text, uuid, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.grant_staff_role(uuid, text, text, text, uuid, text, text) TO service_role;
+REVOKE ALL ON FUNCTION public.revoke_staff_user(uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.revoke_staff_user(uuid, text) TO authenticated;
