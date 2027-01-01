@@ -44,16 +44,16 @@ select ok(
   'order-item insert policy cannot be reached by Security through buyer or staff branch'
 );
 
+-- Direct buyer line updates were removed by 20270101090000.
 select ok(
-  position('IS_INTERNAL_STAFF' in upper(coalesce((select qual from pg_policies where schemaname='public' and tablename='order_items' and policyname='Buyers update own order_items'),'')))>0
-  and position('NOT' in upper(coalesce((select qual from pg_policies where schemaname='public' and tablename='order_items' and policyname='Buyers update own order_items'),'')))>0,
-  'buyer order-item update excludes every internal staff identity'
+  not exists(select 1 from pg_policies where schemaname='public' and tablename='order_items' and policyname='Buyers update own order_items'),
+  'no buyer order-item update policy exists'
 );
 
+-- Direct buyer line deletes were removed by 20270101090000.
 select ok(
-  position('IS_INTERNAL_STAFF' in upper(coalesce((select qual from pg_policies where schemaname='public' and tablename='order_items' and policyname='Buyers delete own order_items'),'')))>0
-  and position('NOT' in upper(coalesce((select qual from pg_policies where schemaname='public' and tablename='order_items' and policyname='Buyers delete own order_items'),'')))>0,
-  'buyer order-item delete excludes every internal staff identity'
+  not exists(select 1 from pg_policies where schemaname='public' and tablename='order_items' and policyname='Buyers delete own order_items'),
+  'no buyer order-item delete policy exists'
 );
 
 select * from finish();
