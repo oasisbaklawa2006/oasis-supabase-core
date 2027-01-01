@@ -1,4 +1,4 @@
--- Contract for migration 20270101110000_staff_profile_approval_v1.sql.
+-- Contract for migration 20270101140000_staff_profile_approval_v1.sql.
 begin;
 select plan(3);
 
