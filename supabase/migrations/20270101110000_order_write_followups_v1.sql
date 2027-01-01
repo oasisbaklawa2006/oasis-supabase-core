@@ -9,8 +9,8 @@ create policy "Buyers insert own company orders"
   with check (
     (
       public.is_internal_staff(auth.uid())
-      and upper(coalesce(public.get_user_role(auth.uid()),'')) not in
-        ('GATE_SECURITY','SECURITY_CONTROL')
+      and not (upper(coalesce(public.get_user_role(auth.uid()),'')) in
+        ('GATE_SECURITY','SECURITY_CONTROL'))
     )
     or upper(coalesce(public.get_user_role(auth.uid()),'')) in ('ADMIN','SUPER_ADMIN')
   );

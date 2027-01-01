@@ -78,4 +78,9 @@ create policy "Buyers see own company, admins see all"
 drop policy if exists "Internal staff read product_pricing_rules" on public.product_pricing_rules;
 create policy "Internal staff read product_pricing_rules"
   on public.product_pricing_rules for select to authenticated
-  using (public.staff_read_scope_v1('pricing'));
+  using (
+    -- finance_auditor is in the approved table but is not an internal staff role.
+    (public.is_internal_staff(auth.uid())
+     or upper(coalesce(public.get_user_role(auth.uid()),'')) = 'FINANCE_AUDITOR')
+    and public.staff_read_scope_v1('pricing')
+  );
