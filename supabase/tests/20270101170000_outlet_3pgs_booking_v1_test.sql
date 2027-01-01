@@ -1,6 +1,6 @@
 -- Contract for 20270101170000_outlet_3pgs_booking_v1.
 BEGIN;
-SELECT plan(59);
+SELECT plan(63);
 
 INSERT INTO auth.users (id, email) VALUES
   ('0c7e0000-0000-4000-8000-000000000001', 'outlet-a@outlet.test'),
@@ -51,13 +51,21 @@ SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000001","r
 SELECT is(public.booking_3pgs_context_v1()->>'outlet_code', 'saket', 'the outlet comes from the login');
 SELECT is((SELECT available_qty FROM public.booking_3pgs_items_v1() WHERE sku = 'OUT-TEST-1'), 10::numeric,
   'the outlet sees free stock');
-SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 6, 'a-1')).reserved_qty,
+SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 6, 'a-1', 'SO-a-1', current_date + 3)).reserved_qty,
   6::numeric, 'free stock is held at once');
-SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 6, 'a-1')).reserved_qty,
+SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 6, 'a-1', 'SO-a-1', current_date + 3)).reserved_qty,
   6::numeric, 'a repeated request returns the same booking');
-SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 7, 'a-2')).reservation_status,
+SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 7, 'a-2', 'SO-a-2', current_date + 3)).reservation_status,
   'partially_reserved', 'the shortfall waits');
-SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 0, 'a-3')$$,
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 1, 'n-1', '  ', current_date)$$,
+  '22023', 'Enter the order number this booking is for', 'an order number is compulsory');
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 1, 'n-2', 'SO-1', NULL)$$,
+  '22023', 'Enter the date of dispatch', 'a dispatch date is compulsory');
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 1, 'n-3', 'SO-1', current_date - 2)$$,
+  '22023', 'The date of dispatch cannot be in the past', 'a past date is refused');
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 6, 'a-1', 'SO-OTHER', current_date + 3)$$,
+  '23505', NULL, 'a reused request key cannot move to another order');
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 0, 'a-3', 'SO-a-3', current_date + 3)$$,
   '22023', NULL, 'zero is refused');
 SELECT is_empty($$SELECT 1 FROM public.inventory_reservations$$, 'an outlet cannot read the reservation table');
 SELECT is_empty($$SELECT 1 FROM public.inventory_stock_balances$$, 'an outlet cannot read the stock table');
@@ -66,7 +74,7 @@ SELECT throws_ok($$SELECT * FROM public.inventory_outlet_members$$, '42501', NUL
 
 -- Outlet B books with nothing free, and cannot touch A's booking.
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000002","role":"authenticated"}';
-SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 2, 'b-1')).reservation_status,
+SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 2, 'b-1', 'SO-b-1', current_date + 3)).reservation_status,
   'pending', 'with nothing free the whole booking waits');
 SELECT is((SELECT count(*) FROM public.list_3pgs_bookings_v1()), 1::bigint, 'an outlet lists only its own');
 RESET ROLE;
@@ -83,7 +91,7 @@ SELECT lives_ok($$SELECT public.cancel_3pgs_booking_v1((SELECT id FROM ids WHERE
 -- Staff who neither book nor keep the store get nothing.
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000006","role":"authenticated"}';
 SELECT throws_ok($$SELECT * FROM public.list_3pgs_bookings_v1()$$, '42501', NULL, 'other staff cannot list bookings');
-SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 1, 'd-1')$$,
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 1, 'd-1', 'SO-d-1', current_date + 3)$$,
   '42501', NULL, 'other staff cannot book');
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000004","role":"authenticated"}';
 SELECT is((SELECT count(*) FROM public.list_3pgs_bookings_v1()), 0::bigint, 'sales do not see outlet bookings');
@@ -152,7 +160,7 @@ SELECT throws_ok($$SELECT public.confirm_3pgs_receipt_v1((SELECT id FROM issue),
 RESET ROLE;
 SELECT is((SELECT ARRAY[available_qty, reserved_qty] FROM public.inventory_stock_balances
     WHERE sku = 'OUT-TEST-1' AND location_code = '3PGS'), ARRAY[3, 2]::numeric[], 'stock adds up');
-SELECT ok(NOT has_function_privilege('anon', 'public.book_3pgs_stock_v1(uuid,text,numeric,text,date,text)', 'execute'),
+SELECT ok(NOT has_function_privilege('anon', 'public.book_3pgs_stock_v1(uuid,text,numeric,text,text,date,text)', 'execute'),
   'anonymous users cannot book');
 SELECT ok(NOT has_function_privilege('authenticated', 'public.outlet_of_user_v1(uuid)', 'execute'),
   'the outlet lookup is internal');
@@ -185,17 +193,16 @@ SELECT results_eq($$SELECT sku, supply_type, lead_time_days FROM public.booking_
     WHERE item_kind = 'packing' ORDER BY sku$$,
   $$VALUES ('OUT-TEST-BOX'::text, 'replenishable'::text, 6), ('OUT-TEST-TRAY', 'limited', NULL::integer)$$,
   'packing items carry their class, with six days by default');
-SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a4', 'OUT-TEST-MINOR', 1, 's-3')$$,
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a4', 'OUT-TEST-MINOR', 1, 's-3', 'SO-s-3', current_date + 3)$$,
   'P0002', NULL, 'stock outside the catalogue cannot be booked');
-SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a3', 'OUT-TEST-TRAY', 9, 's-4')$$,
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a3', 'OUT-TEST-TRAY', 9, 's-4', 'SO-s-4', current_date + 3)$$,
   '55000', NULL, 'a limited edition cannot be overbooked');
-SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a3', 'OUT-TEST-TRAY', 8, 's-5')).reservation_status,
+SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a3', 'OUT-TEST-TRAY', 8, 's-5', 'SO-s-5', current_date + 3)).reservation_status,
   'reserved', 'a limited edition is blocked up to what is free');
-SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a2', 'OUT-TEST-BOX', 50, 's-2',
-    current_date + 7, 'Wedding order')).reservation_status, 'pending', 'sales can ask with nothing in stock');
-SELECT results_eq($$SELECT waiting_qty, needed_by, note, requirement_status, is_mine
+SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a2', 'OUT-TEST-BOX', 50, 's-2', 'SO-1001', current_date + 7, 'Wedding order')).reservation_status, 'pending', 'sales can ask with nothing in stock');
+SELECT results_eq($$SELECT waiting_qty, order_number, dispatch_date, note, requirement_status, is_mine
     FROM public.list_3pgs_bookings_v1() WHERE sku = 'OUT-TEST-BOX'$$,
-  $$VALUES (50::numeric, current_date + 7, 'Wedding order'::text, 'open'::text, true)$$,
+  $$VALUES (50::numeric, 'SO-1001'::text, current_date + 7, 'Wedding order'::text, 'open'::text, true)$$,
   'the booking carries its date, note and requirement');
 
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000007","role":"authenticated"}';

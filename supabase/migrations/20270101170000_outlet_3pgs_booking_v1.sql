@@ -46,7 +46,8 @@ REVOKE ALL ON public.inventory_booking_catalogue FROM PUBLIC, anon, authenticate
 -- What a booking is for, which the reservation itself has no room for.
 CREATE TABLE public.inventory_booking_details (
   reservation_id uuid PRIMARY KEY REFERENCES public.inventory_reservations(id) ON DELETE CASCADE,
-  needed_by date,
+  order_number text NOT NULL CHECK (char_length(order_number) BETWEEN 1 AND 60),
+  dispatch_date date NOT NULL,
   note text CHECK (char_length(note) <= 500)
 );
 ALTER TABLE public.inventory_booking_details ENABLE ROW LEVEL SECURITY;
@@ -232,7 +233,8 @@ CREATE FUNCTION public.book_3pgs_stock_v1(
   p_sku text,
   p_qty numeric,
   p_correlation_id text,
-  p_needed_by date DEFAULT NULL,
+  p_order_number text,
+  p_dispatch_date date,
   p_note text DEFAULT NULL
 ) RETURNS public.inventory_reservations
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
@@ -244,6 +246,7 @@ DECLARE
   v_source text := CASE WHEN public.outlet_of_user_v1(auth.uid()) IS NULL THEN 'internal' ELSE 'outlet' END;
   v_correlation text := nullif(btrim(p_correlation_id), '');
   v_note text := nullif(btrim(p_note), '');
+  v_order text := nullif(btrim(p_order_number), '');
   v_row public.inventory_reservations%ROWTYPE;
   v_available numeric;
   v_take numeric;
@@ -254,6 +257,12 @@ BEGIN
   END IF;
   IF v_correlation IS NULL THEN
     RAISE EXCEPTION 'A correlation id is required' USING ERRCODE = '22023';
+  END IF;
+  IF v_order IS NULL OR char_length(v_order) > 60 THEN
+    RAISE EXCEPTION 'Enter the order number this booking is for' USING ERRCODE = '22023';
+  END IF;
+  IF p_dispatch_date IS NULL THEN
+    RAISE EXCEPTION 'Enter the date of dispatch' USING ERRCODE = '22023';
   END IF;
   IF p_qty IS NULL OR p_qty <= 0 OR p_qty > 100000 THEN
     RAISE EXCEPTION 'Quantity must be between 0 and 100000' USING ERRCODE = '22023';
@@ -270,10 +279,18 @@ BEGIN
        OR v_row.requested_qty IS DISTINCT FROM p_qty
        OR v_row.location_code IS DISTINCT FROM '3PGS'
        OR v_row.demand_source_type IS DISTINCT FROM v_source
-       OR v_row.demand_reference IS DISTINCT FROM v_party THEN
+       OR v_row.demand_reference IS DISTINCT FROM v_party
+       OR NOT EXISTS (SELECT 1 FROM public.inventory_booking_details d
+                       WHERE d.reservation_id = v_row.id
+                         AND d.order_number = v_order AND d.dispatch_date = p_dispatch_date) THEN
       RAISE EXCEPTION 'RESERVATION_CORRELATION_CONFLICT' USING ERRCODE = '23505';
     END IF;
     RETURN v_row;
+  END IF;
+
+  -- Checked after the replay, so a retry that crosses midnight still succeeds.
+  IF p_dispatch_date < (now() AT TIME ZONE 'Asia/Kolkata')::date THEN
+    RAISE EXCEPTION 'The date of dispatch cannot be in the past' USING ERRCODE = '22023';
   END IF;
 
   SELECT c.supply_type INTO v_supply
@@ -312,10 +329,8 @@ BEGIN
     v_source, v_party
   ) RETURNING * INTO v_row;
 
-  IF p_needed_by IS NOT NULL OR v_note IS NOT NULL THEN
-    INSERT INTO public.inventory_booking_details (reservation_id, needed_by, note)
-    VALUES (v_row.id, p_needed_by, v_note);
-  END IF;
+  INSERT INTO public.inventory_booking_details (reservation_id, order_number, dispatch_date, note)
+  VALUES (v_row.id, v_order, p_dispatch_date, v_note);
 
   IF v_take > 0 THEN
     INSERT INTO public.inventory_movements (
@@ -583,7 +598,8 @@ RETURNS TABLE (
   status text,
   booked_at timestamptz,
   unconfirmed jsonb,
-  needed_by date,
+  order_number text,
+  dispatch_date date,
   note text,
   requirement_status text,
   expected_at timestamptz,
@@ -612,7 +628,7 @@ BEGIN
            coalesce((SELECT jsonb_agg(jsonb_build_object('issue_id', e.id, 'qty', e.issued_qty) ORDER BY e.issued_at)
                        FROM public.rgs_issue_events e
                       WHERE e.reservation_id = r.id AND e.status = 'issued'), '[]'::jsonb),
-           d.needed_by, d.note, q.status, q.expected_at,
+           d.order_number, d.dispatch_date, d.note, q.status, q.expected_at,
            coalesce(r.demand_reference = v_party, false)
       FROM public.inventory_reservations r
       LEFT JOIN public.inventory_booking_details d ON d.reservation_id = r.id
@@ -622,7 +638,9 @@ BEGIN
       LEFT JOIN public.products p ON p.id = r.product_id
      WHERE public.is_3pgs_booking_v1(r)
        AND public.can_see_3pgs_booking_v1(auth.uid(), r.demand_reference)
-     ORDER BY (r.reservation_status IN ('pending', 'partially_reserved', 'reserved')) DESC, r.created_at DESC
+     ORDER BY (r.reservation_status IN ('pending', 'partially_reserved', 'reserved')) DESC,
+              CASE WHEN r.reservation_status IN ('pending', 'partially_reserved', 'reserved') THEN d.dispatch_date END,
+              r.created_at DESC
      LIMIT 200;
 END;
 $$;
@@ -823,7 +841,7 @@ $$;
 REVOKE ALL ON FUNCTION
   public.booking_3pgs_context_v1(),
   public.booking_3pgs_items_v1(),
-  public.book_3pgs_stock_v1(uuid, text, numeric, text, date, text),
+  public.book_3pgs_stock_v1(uuid, text, numeric, text, text, date, text),
   public.list_3pgs_catalogue_candidates_v1(text),
   public.save_3pgs_catalogue_item_v1(uuid, text, text, integer),
   public.remove_3pgs_catalogue_item_v1(uuid, text),
@@ -839,7 +857,7 @@ FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION
   public.booking_3pgs_context_v1(),
   public.booking_3pgs_items_v1(),
-  public.book_3pgs_stock_v1(uuid, text, numeric, text, date, text),
+  public.book_3pgs_stock_v1(uuid, text, numeric, text, text, date, text),
   public.list_3pgs_catalogue_candidates_v1(text),
   public.save_3pgs_catalogue_item_v1(uuid, text, text, integer),
   public.remove_3pgs_catalogue_item_v1(uuid, text),
