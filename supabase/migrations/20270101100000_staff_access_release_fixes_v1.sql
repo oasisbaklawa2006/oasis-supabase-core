@@ -44,5 +44,6 @@ create policy companies_staff_insert
     public.is_internal_staff(auth.uid())
     and upper(coalesce(public.get_user_role(auth.uid()),'')) <> 'SALES_EXECUTIVE'
     and upper(coalesce(public.get_user_role(auth.uid()),'')) in
-      ('SUPER_ADMIN','ADMIN','OWNER','OPERATIONS_MANAGER','SUPPORT_EXECUTIVE')
+      ('SUPER_ADMIN','ADMIN','OWNER','OPERATIONS_MANAGER','SUPPORT_EXECUTIVE',
+       'FINANCE_HEAD','FINANCE_EXEC')
   );
