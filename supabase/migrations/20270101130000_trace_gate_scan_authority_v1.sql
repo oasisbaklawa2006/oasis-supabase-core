@@ -203,3 +203,12 @@ BEGIN
   RETURN v_response;
 END
 $$;
+
+REVOKE ALL ON FUNCTION public.trace_record_gate_scan_v1(text,uuid,text,text,text)
+  FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.trace_legacy_gate_clear_v1(text,uuid,uuid,text)
+  FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.trace_record_gate_scan_v1(text,uuid,text,text,text)
+  TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.trace_legacy_gate_clear_v1(text,uuid,uuid,text)
+  TO authenticated, service_role;
