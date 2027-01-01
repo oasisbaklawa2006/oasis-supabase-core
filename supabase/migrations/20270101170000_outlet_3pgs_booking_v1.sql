@@ -1,4 +1,4 @@
--- Booking of 3PGS stock and packing material by outlets and sales staff.
+-- Booking from the 3PGS catalogue by outlets and sales staff.
 --
 -- Outlets sign in with their own login; sales staff use theirs. A booking holds
 -- what is free and raises a procurement requirement for the rest. Bookings
@@ -24,6 +24,24 @@ CREATE TABLE public.inventory_outlet_members (
   assigned_by uuid REFERENCES public.users(id) ON DELETE SET NULL,
   assigned_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- What can be booked. The 3PGS store holds more than this; only what it lists
+-- here is offered. 'limited' is imported stock that cannot be bought again at
+-- short notice; 'replenishable' is made or sourced locally, with a lead time.
+CREATE TABLE public.inventory_booking_catalogue (
+  product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
+  sku text NOT NULL,
+  item_kind text NOT NULL CHECK (item_kind IN ('packing', 'gift')),
+  supply_type text NOT NULL CHECK (supply_type IN ('limited', 'replenishable')),
+  lead_time_days integer CHECK (lead_time_days BETWEEN 1 AND 90),
+  is_listed boolean NOT NULL DEFAULT true,
+  updated_by uuid REFERENCES public.users(id) ON DELETE SET NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (product_id, sku),
+  CHECK ((supply_type = 'replenishable') = (lead_time_days IS NOT NULL))
+);
+ALTER TABLE public.inventory_booking_catalogue ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.inventory_booking_catalogue FROM PUBLIC, anon, authenticated;
 
 -- What a booking is for, which the reservation itself has no room for.
 CREATE TABLE public.inventory_booking_details (
@@ -132,7 +150,9 @@ BEGIN
   v_short := CASE WHEN v_row.reservation_status IN ('pending', 'partially_reserved')
                   THEN v_row.requested_qty - v_row.reserved_qty - v_row.fulfilled_qty - v_row.released_qty
                   ELSE 0 END;
-  IF v_short > 0 THEN
+  IF v_short > 0 AND NOT EXISTS (
+       SELECT 1 FROM public.inventory_booking_catalogue c
+        WHERE c.product_id = v_row.product_id AND c.sku = v_row.sku AND c.supply_type = 'limited') THEN
     INSERT INTO public.b2b_procurement_requirements AS q (
       requirement_number, source_type, source_reference, product_id, sku,
       destination_store_code, shortage_qty, raised_by, correlation_id
@@ -176,42 +196,37 @@ AS $$
   LEFT JOIN public.inventory_outlets o ON o.code = me.code;
 $$;
 
--- Packing material is listed even with nothing free, so it can be asked for.
--- Outlets also see any other stock the 3PGS store holds; sales do not.
+-- The catalogue, listed even with nothing free so that it can be asked for.
 CREATE FUNCTION public.booking_3pgs_items_v1()
-RETURNS TABLE (product_id uuid, sku text, product_name text, available_qty numeric, is_packing boolean)
+RETURNS TABLE (
+  product_id uuid, sku text, product_name text, available_qty numeric,
+  item_kind text, supply_type text, lead_time_days integer, image_url text
+)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
 #variable_conflict use_column
-DECLARE
-  v_all boolean := public.outlet_of_user_v1(auth.uid()) IS NOT NULL
-                   OR public.is_3pgs_store_operator_v1(auth.uid());
 BEGIN
-  IF NOT v_all AND NOT public.is_3pgs_sales_booker_v1(auth.uid()) THEN
+  IF public.booking_party_3pgs_v1(auth.uid()) IS NULL
+     AND NOT public.is_3pgs_store_operator_v1(auth.uid()) THEN
     RAISE EXCEPTION 'Not authorised to see 3PGS stock' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-    WITH packing AS (
-      SELECT i.product_id, i.sku FROM public.b2b_inventory_item_profiles i
-       WHERE i.primary_store_code = '3PGS' AND i.item_class = 'packaging_material' AND i.b2b_relevant
-    ), listed AS (
-      SELECT k.product_id, k.sku FROM packing k
-      UNION
-      SELECT b.product_id, b.sku FROM public.inventory_stock_balances b
-       WHERE v_all AND b.location_code = '3PGS'
-    )
-    SELECT l.product_id, l.sku, p.name, greatest(coalesce(b.available_qty, 0), 0),
-           EXISTS (SELECT 1 FROM packing k WHERE k.product_id = l.product_id AND k.sku = l.sku)
-      FROM listed l
-      JOIN public.products p ON p.id = l.product_id AND p.is_active
+    SELECT c.product_id, c.sku, p.name, greatest(coalesce(b.available_qty, 0), 0),
+           c.item_kind, c.supply_type, c.lead_time_days,
+           coalesce(nullif(btrim(p.hero_image_url), ''), nullif(btrim(p.image_url), ''))
+      FROM public.inventory_booking_catalogue c
+      JOIN public.products p ON p.id = c.product_id AND p.is_active
       LEFT JOIN public.inventory_stock_balances b
-        ON b.product_id = l.product_id AND b.sku = l.sku AND b.location_code = '3PGS'
-     ORDER BY p.name, l.sku;
+        ON b.product_id = c.product_id AND b.sku = c.sku AND b.location_code = '3PGS'
+     WHERE c.is_listed
+     ORDER BY c.item_kind DESC, p.name, c.sku;
 END;
 $$;
 
 -- Books p_qty for the caller's outlet or for the sales person: holds what is
--- free now and raises a requirement for the rest. Replay-safe per correlation id.
+-- free now and, for replenishable items, raises a requirement for the rest. A
+-- limited edition cannot be booked beyond what is free. Replay-safe per
+-- correlation id.
 CREATE FUNCTION public.book_3pgs_stock_v1(
   p_product_id uuid,
   p_sku text,
@@ -232,7 +247,7 @@ DECLARE
   v_row public.inventory_reservations%ROWTYPE;
   v_available numeric;
   v_take numeric;
-  v_packing boolean;
+  v_supply text;
 BEGIN
   IF v_party IS NULL THEN
     RAISE EXCEPTION 'This login cannot book 3PGS stock' USING ERRCODE = '42501';
@@ -261,18 +276,20 @@ BEGIN
     RETURN v_row;
   END IF;
 
-  v_packing := EXISTS (
-    SELECT 1 FROM public.b2b_inventory_item_profiles i
-      JOIN public.products p ON p.id = i.product_id AND p.is_active
-     WHERE i.product_id = p_product_id AND i.sku = p_sku AND i.primary_store_code = '3PGS'
-       AND i.item_class = 'packaging_material' AND i.b2b_relevant);
+  SELECT c.supply_type INTO v_supply
+    FROM public.inventory_booking_catalogue c
+    JOIN public.products p ON p.id = c.product_id AND p.is_active
+   WHERE c.product_id = p_product_id AND c.sku = p_sku AND c.is_listed;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'This item is not in the booking catalogue' USING ERRCODE = 'P0002';
+  END IF;
   SELECT b.available_qty INTO v_available
     FROM public.inventory_stock_balances b
-    JOIN public.products p ON p.id = b.product_id AND p.is_active
    WHERE b.product_id = p_product_id AND b.sku = p_sku AND b.location_code = '3PGS'
    FOR UPDATE OF b;
-  IF NOT v_packing AND (v_outlet IS NULL OR v_available IS NULL) THEN
-    RAISE EXCEPTION 'The 3PGS store does not offer this item' USING ERRCODE = 'P0002';
+  IF v_supply = 'limited' AND p_qty > greatest(coalesce(v_available, 0), 0) THEN
+    RAISE EXCEPTION 'Limited edition: only % free to book', greatest(coalesce(v_available, 0), 0)
+      USING ERRCODE = '55000';
   END IF;
 
   v_take := least(p_qty, greatest(coalesce(v_available, 0), 0));
@@ -655,49 +672,95 @@ BEGIN
 END;
 $$;
 
--- The store says which products are packing material it keeps. Without this
--- there is nothing to ask for. Goods receiving then brings the stock in.
-CREATE FUNCTION public.list_3pgs_packing_candidates_v1(p_search text)
+-- The store keeps the catalogue. Without it there is nothing to ask for; goods
+-- receiving brings the stock in.
+CREATE FUNCTION public.list_3pgs_catalogue_candidates_v1(p_search text)
 RETURNS TABLE (product_id uuid, sku text, product_name text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
 #variable_conflict use_column
 BEGIN
   IF NOT public.is_3pgs_store_operator_v1(auth.uid()) THEN
-    RAISE EXCEPTION 'Not authorised to set up packing items' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'Not authorised to keep the booking catalogue' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
     SELECT p.id, p.sku, p.name FROM public.products p
      WHERE p.is_active AND nullif(btrim(p.sku), '') IS NOT NULL
        AND (p.name ILIKE '%' || coalesce(btrim(p_search), '') || '%'
             OR p.sku ILIKE '%' || coalesce(btrim(p_search), '') || '%')
-       AND NOT EXISTS (SELECT 1 FROM public.b2b_inventory_item_profiles i
-                        WHERE i.product_id = p.id AND i.sku = p.sku)
+       AND NOT EXISTS (SELECT 1 FROM public.inventory_booking_catalogue c
+                        WHERE c.product_id = p.id AND c.sku = p.sku AND c.is_listed)
      ORDER BY p.name LIMIT 20;
 END;
 $$;
 
-CREATE FUNCTION public.add_3pgs_packing_item_v1(p_product_id uuid)
-RETURNS void
+-- Adds an item, or changes how one is classified.
+CREATE FUNCTION public.save_3pgs_catalogue_item_v1(
+  p_product_id uuid,
+  p_item_kind text,
+  p_supply_type text,
+  p_lead_time_days integer DEFAULT NULL
+) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   v_actor uuid := auth.uid();
   v_sku text;
+  v_lead integer;
 BEGIN
   IF NOT public.is_3pgs_store_operator_v1(v_actor) THEN
-    RAISE EXCEPTION 'Not authorised to set up packing items' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'Not authorised to keep the booking catalogue' USING ERRCODE = '42501';
+  END IF;
+  IF p_item_kind IS NULL OR p_item_kind NOT IN ('packing', 'gift')
+     OR p_supply_type IS NULL OR p_supply_type NOT IN ('limited', 'replenishable') THEN
+    RAISE EXCEPTION 'Choose packing or gift, and limited edition or replenishable' USING ERRCODE = '22023';
+  END IF;
+  v_lead := CASE WHEN p_supply_type = 'replenishable' THEN coalesce(p_lead_time_days, 6) END;
+  IF v_lead NOT BETWEEN 1 AND 90 THEN
+    RAISE EXCEPTION 'Lead time must be between 1 and 90 days' USING ERRCODE = '22023';
   END IF;
   SELECT sku INTO v_sku FROM public.products
    WHERE id = p_product_id AND is_active AND nullif(btrim(sku), '') IS NOT NULL;
   IF NOT FOUND THEN RAISE EXCEPTION 'Product not found' USING ERRCODE = 'P0002'; END IF;
-  -- An item already classified some other way is left as it is.
+
+  -- Goods receiving needs a store profile. An existing one is left as it is.
   INSERT INTO public.b2b_inventory_item_profiles (product_id, sku, item_class, primary_store_code, may_issue_to_assembly)
-  VALUES (p_product_id, v_sku, 'packaging_material', '3PGS', true)
+  VALUES (p_product_id, v_sku,
+          CASE p_item_kind WHEN 'packing' THEN 'packaging_material' ELSE 'sourced_ready_product' END,
+          '3PGS', p_item_kind = 'packing')
   ON CONFLICT (product_id, sku) DO NOTHING;
+
+  INSERT INTO public.inventory_booking_catalogue (product_id, sku, item_kind, supply_type, lead_time_days, updated_by)
+  VALUES (p_product_id, v_sku, p_item_kind, p_supply_type, v_lead, v_actor)
+  ON CONFLICT (product_id, sku) DO UPDATE
+    SET item_kind = excluded.item_kind, supply_type = excluded.supply_type,
+        lead_time_days = excluded.lead_time_days, is_listed = true,
+        updated_by = excluded.updated_by, updated_at = now();
+
   INSERT INTO public.audit_logs (actor_id, module_name, entity_name, entity_id, action_type, new_value, risk_level)
-  VALUES (v_actor, 'Inventory', 'b2b_inventory_item_profiles', p_product_id::text, 'PACKING_ITEM_ADDED',
-    jsonb_build_object('sku', v_sku), 'normal');
+  VALUES (v_actor, 'Inventory', 'inventory_booking_catalogue', p_product_id::text, 'CATALOGUE_ITEM_SAVED',
+    jsonb_build_object('sku', v_sku, 'kind', p_item_kind, 'supply', p_supply_type, 'lead_time_days', v_lead), 'normal');
+END;
+$$;
+
+-- Takes an item off the catalogue. Existing bookings are not touched.
+CREATE FUNCTION public.remove_3pgs_catalogue_item_v1(p_product_id uuid, p_sku text)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_actor uuid := auth.uid();
+BEGIN
+  IF NOT public.is_3pgs_store_operator_v1(v_actor) THEN
+    RAISE EXCEPTION 'Not authorised to keep the booking catalogue' USING ERRCODE = '42501';
+  END IF;
+  UPDATE public.inventory_booking_catalogue
+     SET is_listed = false, updated_by = v_actor, updated_at = now()
+   WHERE product_id = p_product_id AND sku = p_sku AND is_listed;
+  IF NOT FOUND THEN RETURN; END IF;
+  INSERT INTO public.audit_logs (actor_id, module_name, entity_name, entity_id, action_type, new_value, risk_level)
+  VALUES (v_actor, 'Inventory', 'inventory_booking_catalogue', p_product_id::text, 'CATALOGUE_ITEM_REMOVED',
+    jsonb_build_object('sku', p_sku), 'normal');
 END;
 $$;
 
@@ -761,8 +824,9 @@ REVOKE ALL ON FUNCTION
   public.booking_3pgs_context_v1(),
   public.booking_3pgs_items_v1(),
   public.book_3pgs_stock_v1(uuid, text, numeric, text, date, text),
-  public.list_3pgs_packing_candidates_v1(text),
-  public.add_3pgs_packing_item_v1(uuid),
+  public.list_3pgs_catalogue_candidates_v1(text),
+  public.save_3pgs_catalogue_item_v1(uuid, text, text, integer),
+  public.remove_3pgs_catalogue_item_v1(uuid, text),
   public.hold_3pgs_booking_v1(uuid, text),
   public.cancel_3pgs_booking_v1(uuid, text),
   public.send_3pgs_booking_v1(uuid, numeric, text),
@@ -776,8 +840,9 @@ GRANT EXECUTE ON FUNCTION
   public.booking_3pgs_context_v1(),
   public.booking_3pgs_items_v1(),
   public.book_3pgs_stock_v1(uuid, text, numeric, text, date, text),
-  public.list_3pgs_packing_candidates_v1(text),
-  public.add_3pgs_packing_item_v1(uuid),
+  public.list_3pgs_catalogue_candidates_v1(text),
+  public.save_3pgs_catalogue_item_v1(uuid, text, text, integer),
+  public.remove_3pgs_catalogue_item_v1(uuid, text),
   public.hold_3pgs_booking_v1(uuid, text),
   public.cancel_3pgs_booking_v1(uuid, text),
   public.send_3pgs_booking_v1(uuid, numeric, text),

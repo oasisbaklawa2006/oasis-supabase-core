@@ -1,6 +1,6 @@
 -- Contract for 20270101170000_outlet_3pgs_booking_v1.
 BEGIN;
-SELECT plan(52);
+SELECT plan(59);
 
 INSERT INTO auth.users (id, email) VALUES
   ('0c7e0000-0000-4000-8000-000000000001', 'outlet-a@outlet.test'),
@@ -25,6 +25,8 @@ INSERT INTO public.products (id, name, sku, category, hsn_code) VALUES
   ('0c7e0000-0000-4000-8000-0000000000a1', 'Outlet test item', 'OUT-TEST-1', 'Test', '2106');
 INSERT INTO public.inventory_stock_balances (product_id, sku, location_code, available_qty)
 VALUES ('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', '3PGS', 10);
+INSERT INTO public.inventory_booking_catalogue (product_id, sku, item_kind, supply_type, lead_time_days)
+VALUES ('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 'gift', 'replenishable', 5);
 
 SELECT is(public.is_staff_role('outlet_manager'), false, 'an outlet manager is not internal staff');
 
@@ -85,8 +87,7 @@ SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-000
   '42501', NULL, 'other staff cannot book');
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000004","role":"authenticated"}';
 SELECT is((SELECT count(*) FROM public.list_3pgs_bookings_v1()), 0::bigint, 'sales do not see outlet bookings');
-SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a1', 'OUT-TEST-1', 1, 's-1')$$,
-  'P0002', NULL, 'sales book packing material only');
+SELECT is((SELECT count(*) FROM public.booking_3pgs_items_v1()), 1::bigint, 'sales see the catalogue');
 
 -- The 3PGS store: cancel one booking, hold the freed stock for the waiting one, send it.
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000003","role":"authenticated"}';
@@ -157,33 +158,50 @@ SELECT ok(NOT has_function_privilege('authenticated', 'public.outlet_of_user_v1(
   'the outlet lookup is internal');
 
 
--- Packing material: the store sets it up, sales ask for it before any stock exists.
+-- The store keeps the catalogue; sales ask for replenishable items before any stock exists.
 INSERT INTO public.products (id, name, sku, category, hsn_code) VALUES
-  ('0c7e0000-0000-4000-8000-0000000000a2', 'Packing test box', 'OUT-TEST-BOX', 'Test', '4819');
+  ('0c7e0000-0000-4000-8000-0000000000a2', 'Packing test box', 'OUT-TEST-BOX', 'Test', '4819'),
+  ('0c7e0000-0000-4000-8000-0000000000a3', 'Imported test tray', 'OUT-TEST-TRAY', 'Test', '4819'),
+  ('0c7e0000-0000-4000-8000-0000000000a4', 'Minor test item', 'OUT-TEST-MINOR', 'Test', '4819');
+INSERT INTO public.inventory_stock_balances (product_id, sku, location_code, available_qty) VALUES
+  ('0c7e0000-0000-4000-8000-0000000000a3', 'OUT-TEST-TRAY', '3PGS', 8),
+  ('0c7e0000-0000-4000-8000-0000000000a4', 'OUT-TEST-MINOR', '3PGS', 100);
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000004","role":"authenticated"}';
-SELECT throws_ok($$SELECT public.add_3pgs_packing_item_v1('0c7e0000-0000-4000-8000-0000000000a2')$$,
-  '42501', NULL, 'sales cannot set up packing items');
+SELECT throws_ok($$SELECT public.save_3pgs_catalogue_item_v1('0c7e0000-0000-4000-8000-0000000000a2', 'packing', 'replenishable')$$,
+  '42501', NULL, 'sales cannot change the catalogue');
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000003","role":"authenticated"}';
-SELECT is((SELECT count(*) FROM public.list_3pgs_packing_candidates_v1('OUT-TEST-BOX')), 1::bigint,
+SELECT is((SELECT count(*) FROM public.list_3pgs_catalogue_candidates_v1('OUT-TEST-BOX')), 1::bigint,
   'the store finds the product');
-SELECT lives_ok($$SELECT public.add_3pgs_packing_item_v1('0c7e0000-0000-4000-8000-0000000000a2')$$,
-  'the store adds it as packing material');
+SELECT lives_ok($$SELECT public.save_3pgs_catalogue_item_v1('0c7e0000-0000-4000-8000-0000000000a2', 'packing', 'replenishable')$$,
+  'the store lists a replenishable item');
+SELECT lives_ok($$SELECT public.save_3pgs_catalogue_item_v1('0c7e0000-0000-4000-8000-0000000000a3', 'packing', 'limited')$$,
+  'the store lists a limited edition');
+SELECT throws_ok($$SELECT public.save_3pgs_catalogue_item_v1('0c7e0000-0000-4000-8000-0000000000a2', 'packing', 'replenishable', 0)$$,
+  '22023', NULL, 'a lead time of nothing is refused');
 
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000004","role":"authenticated"}';
-SELECT results_eq($$SELECT sku, available_qty, is_packing FROM public.booking_3pgs_items_v1()$$,
-  $$VALUES ('OUT-TEST-BOX'::text, 0::numeric, true)$$, 'sales see packing material only, even with none free');
+SELECT results_eq($$SELECT sku, supply_type, lead_time_days FROM public.booking_3pgs_items_v1()
+    WHERE item_kind = 'packing' ORDER BY sku$$,
+  $$VALUES ('OUT-TEST-BOX'::text, 'replenishable'::text, 6), ('OUT-TEST-TRAY', 'limited', NULL::integer)$$,
+  'packing items carry their class, with six days by default');
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a4', 'OUT-TEST-MINOR', 1, 's-3')$$,
+  'P0002', NULL, 'stock outside the catalogue cannot be booked');
+SELECT throws_ok($$SELECT public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a3', 'OUT-TEST-TRAY', 9, 's-4')$$,
+  '55000', NULL, 'a limited edition cannot be overbooked');
+SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a3', 'OUT-TEST-TRAY', 8, 's-5')).reservation_status,
+  'reserved', 'a limited edition is blocked up to what is free');
 SELECT is((public.book_3pgs_stock_v1('0c7e0000-0000-4000-8000-0000000000a2', 'OUT-TEST-BOX', 50, 's-2',
     current_date + 7, 'Wedding order')).reservation_status, 'pending', 'sales can ask with nothing in stock');
 SELECT results_eq($$SELECT waiting_qty, needed_by, note, requirement_status, is_mine
-    FROM public.list_3pgs_bookings_v1()$$,
+    FROM public.list_3pgs_bookings_v1() WHERE sku = 'OUT-TEST-BOX'$$,
   $$VALUES (50::numeric, current_date + 7, 'Wedding order'::text, 'open'::text, true)$$,
   'the booking carries its date, note and requirement');
 
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000007","role":"authenticated"}';
 SELECT is((SELECT count(*) FROM public.list_3pgs_bookings_v1()), 0::bigint, 'another sales person does not see it');
 SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000008","role":"authenticated"}';
-SELECT is((SELECT count(*) FROM public.list_3pgs_bookings_v1()), 1::bigint, 'a sales manager sees sales bookings');
+SELECT is((SELECT count(*) FROM public.list_3pgs_bookings_v1()), 2::bigint, 'a sales manager sees sales bookings');
 
 RESET ROLE;
 SELECT is((SELECT shortage_qty FROM public.b2b_procurement_requirements
@@ -210,6 +228,16 @@ SELECT is((public.cancel_3pgs_booking_v1((SELECT id FROM sale), 's-cancel')).res
 RESET ROLE;
 SELECT is((SELECT status FROM public.b2b_procurement_requirements WHERE sku = 'OUT-TEST-BOX'), 'cancelled',
   'cancelling withdraws the untouched requirement');
+
+
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000003","role":"authenticated"}';
+SELECT lives_ok($$SELECT public.remove_3pgs_catalogue_item_v1('0c7e0000-0000-4000-8000-0000000000a3', 'OUT-TEST-TRAY')$$,
+  'the store takes an item off the catalogue');
+SET LOCAL request.jwt.claims = '{"sub":"0c7e0000-0000-4000-8000-000000000004","role":"authenticated"}';
+SELECT is((SELECT count(*) FROM public.booking_3pgs_items_v1() WHERE sku = 'OUT-TEST-TRAY'), 0::bigint,
+  'and it is no longer offered');
+RESET ROLE;
 
 SELECT * FROM finish();
 ROLLBACK;
