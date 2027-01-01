@@ -49,8 +49,8 @@ set local request.jwt.claim.sub = '16000000-0000-0000-0000-000000000003';
 select is(
   (select concat_ws('|', product_name, image_url, order_number, customer_name, due_date)
      from public.tv_department_production_queue_board_v1() where id = '46000000-0000-0000-0000-000000000001'),
-  'Bakery Board Item|https://example.invalid/bk.jpg|PGTAP-ORD-TVBOARD-1|Board Test Foods|2027-01-05',
-  'the device sees photo, order, customer and dispatch date');
+  'Bakery Board Item|https://example.invalid/bk.jpg|PGTAP-ORD-TVBOARD-1|2027-01-05',
+  'the device sees photo, order and dispatch date, and no customer name');
 select ok(
   exists (select 1 from public.tv_department_production_queue_board_v1()
            where id = '46000000-0000-0000-0000-000000000002' and order_number is null and customer_name is null and due_date is null),
