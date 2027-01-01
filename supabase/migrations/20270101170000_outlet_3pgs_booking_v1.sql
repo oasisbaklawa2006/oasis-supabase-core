@@ -1,8 +1,10 @@
--- Outlet booking of 3PGS stock.
+-- Booking of 3PGS stock and packing material by outlets and sales staff.
 --
--- Each outlet signs in with its own login and books stock held by the 3PGS
--- store. Bookings reuse inventory_reservations (demand_source_type 'outlet',
--- demand_reference = outlet code), so 3PGS stock keeps one set of books.
+-- Outlets sign in with their own login; sales staff use theirs. A booking holds
+-- what is free and raises a procurement requirement for the rest. Bookings
+-- reuse inventory_reservations (outlets: demand_source_type 'outlet',
+-- demand_reference = outlet code; sales: 'internal', 'sales:<user id>') and
+-- requirements reuse b2b_procurement_requirements, so 3PGS keeps one set of books.
 --
 -- 'outlet_manager' is deliberately NOT part of is_staff_role(): internal staff
 -- can read far more than an outlet needs. An outlet login reaches only the
@@ -22,6 +24,15 @@ CREATE TABLE public.inventory_outlet_members (
   assigned_by uuid REFERENCES public.users(id) ON DELETE SET NULL,
   assigned_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- What a booking is for, which the reservation itself has no room for.
+CREATE TABLE public.inventory_booking_details (
+  reservation_id uuid PRIMARY KEY REFERENCES public.inventory_reservations(id) ON DELETE CASCADE,
+  needed_by date,
+  note text CHECK (char_length(note) <= 500)
+);
+ALTER TABLE public.inventory_booking_details ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.inventory_booking_details FROM PUBLIC, anon, authenticated;
 
 -- No policies: both tables are reached only through the functions below.
 ALTER TABLE public.inventory_outlets ENABLE ROW LEVEL SECURITY;
@@ -69,17 +80,92 @@ AS $$
      AND public.can_access_b2b_inventory_store(p_user_id, '3PGS', 'manage');
 $$;
 
-REVOKE ALL ON FUNCTION public.outlet_of_user_v1(uuid), public.is_3pgs_store_operator_v1(uuid)
+CREATE FUNCTION public.is_3pgs_sales_booker_v1(p_user_id uuid)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT p_user_id IS NOT NULL
+     AND upper(coalesce(public.get_user_role(p_user_id), ''))
+         IN ('SALES', 'SALES_EXEC', 'SALES_EXECUTIVE', 'SALES_MANAGER');
+$$;
+
+-- Whose bookings these are: the outlet code, 'sales:<user id>', or NULL.
+CREATE FUNCTION public.booking_party_3pgs_v1(p_user_id uuid)
+RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT coalesce(
+    public.outlet_of_user_v1(p_user_id),
+    CASE WHEN public.is_3pgs_sales_booker_v1(p_user_id) THEN 'sales:' || p_user_id::text END);
+$$;
+
+CREATE FUNCTION public.is_3pgs_booking_v1(r public.inventory_reservations)
+RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path = ''
+AS $$
+  SELECT r.location_code = '3PGS'
+     AND (r.reservation_number LIKE 'OUT-3PGS:%' OR r.reservation_number LIKE 'SAL-3PGS:%');
+$$;
+
+-- The store, the booking's own party, or a sales manager over any sales booking.
+CREATE FUNCTION public.can_see_3pgs_booking_v1(p_user_id uuid, p_party text)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT public.is_3pgs_store_operator_v1(p_user_id)
+      OR coalesce(p_party = public.booking_party_3pgs_v1(p_user_id), false)
+      OR (p_party LIKE 'sales:%' AND upper(coalesce(public.get_user_role(p_user_id), '')) = 'SALES_MANAGER');
+$$;
+
+-- Keeps one procurement requirement per booking equal to what is still not
+-- held. One that a vendor or receipt is already on is left to the store.
+CREATE FUNCTION public.sync_3pgs_booking_requirement_v1(p_reservation_id uuid)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_row public.inventory_reservations%ROWTYPE;
+  v_key text := 'REQ-3PGS:' || p_reservation_id::text;
+  v_short numeric;
+BEGIN
+  SELECT * INTO v_row FROM public.inventory_reservations WHERE id = p_reservation_id;
+  v_short := CASE WHEN v_row.reservation_status IN ('pending', 'partially_reserved')
+                  THEN v_row.requested_qty - v_row.reserved_qty - v_row.fulfilled_qty - v_row.released_qty
+                  ELSE 0 END;
+  IF v_short > 0 THEN
+    INSERT INTO public.b2b_procurement_requirements AS q (
+      requirement_number, source_type, source_reference, product_id, sku,
+      destination_store_code, shortage_qty, raised_by, correlation_id
+    ) VALUES (
+      v_key, 'inventory_reservation', v_row.reservation_number, v_row.product_id, v_row.sku,
+      '3PGS', v_short, v_row.reserved_by, v_key
+    )
+    ON CONFLICT (correlation_id) DO UPDATE SET shortage_qty = excluded.shortage_qty, updated_at = now()
+     WHERE q.status = 'open' AND q.fulfilled_qty = 0;
+  ELSE
+    UPDATE public.b2b_procurement_requirements
+       SET status = 'cancelled', updated_at = now()
+     WHERE correlation_id = v_key AND status = 'open' AND fulfilled_qty = 0;
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION
+  public.outlet_of_user_v1(uuid), public.is_3pgs_store_operator_v1(uuid),
+  public.is_3pgs_sales_booker_v1(uuid), public.booking_party_3pgs_v1(uuid),
+  public.is_3pgs_booking_v1(public.inventory_reservations),
+  public.can_see_3pgs_booking_v1(uuid, text), public.sync_3pgs_booking_requirement_v1(uuid)
   FROM PUBLIC, anon, authenticated, service_role;
 
 -- What the signed-in user may do here; drives which screen the app shows.
-CREATE FUNCTION public.outlet_3pgs_context_v1()
+CREATE FUNCTION public.booking_3pgs_context_v1()
 RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
   SELECT jsonb_build_object(
     'outlet_code', o.code,
     'outlet_name', o.name,
+    'is_sales_booker', o.code IS NULL AND public.is_3pgs_sales_booker_v1(auth.uid()),
     'is_store_operator', public.is_3pgs_store_operator_v1(auth.uid()),
     'can_assign_logins', EXISTS (
       SELECT 1 FROM public.users u
@@ -90,45 +176,66 @@ AS $$
   LEFT JOIN public.inventory_outlets o ON o.code = me.code;
 $$;
 
-CREATE FUNCTION public.outlet_3pgs_items_v1()
-RETURNS TABLE (product_id uuid, sku text, product_name text, available_qty numeric)
+-- Packing material is listed even with nothing free, so it can be asked for.
+-- Outlets also see any other stock the 3PGS store holds; sales do not.
+CREATE FUNCTION public.booking_3pgs_items_v1()
+RETURNS TABLE (product_id uuid, sku text, product_name text, available_qty numeric, is_packing boolean)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
 #variable_conflict use_column
+DECLARE
+  v_all boolean := public.outlet_of_user_v1(auth.uid()) IS NOT NULL
+                   OR public.is_3pgs_store_operator_v1(auth.uid());
 BEGIN
-  IF public.outlet_of_user_v1(auth.uid()) IS NULL
-     AND NOT public.is_3pgs_store_operator_v1(auth.uid()) THEN
+  IF NOT v_all AND NOT public.is_3pgs_sales_booker_v1(auth.uid()) THEN
     RAISE EXCEPTION 'Not authorised to see 3PGS stock' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-    SELECT b.product_id, b.sku, p.name, greatest(b.available_qty, 0)
-      FROM public.inventory_stock_balances b
-      JOIN public.products p ON p.id = b.product_id AND p.is_active
-     WHERE b.location_code = '3PGS'
-     ORDER BY p.name, b.sku;
+    WITH packing AS (
+      SELECT i.product_id, i.sku FROM public.b2b_inventory_item_profiles i
+       WHERE i.primary_store_code = '3PGS' AND i.item_class = 'packaging_material' AND i.b2b_relevant
+    ), listed AS (
+      SELECT k.product_id, k.sku FROM packing k
+      UNION
+      SELECT b.product_id, b.sku FROM public.inventory_stock_balances b
+       WHERE v_all AND b.location_code = '3PGS'
+    )
+    SELECT l.product_id, l.sku, p.name, greatest(coalesce(b.available_qty, 0), 0),
+           EXISTS (SELECT 1 FROM packing k WHERE k.product_id = l.product_id AND k.sku = l.sku)
+      FROM listed l
+      JOIN public.products p ON p.id = l.product_id AND p.is_active
+      LEFT JOIN public.inventory_stock_balances b
+        ON b.product_id = l.product_id AND b.sku = l.sku AND b.location_code = '3PGS'
+     ORDER BY p.name, l.sku;
 END;
 $$;
 
--- Books p_qty for the caller's outlet: holds what is free now and leaves the
--- rest waiting. Replay-safe per correlation id.
-CREATE FUNCTION public.book_outlet_3pgs_v1(
+-- Books p_qty for the caller's outlet or for the sales person: holds what is
+-- free now and raises a requirement for the rest. Replay-safe per correlation id.
+CREATE FUNCTION public.book_3pgs_stock_v1(
   p_product_id uuid,
   p_sku text,
   p_qty numeric,
-  p_correlation_id text
+  p_correlation_id text,
+  p_needed_by date DEFAULT NULL,
+  p_note text DEFAULT NULL
 ) RETURNS public.inventory_reservations
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   v_actor uuid := auth.uid();
   v_outlet text := public.outlet_of_user_v1(auth.uid());
+  v_party text := public.booking_party_3pgs_v1(auth.uid());
+  v_source text := CASE WHEN public.outlet_of_user_v1(auth.uid()) IS NULL THEN 'internal' ELSE 'outlet' END;
   v_correlation text := nullif(btrim(p_correlation_id), '');
+  v_note text := nullif(btrim(p_note), '');
   v_row public.inventory_reservations%ROWTYPE;
   v_available numeric;
   v_take numeric;
+  v_packing boolean;
 BEGIN
-  IF v_outlet IS NULL THEN
-    RAISE EXCEPTION 'This login is not linked to an outlet' USING ERRCODE = '42501';
+  IF v_party IS NULL THEN
+    RAISE EXCEPTION 'This login cannot book 3PGS stock' USING ERRCODE = '42501';
   END IF;
   IF v_correlation IS NULL THEN
     RAISE EXCEPTION 'A correlation id is required' USING ERRCODE = '22023';
@@ -147,23 +254,28 @@ BEGIN
        OR v_row.sku IS DISTINCT FROM p_sku
        OR v_row.requested_qty IS DISTINCT FROM p_qty
        OR v_row.location_code IS DISTINCT FROM '3PGS'
-       OR v_row.demand_source_type IS DISTINCT FROM 'outlet'
-       OR v_row.demand_reference IS DISTINCT FROM v_outlet THEN
+       OR v_row.demand_source_type IS DISTINCT FROM v_source
+       OR v_row.demand_reference IS DISTINCT FROM v_party THEN
       RAISE EXCEPTION 'RESERVATION_CORRELATION_CONFLICT' USING ERRCODE = '23505';
     END IF;
     RETURN v_row;
   END IF;
 
+  v_packing := EXISTS (
+    SELECT 1 FROM public.b2b_inventory_item_profiles i
+      JOIN public.products p ON p.id = i.product_id AND p.is_active
+     WHERE i.product_id = p_product_id AND i.sku = p_sku AND i.primary_store_code = '3PGS'
+       AND i.item_class = 'packaging_material' AND i.b2b_relevant);
   SELECT b.available_qty INTO v_available
     FROM public.inventory_stock_balances b
     JOIN public.products p ON p.id = b.product_id AND p.is_active
    WHERE b.product_id = p_product_id AND b.sku = p_sku AND b.location_code = '3PGS'
    FOR UPDATE OF b;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'The 3PGS store does not stock this item' USING ERRCODE = 'P0002';
+  IF NOT v_packing AND (v_outlet IS NULL OR v_available IS NULL) THEN
+    RAISE EXCEPTION 'The 3PGS store does not offer this item' USING ERRCODE = 'P0002';
   END IF;
 
-  v_take := least(p_qty, greatest(v_available, 0));
+  v_take := least(p_qty, greatest(coalesce(v_available, 0), 0));
   IF v_take > 0 THEN
     UPDATE public.inventory_stock_balances
        SET available_qty = available_qty - v_take, reserved_qty = reserved_qty + v_take,
@@ -176,26 +288,34 @@ BEGIN
     reservation_priority, source_department, location_code, reserved_by, correlation_id,
     demand_source_type, demand_reference
   ) VALUES (
-    'OUT-3PGS:' || v_correlation, p_product_id, p_sku, p_qty, v_take,
+    CASE WHEN v_outlet IS NULL THEN 'SAL-3PGS:' ELSE 'OUT-3PGS:' END || v_correlation,
+    p_product_id, p_sku, p_qty, v_take,
     CASE WHEN v_take >= p_qty THEN 'reserved' WHEN v_take > 0 THEN 'partially_reserved' ELSE 'pending' END,
-    'normal', 'outlet', '3PGS', v_actor, v_correlation, 'outlet', v_outlet
+    'normal', CASE WHEN v_outlet IS NULL THEN 'sales' ELSE 'outlet' END, '3PGS', v_actor, v_correlation,
+    v_source, v_party
   ) RETURNING * INTO v_row;
+
+  IF p_needed_by IS NOT NULL OR v_note IS NOT NULL THEN
+    INSERT INTO public.inventory_booking_details (reservation_id, needed_by, note)
+    VALUES (v_row.id, p_needed_by, v_note);
+  END IF;
 
   IF v_take > 0 THEN
     INSERT INTO public.inventory_movements (
       movement_type, reservation_id, product_id, sku, quantity, source_location, actor_id, correlation_id, metadata
     ) VALUES (
       'reservation_created', v_row.id, p_product_id, p_sku, v_take, '3PGS', v_actor, v_correlation,
-      jsonb_build_object('requested_qty', p_qty, 'demand_source_type', 'outlet', 'outlet_code', v_outlet)
+      jsonb_build_object('requested_qty', p_qty, 'demand_source_type', v_source, 'booked_for', v_party)
     );
   END IF;
 
+  PERFORM public.sync_3pgs_booking_requirement_v1(v_row.id);
   RETURN v_row;
 END;
 $$;
 
 -- The 3PGS store holds free stock for the waiting part of an outlet booking.
-CREATE FUNCTION public.hold_outlet_3pgs_booking_v1(
+CREATE FUNCTION public.hold_3pgs_booking_v1(
   p_reservation_id uuid,
   p_correlation_id text
 ) RETURNS public.inventory_reservations
@@ -217,7 +337,7 @@ BEGIN
   END IF;
 
   SELECT * INTO v_row FROM public.inventory_reservations
-   WHERE id = p_reservation_id AND demand_source_type = 'outlet' AND location_code = '3PGS'
+   WHERE id = p_reservation_id AND public.is_3pgs_booking_v1(inventory_reservations)
    FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Outlet booking not found' USING ERRCODE = 'P0002'; END IF;
 
@@ -254,6 +374,7 @@ BEGIN
     'reservation_adjusted', v_row.id, v_row.product_id, v_row.sku, v_take, '3PGS', v_actor, v_correlation,
     jsonb_build_object('reason', 'covered_from_stock')
   );
+  PERFORM public.sync_3pgs_booking_requirement_v1(v_row.id);
   RETURN v_row;
 END;
 $$;
@@ -262,7 +383,7 @@ $$;
 -- batch, and issue_rgs_stock needs the batches allocated and picked first; the
 -- store role cannot call allocate_lots_to_reservation, so earliest-expiry
 -- batches are allocated here.
-CREATE FUNCTION public.send_outlet_3pgs_booking_v1(
+CREATE FUNCTION public.send_3pgs_booking_v1(
   p_reservation_id uuid,
   p_qty numeric,
   p_correlation_id text
@@ -286,7 +407,7 @@ BEGIN
   END IF;
 
   SELECT * INTO v_row FROM public.inventory_reservations
-   WHERE id = p_reservation_id AND demand_source_type = 'outlet' AND location_code = '3PGS'
+   WHERE id = p_reservation_id AND public.is_3pgs_booking_v1(inventory_reservations)
    FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Outlet booking not found' USING ERRCODE = 'P0002'; END IF;
 
@@ -341,13 +462,14 @@ BEGIN
     PERFORM public.pick_rgs_reservation(p_reservation_id, p_qty, v_correlation || ':pick');
   END IF;
 
-  RETURN public.issue_rgs_stock(p_reservation_id, p_qty, 'outlet', v_row.demand_reference, v_correlation);
+  RETURN public.issue_rgs_stock(
+    p_reservation_id, p_qty, v_row.demand_source_type, v_row.demand_reference, v_correlation);
 END;
 $$;
 
 -- Cancels whatever has not been sent, including a booking with nothing held
--- yet (release_rgs_reservation cannot do that). Own outlet, or the 3PGS store.
-CREATE FUNCTION public.cancel_outlet_3pgs_booking_v1(
+-- yet (release_rgs_reservation cannot do that). Own booking, or the 3PGS store.
+CREATE FUNCTION public.cancel_3pgs_booking_v1(
   p_reservation_id uuid,
   p_correlation_id text
 ) RETURNS public.inventory_reservations
@@ -355,23 +477,23 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   v_actor uuid := auth.uid();
-  v_outlet text := public.outlet_of_user_v1(auth.uid());
+  v_party text := public.booking_party_3pgs_v1(auth.uid());
   v_operator boolean := public.is_3pgs_store_operator_v1(auth.uid());
   v_correlation text := nullif(btrim(p_correlation_id), '');
   v_row public.inventory_reservations%ROWTYPE;
   v_picked numeric;
   v_rest numeric;
 BEGIN
-  IF v_outlet IS NULL AND NOT v_operator THEN
-    RAISE EXCEPTION 'Not authorised to cancel outlet bookings' USING ERRCODE = '42501';
+  IF v_party IS NULL AND NOT v_operator THEN
+    RAISE EXCEPTION 'Not authorised to cancel bookings' USING ERRCODE = '42501';
   END IF;
   IF v_correlation IS NULL THEN
     RAISE EXCEPTION 'A correlation id is required' USING ERRCODE = '22023';
   END IF;
 
   SELECT * INTO v_row FROM public.inventory_reservations
-   WHERE id = p_reservation_id AND demand_source_type = 'outlet' AND location_code = '3PGS'
-     AND (v_operator OR demand_reference = v_outlet)
+   WHERE id = p_reservation_id AND public.is_3pgs_booking_v1(inventory_reservations)
+     AND public.can_see_3pgs_booking_v1(v_actor, demand_reference)
    FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Outlet booking not found' USING ERRCODE = 'P0002'; END IF;
   IF v_row.reservation_status NOT IN ('pending', 'partially_reserved', 'reserved') THEN
@@ -419,14 +541,16 @@ BEGIN
 
   INSERT INTO public.audit_logs (actor_id, module_name, entity_name, entity_id, action_type, new_value, risk_level)
   VALUES (v_actor, 'Inventory', 'inventory_reservations', p_reservation_id::text, 'OUTLET_BOOKING_CANCELLED',
-    jsonb_build_object('outlet_code', v_row.demand_reference, 'cancelled_qty', v_rest), 'normal');
+    jsonb_build_object('booked_for', v_row.demand_reference, 'cancelled_qty', v_rest), 'normal');
 
+  PERFORM public.sync_3pgs_booking_requirement_v1(v_row.id);
   RETURN v_row;
 END;
 $$;
 
--- An outlet sees its own bookings; the 3PGS store sees every outlet's.
-CREATE FUNCTION public.list_outlet_3pgs_bookings_v1()
+-- Bookers see their own; a sales manager sees all sales bookings; the 3PGS
+-- store sees everything.
+CREATE FUNCTION public.list_3pgs_bookings_v1()
 RETURNS TABLE (
   reservation_id uuid,
   outlet_code text,
@@ -441,20 +565,28 @@ RETURNS TABLE (
   waiting_qty numeric,
   status text,
   booked_at timestamptz,
-  unconfirmed jsonb
+  unconfirmed jsonb,
+  needed_by date,
+  note text,
+  requirement_status text,
+  expected_at timestamptz,
+  is_mine boolean
 )
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
 #variable_conflict use_column
 DECLARE
-  v_outlet text := public.outlet_of_user_v1(auth.uid());
+  v_party text := public.booking_party_3pgs_v1(auth.uid());
   v_operator boolean := public.is_3pgs_store_operator_v1(auth.uid());
 BEGIN
-  IF v_outlet IS NULL AND NOT v_operator THEN
-    RAISE EXCEPTION 'Not authorised to see outlet bookings' USING ERRCODE = '42501';
+  IF v_party IS NULL AND NOT v_operator THEN
+    RAISE EXCEPTION 'Not authorised to see bookings' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
-    SELECT r.id, r.demand_reference, coalesce(o.name, r.demand_reference), r.product_id, r.sku, p.name,
+    SELECT r.id, r.demand_reference,
+           coalesce(o.name,
+             'Sales: ' || coalesce(nullif(btrim(u.full_name), ''), nullif(btrim(u.name), ''), u.email),
+             r.demand_reference), r.product_id, r.sku, p.name,
            r.requested_qty, r.reserved_qty, r.fulfilled_qty, r.released_qty,
            CASE WHEN r.reservation_status IN ('pending', 'partially_reserved')
                 THEN greatest(r.requested_qty - r.reserved_qty - r.fulfilled_qty - r.released_qty, 0)
@@ -462,19 +594,24 @@ BEGIN
            r.reservation_status, r.created_at,
            coalesce((SELECT jsonb_agg(jsonb_build_object('issue_id', e.id, 'qty', e.issued_qty) ORDER BY e.issued_at)
                        FROM public.rgs_issue_events e
-                      WHERE e.reservation_id = r.id AND e.status = 'issued'), '[]'::jsonb)
+                      WHERE e.reservation_id = r.id AND e.status = 'issued'), '[]'::jsonb),
+           d.needed_by, d.note, q.status, q.expected_at,
+           coalesce(r.demand_reference = v_party, false)
       FROM public.inventory_reservations r
+      LEFT JOIN public.inventory_booking_details d ON d.reservation_id = r.id
+      LEFT JOIN public.b2b_procurement_requirements q ON q.correlation_id = 'REQ-3PGS:' || r.id::text
+      LEFT JOIN public.users u ON r.demand_reference = 'sales:' || u.id::text
       LEFT JOIN public.inventory_outlets o ON o.code = r.demand_reference
       LEFT JOIN public.products p ON p.id = r.product_id
-     WHERE r.demand_source_type = 'outlet' AND r.location_code = '3PGS'
-       AND (v_operator OR r.demand_reference = v_outlet)
+     WHERE public.is_3pgs_booking_v1(r)
+       AND public.can_see_3pgs_booking_v1(auth.uid(), r.demand_reference)
      ORDER BY (r.reservation_status IN ('pending', 'partially_reserved', 'reserved')) DESC, r.created_at DESC
      LIMIT 200;
 END;
 $$;
 
--- The outlet records what arrived. A different quantity is kept as a variance.
-CREATE FUNCTION public.confirm_outlet_3pgs_receipt_v1(
+-- Whoever booked records what arrived. A different quantity is kept as a variance.
+CREATE FUNCTION public.confirm_3pgs_receipt_v1(
   p_issue_id uuid,
   p_received_qty numeric,
   p_correlation_id text
@@ -483,12 +620,12 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   v_actor uuid := auth.uid();
-  v_outlet text := public.outlet_of_user_v1(auth.uid());
+  v_party text := public.booking_party_3pgs_v1(auth.uid());
   v_correlation text := nullif(btrim(p_correlation_id), '');
   v_issue public.rgs_issue_events%ROWTYPE;
 BEGIN
-  IF v_outlet IS NULL THEN
-    RAISE EXCEPTION 'This login is not linked to an outlet' USING ERRCODE = '42501';
+  IF v_party IS NULL THEN
+    RAISE EXCEPTION 'This login cannot book 3PGS stock' USING ERRCODE = '42501';
   END IF;
   IF v_correlation IS NULL THEN
     RAISE EXCEPTION 'A correlation id is required' USING ERRCODE = '22023';
@@ -497,7 +634,7 @@ BEGIN
   SELECT e.* INTO v_issue
     FROM public.rgs_issue_events e
     JOIN public.inventory_reservations r ON r.id = e.reservation_id
-   WHERE e.id = p_issue_id AND r.demand_source_type = 'outlet' AND r.demand_reference = v_outlet
+   WHERE e.id = p_issue_id AND public.is_3pgs_booking_v1(r) AND r.demand_reference = v_party
    FOR UPDATE OF e;
   IF NOT FOUND THEN RAISE EXCEPTION 'Delivery not found' USING ERRCODE = 'P0002'; END IF;
   IF p_received_qty IS NULL OR p_received_qty < 0 OR p_received_qty > v_issue.issued_qty THEN
@@ -515,6 +652,52 @@ BEGIN
    WHERE id = p_issue_id
   RETURNING * INTO v_issue;
   RETURN v_issue;
+END;
+$$;
+
+-- The store says which products are packing material it keeps. Without this
+-- there is nothing to ask for. Goods receiving then brings the stock in.
+CREATE FUNCTION public.list_3pgs_packing_candidates_v1(p_search text)
+RETURNS TABLE (product_id uuid, sku text, product_name text)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+#variable_conflict use_column
+BEGIN
+  IF NOT public.is_3pgs_store_operator_v1(auth.uid()) THEN
+    RAISE EXCEPTION 'Not authorised to set up packing items' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT p.id, p.sku, p.name FROM public.products p
+     WHERE p.is_active AND nullif(btrim(p.sku), '') IS NOT NULL
+       AND (p.name ILIKE '%' || coalesce(btrim(p_search), '') || '%'
+            OR p.sku ILIKE '%' || coalesce(btrim(p_search), '') || '%')
+       AND NOT EXISTS (SELECT 1 FROM public.b2b_inventory_item_profiles i
+                        WHERE i.product_id = p.id AND i.sku = p.sku)
+     ORDER BY p.name LIMIT 20;
+END;
+$$;
+
+CREATE FUNCTION public.add_3pgs_packing_item_v1(p_product_id uuid)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_sku text;
+BEGIN
+  IF NOT public.is_3pgs_store_operator_v1(v_actor) THEN
+    RAISE EXCEPTION 'Not authorised to set up packing items' USING ERRCODE = '42501';
+  END IF;
+  SELECT sku INTO v_sku FROM public.products
+   WHERE id = p_product_id AND is_active AND nullif(btrim(sku), '') IS NOT NULL;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Product not found' USING ERRCODE = 'P0002'; END IF;
+  -- An item already classified some other way is left as it is.
+  INSERT INTO public.b2b_inventory_item_profiles (product_id, sku, item_class, primary_store_code, may_issue_to_assembly)
+  VALUES (p_product_id, v_sku, 'packaging_material', '3PGS', true)
+  ON CONFLICT (product_id, sku) DO NOTHING;
+  INSERT INTO public.audit_logs (actor_id, module_name, entity_name, entity_id, action_type, new_value, risk_level)
+  VALUES (v_actor, 'Inventory', 'b2b_inventory_item_profiles', p_product_id::text, 'PACKING_ITEM_ADDED',
+    jsonb_build_object('sku', v_sku), 'normal');
 END;
 $$;
 
@@ -575,27 +758,31 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION
-  public.outlet_3pgs_context_v1(),
-  public.outlet_3pgs_items_v1(),
-  public.book_outlet_3pgs_v1(uuid, text, numeric, text),
-  public.hold_outlet_3pgs_booking_v1(uuid, text),
-  public.cancel_outlet_3pgs_booking_v1(uuid, text),
-  public.send_outlet_3pgs_booking_v1(uuid, numeric, text),
-  public.list_outlet_3pgs_bookings_v1(),
-  public.confirm_outlet_3pgs_receipt_v1(uuid, numeric, text),
+  public.booking_3pgs_context_v1(),
+  public.booking_3pgs_items_v1(),
+  public.book_3pgs_stock_v1(uuid, text, numeric, text, date, text),
+  public.list_3pgs_packing_candidates_v1(text),
+  public.add_3pgs_packing_item_v1(uuid),
+  public.hold_3pgs_booking_v1(uuid, text),
+  public.cancel_3pgs_booking_v1(uuid, text),
+  public.send_3pgs_booking_v1(uuid, numeric, text),
+  public.list_3pgs_bookings_v1(),
+  public.confirm_3pgs_receipt_v1(uuid, numeric, text),
   public.assign_outlet_login_v1(uuid, text),
   public.list_outlet_logins_v1()
 FROM PUBLIC, anon, authenticated, service_role;
 
 GRANT EXECUTE ON FUNCTION
-  public.outlet_3pgs_context_v1(),
-  public.outlet_3pgs_items_v1(),
-  public.book_outlet_3pgs_v1(uuid, text, numeric, text),
-  public.hold_outlet_3pgs_booking_v1(uuid, text),
-  public.cancel_outlet_3pgs_booking_v1(uuid, text),
-  public.send_outlet_3pgs_booking_v1(uuid, numeric, text),
-  public.list_outlet_3pgs_bookings_v1(),
-  public.confirm_outlet_3pgs_receipt_v1(uuid, numeric, text),
+  public.booking_3pgs_context_v1(),
+  public.booking_3pgs_items_v1(),
+  public.book_3pgs_stock_v1(uuid, text, numeric, text, date, text),
+  public.list_3pgs_packing_candidates_v1(text),
+  public.add_3pgs_packing_item_v1(uuid),
+  public.hold_3pgs_booking_v1(uuid, text),
+  public.cancel_3pgs_booking_v1(uuid, text),
+  public.send_3pgs_booking_v1(uuid, numeric, text),
+  public.list_3pgs_bookings_v1(),
+  public.confirm_3pgs_receipt_v1(uuid, numeric, text),
   public.assign_outlet_login_v1(uuid, text),
   public.list_outlet_logins_v1()
 TO authenticated;
