@@ -15,9 +15,8 @@ select ok(
 );
 
 select ok(
-  position('IS_INTERNAL_STAFF' in upper(coalesce((select with_check from pg_policies where schemaname='public' and tablename='orders' and policyname='Buyers insert own orders'),'')))>0
-  and position('NOT' in upper(coalesce((select with_check from pg_policies where schemaname='public' and tablename='orders' and policyname='Buyers insert own orders'),'')))>0,
-  'buyer order insert excludes every internal staff identity'
+  not exists(select 1 from pg_policies where schemaname='public' and tablename='orders' and policyname='Buyers insert own orders'),
+  'buyers have no direct order insert policy'
 );
 
 select ok(

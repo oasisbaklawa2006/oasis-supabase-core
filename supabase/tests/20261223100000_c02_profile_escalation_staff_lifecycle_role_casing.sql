@@ -7,7 +7,7 @@ select plan(52);
 -- 04 gate security, 05 victim staff, 06 soft-deleted, 07 deactivated, 08 buyer.
 insert into auth.users (id, email)
 select ('c0200000-0000-4000-8000-00000000000' || n)::uuid, 'c02-' || n || '@example.invalid'
-from generate_series(1, 8) n;
+from generate_series(1, 9) n;
 
 insert into public.users (id, email, role, is_active, deleted_at)
 select ('c0200000-0000-4000-8000-00000000000' || n)::uuid, 'c02-' || n || '@example.invalid', r, a, d
@@ -19,7 +19,8 @@ from (values
   (5, 'production_manager', true, null),
   (6, 'production_manager', true, now()),
   (7, 'production_manager', false, null),
-  (8, 'b2b_buyer', true, null)
+  (8, 'b2b_buyer', true, null),
+  (9, 'support_executive', true, null)
 ) v(n, r, a, d);
 
 insert into public.profiles (id, role, full_name)
@@ -54,12 +55,16 @@ select throws_ok($$ update public.profiles set company_id = 'c0200000-0000-4000-
   '42501', 'PROFILE_AUTHORITY_FIELDS_REQUIRE_ADMIN', 'staff cannot change own company_id');
 select throws_ok($$ update public.profiles set price_tier = 'platinum' where id = pg_temp.uid(4) $$,
   '42501', 'PROFILE_AUTHORITY_FIELDS_REQUIRE_ADMIN', 'staff cannot change own price_tier');
+-- Another person's profile is only visible to roles that may read it, so the
+-- column guard is exercised as a support executive.
+select pg_temp.act_as(9);
 select throws_ok($$ update public.profiles set role = 'admin' where id = pg_temp.uid(8) $$,
   '42501', 'PROFILE_AUTHORITY_FIELDS_REQUIRE_ADMIN', 'staff cannot change another role');
 select throws_ok($$ update public.profiles set credit_limit = 1 where id = pg_temp.uid(8) $$,
   '42501', 'PROFILE_AUTHORITY_FIELDS_REQUIRE_ADMIN', 'staff cannot change another credit_limit');
 select throws_ok($$ update public.profiles set company_id = 'c0200000-0000-4000-8000-0000000000c1' where id = pg_temp.uid(8) $$,
   '42501', 'PROFILE_AUTHORITY_FIELDS_REQUIRE_ADMIN', 'staff cannot change another company_id');
+select pg_temp.act_as(4);
 select is(pg_temp.affected($$ delete from public.profiles where id = pg_temp.uid(4) $$), 0,
   'staff cannot delete a profile to re-insert it');
 select throws_ok($$ insert into public.profiles (id, role) values (pg_temp.uid(4), 'admin')
