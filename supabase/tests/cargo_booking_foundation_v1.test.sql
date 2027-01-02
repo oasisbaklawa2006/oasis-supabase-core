@@ -1,7 +1,7 @@
 -- Contract test for 20270102180000_cargo_booking_foundation_v1.sql
 begin;
 
-select plan(22);
+select plan(31);
 
 select ok((select bool_and(relrowsecurity) from pg_class where oid in (
   'public.logistics_providers'::regclass, 'public.freight_quotes'::regclass,
@@ -32,7 +32,11 @@ begin
     (v_q1, v_order, v_d, 'surface', 'Delhivery', 'surface', 4, 500, 50, 'Carrier cover', now() + interval '1 day'),
     (v_q2, v_order, v_d, 'air', 'Delhivery', 'air', 1, 900, null, null, now() + interval '1 day'),
     (v_q3, v_order, v_d, 'old', 'Delhivery', 'surface', 4, 100, null, null, now() - interval '1 minute');
-  insert into _ids values ('ua', v_ua), ('ub', v_ub), ('order', v_order), ('prov', v_d), ('q1', v_q1), ('q2', v_q2), ('q3', v_q3);
+  insert into public.customer_saved_transporters (id, company_id, transporter_name, account_number, is_active) values
+    (md5('own-a')::uuid, v_a, 'Own Roadlines', 'AC-1', true),
+    (md5('off-a')::uuid, v_a, 'Old Carrier', null, false),
+    (md5('own-b')::uuid, v_b, 'Other Roadlines', null, true);
+  insert into _ids values ('own', md5('own-a')::uuid), ('off', md5('off-a')::uuid), ('own_b', md5('own-b')::uuid), ('ua', v_ua), ('ub', v_ub), ('order', v_order), ('prov', v_d), ('q1', v_q1), ('q2', v_q2), ('q3', v_q3);
   set local session_replication_role = origin;
 end $$;
 
@@ -53,10 +57,19 @@ select is((select count(*)::int from public.order_freight_selections where order
 select throws_like($$select * from public.customer_select_freight_quote_v1(pg_temp.id('q2'), true)$$, 'BUYER_FREIGHT_INSURANCE_UNAVAILABLE%', 'cover cannot be added where the provider has none');
 select throws_like($$select * from public.customer_select_freight_quote_v1(pg_temp.id('q3'), false)$$, 'BUYER_FREIGHT_QUOTE_EXPIRED%', 'expired quote rejected');
 
+select is((select transporter_name from public.customer_select_own_transporter_v1(pg_temp.id('order'), pg_temp.id('own'))), 'Own Roadlines', 'own transporter can be chosen');
+select results_eq($$select choice, transporter_name, account_number, locked from public.customer_delivery_choice_v1(pg_temp.id('order'))$$,
+  $$values ('own_transporter'::text, 'Own Roadlines'::text, 'AC-1'::text, false)$$, 'own transporter replaces the quote');
+select is((select count(*)::int from public.customer_freight_quotes_v1(pg_temp.id('order')) where is_selected), 0, 'no quote stays selected');
+select throws_like($$select * from public.customer_select_own_transporter_v1(pg_temp.id('order'), pg_temp.id('off'))$$, 'BUYER_FREIGHT_TRANSPORTER_NOT_FOUND%', 'inactive transporter rejected');
+select throws_like($$select * from public.customer_select_own_transporter_v1(pg_temp.id('order'), pg_temp.id('own_b'))$$, 'BUYER_FREIGHT_TRANSPORTER_NOT_FOUND%', 'another company''s transporter rejected');
+select is((select insurance_premium from public.customer_select_freight_quote_v1(pg_temp.id('q2'), false)), 0.00, 'can switch back to a quote');
+
 select pg_temp.act_as(pg_temp.id('ub'));
 select throws_like($$select * from public.customer_freight_quotes_v1(pg_temp.id('order'))$$, 'BUYER_FREIGHT_ORDER_NOT_FOUND%', 'other company cannot list quotes');
 select throws_like($$select * from public.customer_select_freight_quote_v1(pg_temp.id('q1'), false)$$, 'BUYER_FREIGHT_QUOTE_NOT_FOUND%', 'other company cannot select');
 select throws_like($$select * from public.customer_shipment_tracking_v1(pg_temp.id('order'))$$, 'BUYER_FREIGHT_ORDER_NOT_FOUND%', 'other company cannot read tracking');
+select throws_like($$select * from public.customer_delivery_choice_v1(pg_temp.id('order'))$$, 'BUYER_FREIGHT_ORDER_NOT_FOUND%', 'other company cannot read the choice');
 
 insert into public.shipment_tracking_events (order_id, provider_id, tracking_number, status, occurred_at, external_event_id)
 values (pg_temp.id('order'), pg_temp.id('prov'), 'LR1', 'booked', now() - interval '1 hour', 'e1'),
@@ -68,6 +81,8 @@ select pg_temp.act_as(pg_temp.id('ua'));
 select is((select status from public.customer_shipment_tracking_v1(pg_temp.id('order')) limit 1), 'picked_up', 'latest event first');
 select throws_like($$select * from public.customer_select_freight_quote_v1(pg_temp.id('q1'), false)$$, 'BUYER_FREIGHT_LOCKED%', 'choice locks once booked');
 select is((select count(*)::int from public.customer_freight_quotes_v1(pg_temp.id('order')) where is_selected), 1, 'chosen quote still shown');
+select throws_like($$select * from public.customer_select_own_transporter_v1(pg_temp.id('order'), pg_temp.id('own'))$$, 'BUYER_FREIGHT_LOCKED%', 'own transporter locks once booked');
+select is((select locked from public.customer_delivery_choice_v1(pg_temp.id('order'))), true, 'lock is reported');
 
 update public.logistics_providers set is_active = false;
 select is((select count(*)::int from public.customer_freight_quotes_v1(pg_temp.id('order'))), 1, 'inactive provider leaves only the chosen quote');

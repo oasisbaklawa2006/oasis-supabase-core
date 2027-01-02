@@ -43,12 +43,18 @@ CREATE INDEX freight_quotes_order_idx ON public.freight_quotes (order_id, expire
 -- change what the buyer agreed to.
 CREATE TABLE public.order_freight_selections (
   order_id uuid PRIMARY KEY REFERENCES public.orders(id) ON DELETE CASCADE,
-  quote_id uuid NOT NULL REFERENCES public.freight_quotes(id) ON DELETE RESTRICT,
+  -- Either a quote from our shipping portal, or the buyer's own transporter.
+  quote_id uuid REFERENCES public.freight_quotes(id) ON DELETE RESTRICT,
+  -- Copied from customer_saved_transporters so a later edit or delete there
+  -- cannot change the handover the buyer asked for.
+  own_transporter_name text,
+  own_transporter_account text,
   insurance_selected boolean NOT NULL,
   freight_amount numeric(12,2) NOT NULL,
   insurance_premium numeric(12,2) NOT NULL DEFAULT 0,
   selected_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
-  selected_at timestamptz NOT NULL DEFAULT statement_timestamp()
+  selected_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  CONSTRAINT order_freight_selections_one_kind CHECK ((quote_id IS NULL) <> (own_transporter_name IS NULL))
 );
 
 CREATE TABLE public.shipment_tracking_events (
@@ -153,6 +159,8 @@ BEGIN
           CASE WHEN v_insure THEN v_quote.insurance_premium ELSE 0 END, auth.uid())
   ON CONFLICT (order_id) DO UPDATE SET
     quote_id = excluded.quote_id,
+    own_transporter_name = NULL,
+    own_transporter_account = NULL,
     insurance_selected = excluded.insurance_selected,
     freight_amount = excluded.freight_amount,
     insurance_premium = excluded.insurance_premium,
@@ -184,6 +192,88 @@ BEGIN
     ORDER BY e.occurred_at DESC, e.id;
 END;
 $$;
+
+CREATE FUNCTION public.customer_select_own_transporter_v1(p_order_id uuid, p_transporter_id uuid)
+RETURNS TABLE(order_id uuid, transporter_name text, account_number text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, auth
+AS $$
+#variable_conflict use_column
+DECLARE
+  v_company uuid := public.customer_buyer_eligible_company_id();
+  v_status text;
+  v_name text;
+  v_account text;
+BEGIN
+  IF v_company IS NULL THEN
+    RAISE EXCEPTION 'BUYER_FREIGHT_ELIGIBILITY_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT lower(o.status::text) INTO v_status FROM public.orders o
+  WHERE o.id = p_order_id AND o.company_id = v_company FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'BUYER_FREIGHT_ORDER_NOT_FOUND' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_status IN ('dispatched', 'delivered', 'closed', 'completed', 'cancelled')
+     OR EXISTS (SELECT 1 FROM public.shipment_tracking_events e
+                WHERE e.order_id = p_order_id AND e.status <> 'cancelled') THEN
+    RAISE EXCEPTION 'BUYER_FREIGHT_LOCKED' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT btrim(t.transporter_name), nullif(btrim(t.account_number), '') INTO v_name, v_account
+  FROM public.customer_saved_transporters t
+  WHERE t.id = p_transporter_id AND t.company_id = v_company AND t.is_active;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'BUYER_FREIGHT_TRANSPORTER_NOT_FOUND' USING ERRCODE = 'P0001';
+  END IF;
+
+  INSERT INTO public.order_freight_selections AS s
+    (order_id, own_transporter_name, own_transporter_account, insurance_selected, freight_amount, insurance_premium, selected_by)
+  VALUES (p_order_id, v_name, v_account, false, 0, 0, auth.uid())
+  ON CONFLICT (order_id) DO UPDATE SET
+    quote_id = NULL,
+    own_transporter_name = excluded.own_transporter_name,
+    own_transporter_account = excluded.own_transporter_account,
+    insurance_selected = false,
+    freight_amount = 0,
+    insurance_premium = 0,
+    selected_by = excluded.selected_by,
+    selected_at = statement_timestamp();
+
+  RETURN QUERY SELECT p_order_id, v_name, v_account;
+END;
+$$;
+
+-- What the buyer chose for this order, and whether it can still be changed.
+CREATE FUNCTION public.customer_delivery_choice_v1(p_order_id uuid)
+RETURNS TABLE(choice text, transporter_name text, account_number text, locked boolean)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, auth
+AS $$
+DECLARE v_company uuid := public.customer_buyer_eligible_company_id();
+BEGIN
+  IF v_company IS NULL THEN
+    RAISE EXCEPTION 'BUYER_FREIGHT_ELIGIBILITY_REQUIRED' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT CASE WHEN s.order_id IS NULL THEN NULL
+                WHEN s.quote_id IS NULL THEN 'own_transporter'
+                ELSE 'oasis_shipping' END,
+           s.own_transporter_name, s.own_transporter_account,
+           lower(o.status::text) IN ('dispatched', 'delivered', 'closed', 'completed', 'cancelled')
+             OR EXISTS (SELECT 1 FROM public.shipment_tracking_events e
+                        WHERE e.order_id = o.id AND e.status <> 'cancelled')
+    FROM public.orders o
+    LEFT JOIN public.order_freight_selections s ON s.order_id = o.id
+    WHERE o.id = p_order_id AND o.company_id = v_company;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'BUYER_FREIGHT_ORDER_NOT_FOUND' USING ERRCODE = 'P0001';
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.customer_select_own_transporter_v1(uuid, uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.customer_delivery_choice_v1(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.customer_select_own_transporter_v1(uuid, uuid) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.customer_delivery_choice_v1(uuid) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.customer_freight_quotes_v1(uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.customer_select_freight_quote_v1(uuid, boolean) FROM PUBLIC, anon;
