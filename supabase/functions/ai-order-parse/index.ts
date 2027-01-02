@@ -7,6 +7,7 @@ import {
   type GenieOrderParseRequest,
   genieParserTargetAllowsBuyer,
   parseGenieOrderRequest,
+  validateGenieDetectedProducts,
   validateGenieOrderLines,
 } from "../_shared/genieOrderParse.ts";
 import {
@@ -323,11 +324,16 @@ export async function handleGenieOrderRequest(
       qaWav ? now : undefined,
       qaWav ? requestStartedAt + QA_WAV_REQUEST_BUDGET_MS : undefined,
     );
-    const lines = validateGenieOrderLines(JSON.parse(raw));
+    const output = JSON.parse(raw);
+    const lines = validateGenieOrderLines(output);
+    const detected = input.mode === "image"
+      ? validateGenieDetectedProducts(output)
+      : [];
     return json(
       {
         ok: true,
         lines,
+        ...(detected.length ? { detected_products: detected } : {}),
         human_clarification_required: lines.length === 0,
         generated_at: new Date().toISOString(),
       },
