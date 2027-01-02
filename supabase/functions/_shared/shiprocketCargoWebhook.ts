@@ -31,8 +31,8 @@ async function secretMatches(header: string, secret: string): Promise<boolean> {
   // Shiprocket says the value is "sent as Authorization header"; with or without "Bearer " is not stated.
   const provided = header.replace(/^Bearer\s+/i, "").trim();
   const [a, b] = await Promise.all([sha256(provided), sha256(secret)]);
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  // Both digests are 32 bytes.
+  const diff = a.reduce((acc, byte, i) => acc | (byte ^ (b.at(i) ?? 0)), 0);
   return provided.length > 0 && diff === 0;
 }
 
