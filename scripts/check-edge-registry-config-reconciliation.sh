@@ -57,6 +57,7 @@ expected=(
   whatsapp-studio-inbox-webhook
   whatsapp-operator-reply
   staff-alert-sender
+  shiprocket-cargo-webhook
 )
 cert_runner='supabase/functions/whatsapp-stage1b-cert-runner/index.ts'
 if [[ -f "$cert_runner" ]]; then expected+=(whatsapp-stage1b-cert-runner); fi
@@ -154,6 +155,14 @@ fi
 
 if grep -Eq 'Authorization.*serviceRoleKey|Bearer.*serviceRoleKey' "$consumer"; then
   echo 'EDGE REGISTRY CONFIG VIOLATION: packet AI consumer must not accept caller service-role credentials' >&2; exit 1
+fi
+
+grep -A1 -Fx '[functions.shiprocket-cargo-webhook]' "$config" | grep -Fxq 'verify_jwt = false' \
+  || { echo 'EDGE REGISTRY CONFIG VIOLATION: Shiprocket webhook custom-auth mode mismatch' >&2; exit 1; }
+grep -Fq 'SHIPROCKET_CARGO_WEBHOOK_SECRET' 'supabase/functions/shiprocket-cargo-webhook/index.ts' \
+  || { echo 'EDGE REGISTRY CONFIG VIOLATION: Shiprocket webhook secret check missing' >&2; exit 1; }
+if grep -Eq '^shiprocket-cargo-webhook,' "$registry"; then
+  echo 'EDGE REGISTRY CONFIG VIOLATION: shiprocket-cargo-webhook must not appear in the live registry before governed deploy' >&2; exit 1
 fi
 
 grep -A1 -Fx '[functions.staff-alert-sender]' "$config" | grep -Fxq 'verify_jwt = false' \

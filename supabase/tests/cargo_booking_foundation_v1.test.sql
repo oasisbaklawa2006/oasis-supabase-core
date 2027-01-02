@@ -1,7 +1,7 @@
 -- Contract test for 20270102180000_cargo_booking_foundation_v1.sql
 begin;
 
-select plan(31);
+select plan(33);
 
 select ok((select bool_and(relrowsecurity) from pg_class where oid in (
   'public.logistics_providers'::regclass, 'public.freight_quotes'::regclass,
@@ -9,6 +9,8 @@ select ok((select bool_and(relrowsecurity) from pg_class where oid in (
 select ok(not has_table_privilege('authenticated', 'public.freight_quotes', 'INSERT'), 'signed-in users cannot write quotes');
 select ok(not has_table_privilege('authenticated', 'public.order_freight_selections', 'UPDATE'), 'signed-in users cannot edit a selection directly');
 select ok(not has_table_privilege('authenticated', 'public.shipment_tracking_events', 'INSERT'), 'signed-in users cannot write tracking');
+select ok((select relrowsecurity from pg_class where oid = 'public.logistics_webhook_inbox'::regclass), 'RLS on the webhook inbox');
+select ok(not has_table_privilege('authenticated', 'public.logistics_webhook_inbox', 'INSERT'), 'signed-in users cannot forge a webhook event');
 select ok(not has_function_privilege('anon', 'public.customer_select_freight_quote_v1(uuid,boolean)', 'EXECUTE'), 'anon cannot select a quote');
 select is((select count(*)::int from public.logistics_providers where is_active), 0, 'providers start inactive');
 

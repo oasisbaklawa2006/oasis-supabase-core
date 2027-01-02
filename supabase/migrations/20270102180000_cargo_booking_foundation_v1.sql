@@ -71,10 +71,22 @@ CREATE TABLE public.shipment_tracking_events (
 );
 CREATE INDEX shipment_tracking_events_order_idx ON public.shipment_tracking_events (order_id, occurred_at);
 
+-- What a logistics partner pushed, kept as received until it is processed.
+CREATE TABLE public.logistics_webhook_inbox (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  provider_code text NOT NULL REFERENCES public.logistics_providers(code),
+  stream text NOT NULL CHECK (stream IN ('shipment', 'tracking', 'pod')),
+  payload jsonb NOT NULL,
+  body_sha256 text NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  processed_at timestamptz,
+  UNIQUE (provider_code, stream, body_sha256)
+);
+
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['logistics_providers', 'freight_quotes', 'order_freight_selections', 'shipment_tracking_events'] LOOP
+  FOREACH t IN ARRAY ARRAY['logistics_providers', 'freight_quotes', 'order_freight_selections', 'shipment_tracking_events', 'logistics_webhook_inbox'] LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, anon, authenticated', t);
     EXECUTE format('GRANT SELECT ON public.%I TO authenticated', t);
