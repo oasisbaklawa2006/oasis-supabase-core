@@ -491,6 +491,25 @@ export function validateGenieOrderLines(value: unknown): GenieOrderLine[] {
   });
 }
 
+const MAX_DETECTED_PRODUCTS = 10;
+
+/**
+ * Products seen in a photo of the goods themselves. Names only: a photo states no quantity, so the buyer
+ * enters it. Advisory output, so a malformed entry is dropped instead of failing the whole parse.
+ */
+export function validateGenieDetectedProducts(value: unknown): string[] {
+  const list = (value as { detected_products?: unknown } | null)
+    ?.detected_products;
+  if (!Array.isArray(list)) return [];
+  const names = new Map<string, string>();
+  for (const entry of list) {
+    const name = typeof entry === "string" ? entry.trim() : "";
+    if (name && name.length <= 180) names.set(name.toLowerCase(), name);
+    if (names.size === MAX_DETECTED_PRODUCTS) break;
+  }
+  return [...names.values()];
+}
+
 export function buildGenieTextPrompt(
   input: { text: string; locale: string; mode?: GenieParseMode },
 ): string {
@@ -503,6 +522,11 @@ export function buildGenieTextPrompt(
       ? [
         "Listen to the attached audio and transcribe each product name exactly as spoken, including every word in a multi-word name.",
         "Do not guess unclear words, replace them with similar-sounding words, or correct the name to a familiar product. If any word in the product name is unclear, omit the line for clarification.",
+      ]
+      : []),
+    ...(input.mode === "image"
+      ? [
+        'The image may show the product itself (sweets, nuts or a retail pack) instead of a written order. Then add no order line for it. List each distinct product you can identify in a separate "detected_products" array of names, preferring the name printed on the pack. Omit anything you cannot identify with confidence, and never estimate a quantity.',
       ]
       : []),
     `Locale hint: ${input.locale}`,

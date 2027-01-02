@@ -4,8 +4,17 @@ import {
   genieParserTargetAllowsBuyer,
   normalizeGenieMimeType,
   parseGenieOrderRequest,
+  validateGenieDetectedProducts,
   validateGenieOrderLines,
 } from "./genieOrderParse.ts";
+
+function assertEquals(actual: unknown, expected: unknown): void {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(
+      `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+    );
+  }
+}
 
 Deno.test("parseGenieOrderRequest accepts governed text", () => {
   const parsed = parseGenieOrderRequest({
@@ -560,7 +569,7 @@ Deno.test("buildGenieTextPrompt embeds no-invention rules", () => {
 Deno.test("word-for-word audio guidance applies only to audio prompts", () => {
   const input = { text: "Read the attached order evidence.", locale: "en-IN" };
   const defaultPrompt = buildGenieTextPrompt(input);
-  for (const mode of ["text", "image", "document"] as const) {
+  for (const mode of ["text", "document"] as const) {
     if (buildGenieTextPrompt({ ...input, mode }) !== defaultPrompt) {
       throw new Error("non-audio prompt changed");
     }
@@ -708,4 +717,35 @@ Deno.test("QA access rejects malformed buyer IDs with bounded UUID validation", 
       throw new Error("malformed allowlist identity accepted");
     }
   }
+});
+
+Deno.test("product photos yield trimmed, de-duplicated, bounded names and no quantity", () => {
+  assertEquals(
+    validateGenieDetectedProducts({
+      lines: [],
+      detected_products: [
+        " Salted Almond ",
+        "salted almond",
+        4,
+        "",
+        "x".repeat(181),
+      ],
+    }),
+    ["salted almond"],
+  );
+  assertEquals(validateGenieDetectedProducts({ lines: [] }), []);
+  assertEquals(
+    validateGenieDetectedProducts({
+      detected_products: Array.from({ length: 30 }, (_, i) => `Item ${i}`),
+    }).length,
+    10,
+  );
+});
+
+Deno.test("only the image prompt asks for products seen in a photo", () => {
+  const ask = (mode: "image" | "text") =>
+    buildGenieTextPrompt({ text: "x", locale: "en-IN", mode }).includes(
+      "detected_products",
+    );
+  assertEquals([ask("image"), ask("text")], [true, false]);
 });
