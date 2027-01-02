@@ -180,3 +180,7 @@ verify_jwt = true
 # STAFF_ALERTS_ENABLED is exactly "true".
 [functions.staff-alert-sender]
 verify_jwt = false
+
+# Candidate source: Shiprocket Cargo push events. Shared secret checked in the function body.
+[functions.shiprocket-cargo-webhook]
+verify_jwt = false

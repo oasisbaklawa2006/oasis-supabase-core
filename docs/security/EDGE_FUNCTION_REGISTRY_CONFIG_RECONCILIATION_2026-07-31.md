@@ -126,3 +126,7 @@ exist. The live inventory row count therefore remains unchanged.
 ## Gifting enquiry receiver addendum — 2026-11-24
 
 The authentication registry now has 27 rows. The 26 live production functions described above are unchanged. The additional row, `gifting-enquiries` (`verify_jwt = false`, Connect bearer inside `gifting_enquiry_receive_v1`), is a repository-ready pending-first-deploy row. It is not a deployed live function until the governed first deploy in `.github/workflows/gifting-enquiries-production-first-deploy.yml` completes and its evidence is recorded. Nothing in this addendum records runtime certification.
+
+## Shiprocket Cargo webhook candidate addendum — 2027-01-02
+
+`shiprocket-cargo-webhook` is a repository candidate only, declared with `verify_jwt = false`. Shiprocket sends no JWT; the function requires the shared secret `SHIPROCKET_CARGO_WEBHOOK_SECRET` in the `Authorization` header and fails closed without it. It only stores events in `logistics_webhook_inbox`. It is not deployed and is not in the live authentication registry.
